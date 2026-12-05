@@ -68,6 +68,17 @@ QVariant AssetGridModel::data(const QModelIndex& index, int role) const {
             return QString::fromUtf8(a->name_utf8.data(), static_cast<qsizetype>(a->name_utf8.size()));
         case Qt::ToolTipRole:
             return QString::fromStdWString(a->path);
+        case Qt::AccessibleTextRole: {
+            // Screen readers announce name, type, size and favourite state for each card.
+            QString t = QString::fromUtf8(a->name_utf8.data(), static_cast<qsizetype>(a->name_utf8.size()));
+            t += QStringLiteral(", ") + QString::fromLatin1(imageFormatLabel(a->fmt.load()));
+            if (a->width.load() && a->height.load()) t += QStringLiteral(", %1 by %2 pixels").arg(a->width.load()).arg(a->height.load());
+            if (a->favorite) t += QStringLiteral(", favourite");
+            if (!a->tags.empty()) t += QStringLiteral(", %1 tag(s)").arg(a->tags.size());
+            return t;
+        }
+        case Qt::AccessibleDescriptionRole:
+            return QString::fromStdWString(a->path);
         case RoleAssetId:
             return QVariant::fromValue<qulonglong>(a->id);
         case RoleIsCut:

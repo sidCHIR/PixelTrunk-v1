@@ -356,6 +356,8 @@ AssetListView::AssetListView(
       delegate_(delegate),
       pipeline_(pipeline) {
     setObjectName(QStringLiteral("AssetGridView"));
+    setAccessibleName(QStringLiteral("Assets"));
+    setAccessibleDescription(QStringLiteral("Arrow keys move, Space opens Quick Look, Enter opens, Ctrl+E sends to the engine, Ctrl+T adds to the tray"));
     setModel(model_);
     setItemDelegate(delegate_);
     setViewMode(QListView::IconMode);
@@ -865,6 +867,11 @@ void AssetGridPanel::showContextMenu(const QPoint& pos) {
             tool(QStringLiteral("Godot SpriteFrames from Sheet..."), QStringLiteral("sprite_frames"), single_image);
             tool(QStringLiteral("Nine-slice Tester..."), QStringLiteral("nine_slice"), single_image);
             tool(QStringLiteral("Tileset Test Canvas..."), QStringLiteral("tileset"), single_image);
+            tool(QStringLiteral("Animation Alignment..."), QStringLiteral("alignment"), single_image);
+            tool(QStringLiteral("Make Variant (2×, outline, palette)..."), QStringLiteral("variant"), single_image);
+            tool(QStringLiteral("Version History..."), QStringLiteral("versions"), selected.size() == 1, QStringLiteral("Ctrl+Shift+H"));
+            tool(QStringLiteral("Where Is This Used? (Godot)"), QStringLiteral("usage"), selected.size() == 1);
+            tool(QStringLiteral("Export Review Package..."), QStringLiteral("review_export"), true);
             tools->addSeparator();
             tool(QStringLiteral("Open in Editor"), QStringLiteral("open_editor"), true, QStringLiteral("Ctrl+Shift+E"));
             tool(QStringLiteral("Choose Editor for This Type..."), QStringLiteral("choose_editor"), true);

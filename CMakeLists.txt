@@ -162,6 +162,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/asset_index.cpp")
         src/core/zip_pack.cpp
         src/core/font_preview.cpp
         src/core/library_ops.cpp
+        src/core/release_tools.cpp
         src/core/credits.hpp
         src/core/filesystem_watcher.cpp
         src/core/filesystem_watcher.hpp
@@ -246,6 +247,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
         src/ui/selection_bar.cpp
         src/ui/tool_dialogs.cpp
         src/ui/media_dialogs.cpp
+        src/ui/release_dialogs.cpp
         src/ui/quick_look.hpp
         src/ui/feature_dialogs.cpp
         src/ui/feature_dialogs.hpp
@@ -265,6 +267,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
         )
         target_link_libraries(PixelTrunk PRIVATE iao_ui)
     endif()
+    # Command-line tool for build pipelines (H10): console subsystem, core library only.
+    add_executable(pixeltrunk-cli tools/cli_main.cpp)
+    target_link_libraries(pixeltrunk-cli PRIVATE iao_core)
 endif()
 
 # ---------------------------------------------------------------------------

@@ -28,6 +28,7 @@ struct ModelGeometry {
     std::vector<float> positions;          // x,y,z per vertex
     std::vector<std::uint32_t> indices;    // 3 per triangle
     std::vector<std::uint32_t> tri_rgb;    // 0xRRGGBB per triangle (material base colour)
+    std::vector<float> tri_uv;             // u,v for each triangle corner (6 floats per triangle), empty if none
 };
 
 bool isModelExtension(std::wstring_view ext_lower_with_dot) noexcept;

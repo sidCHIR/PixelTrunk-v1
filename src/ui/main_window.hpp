@@ -123,6 +123,7 @@ public:
     void actionOpenInEditor(bool choose_editor);
     void actionRestoreFromBackup();
     void updateOriginInfo();
+    void actionReleaseAudit();
     void showRecent(RecentKind kind);
     void showMissingCredits();
     void showPathSet(const std::vector<std::wstring>& paths, const std::string& label);

@@ -4,6 +4,7 @@
 #include "core/audio.hpp"
 #include "core/font_preview.hpp"
 #include "core/library_ops.hpp"
+#include "core/release_tools.hpp"
 #include "core/zip_pack.hpp"
 #include "core/directory_scanner.hpp"
 #include "core/metadata_repository.hpp"
@@ -800,6 +801,227 @@ private slots:
         auto r = sendToEngine(*link, {{b + L"\\ws\\Hero Walk.png", L""}});
         QCOMPARE(r.written.size(), std::size_t(1));
         QVERIFY(r.written[0].ends_with(L"spr_Hero Walk.png"));
+    }
+
+
+    // ---------------------------------------------------------------- Wave 3
+    void versionHistoryAndDiff() {
+        QTemporaryDir tmp;
+        const std::wstring b = base(tmp);
+        const std::wstring asset = b + L"\\ws\\hero.png";
+        QImage img(8, 8, QImage::Format_ARGB32);
+        img.fill(Qt::red);
+        fs::create_directories(b + L"\\ws");
+        QVERIFY(img.save(QString::fromStdWString(asset)));
+        VersionStore vs(b + L"\\versions");
+        QVERIFY(vs.save(asset, "first").has_value());
+        std::string err;
+        QVERIFY(!vs.save(asset, "same again", &err).has_value());  // identical content isn't stored twice
+        img.setPixel(3, 3, qRgba(0, 0, 255, 255));
+        img.setPixel(4, 4, qRgba(0, 0, 255, 255));
+        QVERIFY(img.save(QString::fromStdWString(asset)));
+        QTest::qWait(1100);
+        QVERIFY(vs.save(asset, "outline pass").has_value());
+        const auto list = vs.list(asset);
+        QCOMPARE(list.size(), std::size_t(2));
+        QCOMPARE(QString::fromStdString(list[0].label), QStringLiteral("outline pass"));
+        int changed = 0;
+        pixelDiff(QImage(QString::fromStdWString(list[1].file)), QImage(QString::fromStdWString(asset)), Qt::magenta, &changed);
+        QCOMPARE(changed, 2);
+        const auto restored = vs.restoreAsNew(asset, list[1]);
+        QVERIFY(restored.has_value());
+        QVERIFY(fs::exists(*restored));
+        QVERIFY(fs::exists(asset));  // the later work is kept
+        QCOMPARE(QColor(QImage(QString::fromStdWString(*restored)).pixel(3, 3)), QColor(Qt::red));
+        vs.rekey(asset, b + L"\\ws\\hero_renamed.png");
+        QCOMPARE(vs.list(b + L"\\ws\\hero_renamed.png").size(), std::size_t(2));
+    }
+
+    void variantsRebuildWhenSourceChanges() {
+        QTemporaryDir tmp;
+        const std::wstring b = base(tmp);
+        QImage img(4, 4, QImage::Format_ARGB32);
+        img.fill(Qt::transparent);
+        img.setPixel(1, 1, qRgba(255, 255, 255, 255));
+        img.setPixel(2, 1, qRgba(255, 255, 255, 255));
+        const std::wstring src = b + L"\\gem.png";
+        QVERIFY(img.save(QString::fromStdWString(src)));
+        VariantRecipe r;
+        r.scale = 2;
+        r.trim = true;
+        r.outline_px = 1;
+        r.palette_swap = {{QColor(255, 255, 255), QColor(255, 0, 0)}};
+        r.suffix = "@2x_red";
+        const QImage out = applyRecipe(img, r);
+        QCOMPARE(out.size(), QSize(8, 6));  // trimmed 2x1, outline -> 4x3, scale 2 -> 8x6
+        QCOMPARE(QColor(out.pixel(3, 3)), QColor(255, 0, 0));
+        QCOMPARE(QColor(out.pixel(0, 2)), QColor(0, 0, 0));
+        VariantStore store(b + L"\\variants.json");
+        auto rec = store.build(src, r);
+        QVERIFY(rec.has_value());
+        QVERIFY(rec->output.ends_with(L"gem@2x_red.png"));
+        QVERIFY(store.stale().empty());
+        img.setPixel(0, 0, qRgba(255, 255, 255, 255));
+        QVERIFY(img.save(QString::fromStdWString(src)));
+        VariantStore reloaded(b + L"\\variants.json");
+        QCOMPARE(reloaded.stale().size(), std::size_t(1));
+        QCOMPARE(reloaded.rebuildStale(), 1);
+        QVERIFY(reloaded.stale().empty());
+        VariantRecipe bad;
+        bad.suffix = "";
+        bad.scale = 1;
+        QVERIFY(store.build(src, bad).has_value());  // empty suffix falls back to _variant, never overwrites the source
+    }
+
+    void alignmentFlagsJitter() {
+        std::vector<QImage> frames;
+        for (int i = 0; i < 4; ++i) {
+            QImage f(16, 16, QImage::Format_ARGB32);
+            f.fill(Qt::transparent);
+            const int shift = (i == 2) ? 3 : 0;  // frame 2 slides right
+            for (int y = 4; y <= 12; ++y)
+                for (int x = 6; x <= 9; ++x) f.setPixel(x + shift, y, qRgba(255, 255, 255, 255));
+            frames.push_back(f);
+        }
+        const auto rep = analyseAlignment(frames, 1);
+        QCOMPARE(rep.flagged, 1);
+        QVERIFY(rep.frames[2].flagged);
+        QCOMPARE(rep.frames[2].dx, 3);
+        QCOMPARE(rep.median_foot.y(), 12);
+        QVERIFY(!onionSkin(frames, 2, rep).isNull());
+    }
+
+    void godotUsageAndDependencies() {
+        QTemporaryDir tmp;
+        const std::wstring g = base(tmp) + L"\\game";
+        writeText(g + L"\\project.godot", "config/name=\"G\"\n");
+        writeText(g + L"\\assets\\hero.png", "x");
+        writeText(g + L"\\assets\\hero.png.import", "[remap]\nuid=\"uid://abc123\"\n");
+        writeText(g + L"\\scenes\\player.tscn",
+                  "[gd_scene format=3]\n[ext_resource type=\"Texture2D\" uid=\"uid://abc123\" path=\"res://assets/hero.png\" id=\"1\"]\n");
+        writeText(g + L"\\scenes\\enemy.tscn", "[node]\ntexture = ExtResource(\"uid://abc123\")\n");
+        writeText(g + L"\\scripts\\loader.gd", "var t = load(\"res://assets/sword.png\")\nvar d = load(path + name)\n");
+        const auto map = buildGodotUsageMap(g);
+        QCOMPARE(map.by_res_path.at("res://assets/hero.png").size(), std::size_t(2));  // path + uid reference
+        QCOMPARE(map.by_res_path.at("res://assets/sword.png").size(), std::size_t(1));
+        QCOMPARE(map.dynamic_loaders.size(), std::size_t(1));
+
+        // glTF buffers + images, OBJ -> MTL -> texture, Godot .tres
+        writeText(base(tmp) + L"\\m\\ship.gltf",
+                  R"({"asset":{"version":"2.0"},"buffers":[{"uri":"ship.bin","byteLength":4}],"images":[{"uri":"tex/hull.png"},{"uri":"gone.png"}]})");
+        writeText(base(tmp) + L"\\m\\ship.bin", "abcd");
+        writeText(base(tmp) + L"\\m\\tex\\hull.png", "x");
+        auto deps = findDependencies(base(tmp) + L"\\m\\ship.gltf");
+        QCOMPARE(deps.found.size(), std::size_t(2));
+        QCOMPARE(deps.missing.size(), std::size_t(1));
+        writeText(base(tmp) + L"\\o\\rock.obj", "mtllib rock.mtl\nv 0 0 0\n");
+        writeText(base(tmp) + L"\\o\\rock.mtl", "newmtl a\nmap_Kd -s 1 1 1 rock_diffuse.png\nmap_Bump missing_n.png\n");
+        writeText(base(tmp) + L"\\o\\rock_diffuse.png", "x");
+        deps = findDependencies(base(tmp) + L"\\o\\rock.obj");
+        QCOMPARE(deps.found.size(), std::size_t(2));  // mtl + diffuse
+        QCOMPARE(deps.missing.size(), std::size_t(1));
+        deps = findDependencies(g + L"\\scenes\\player.tscn", g);
+        QCOMPARE(deps.found.size(), std::size_t(1));
+    }
+
+    void releaseRecordAndVerify() {
+        QTemporaryDir tmp;
+        const std::wstring ws = base(tmp) + L"\\ws";
+        writeText(ws + L"\\a.png", "A");
+        writeText(ws + L"\\sub\\b.png", "B");
+        writeText(ws + L"\\.pixeltrunk\\x.bin", "internal");
+        auto rec = recordRelease("v1", ws, {{platform::caseFold(ws + L"\\a.png"), L"E:\\packs\\a.png"}});
+        QCOMPARE(rec.entries.size(), std::size_t(2));
+        const auto json = releaseToJson(rec);
+        const auto back = releaseFromJson(json);
+        QVERIFY(back.has_value());
+        QCOMPARE(QString::fromStdString(back->entries[0].origin), QStringLiteral("E:\\packs\\a.png"));
+        auto c = verifyRelease(*back, ws);
+        QVERIFY(c.exact());
+        QCOMPARE(c.matching, 2);
+        writeText(ws + L"\\a.png", "A2");
+        fs::remove(ws + L"\\sub\\b.png");
+        writeText(ws + L"\\new.png", "N");
+        c = verifyRelease(*back, ws);
+        QVERIFY(!c.exact());
+        QCOMPARE(c.changed.size(), std::size_t(1));
+        QCOMPARE(c.missing.size(), std::size_t(1));
+        QCOMPARE(c.extra.size(), std::size_t(1));
+        QVERIFY(!releaseFromJson("{}").has_value());
+    }
+
+    void packUpdateReview() {
+        QTemporaryDir tmp;
+        const std::wstring b = base(tmp);
+        writeText(b + L"\\v1\\a.png", "a1");
+        writeText(b + L"\\v1\\b.png", "b1");
+        writeText(b + L"\\v1\\c.png", "c1");
+        writeText(b + L"\\v1\\gone.png", "g");
+        writeText(b + L"\\v2\\a.png", "a2");   // changed, Workspace copy untouched -> safe
+        writeText(b + L"\\v2\\b.png", "b2");   // changed, Workspace copy edited -> conflict
+        writeText(b + L"\\v2\\c.png", "c1");   // same
+        writeText(b + L"\\v2\\new.png", "n"); // added
+        writeText(b + L"\\ws\\a.png", "a1");
+        writeText(b + L"\\ws\\b.png", "b1-edited");
+        std::map<std::wstring, std::wstring> ws_by_src = {{platform::caseFold(b + L"\\v1\\a.png"), b + L"\\ws\\a.png"},
+                                                          {platform::caseFold(b + L"\\v1\\b.png"), b + L"\\ws\\b.png"}};
+        const auto items = reviewPackUpdate(b + L"\\v1", b + L"\\v2", ws_by_src);
+        std::map<std::string, PackUpdateKind> kinds;
+        for (const auto& it : items) kinds[it.relative] = it.kind;
+        QCOMPARE(int(kinds["a.png"]), int(PackUpdateKind::SafeUpdate));
+        QCOMPARE(int(kinds["b.png"]), int(PackUpdateKind::Conflict));
+        QCOMPARE(int(kinds["c.png"]), int(PackUpdateKind::Unchanged));
+        QCOMPARE(int(kinds["gone.png"]), int(PackUpdateKind::RemovedInNew));
+        QCOMPARE(int(kinds["new.png"]), int(PackUpdateKind::NewInPack));
+    }
+
+    void reviewPackageRoundTrip() {
+        QTemporaryDir tmp;
+        const std::wstring b = base(tmp);
+        QImage img(8, 8, QImage::Format_ARGB32);
+        img.fill(Qt::green);
+        QVERIFY(img.save(QString::fromStdWString(b + L"\\slime.png")));
+        std::string err;
+        QVERIFY2(exportReviewPackage({{b + L"\\slime.png", img}}, "Slimes", b + L"\\r.ptreview", &err), err.c_str());
+        auto pkg = openReviewPackage(b + L"\\r.ptreview", &err);
+        QVERIFY2(pkg.has_value(), err.c_str());
+        QCOMPARE(pkg->items.size(), std::size_t(1));
+        QCOMPARE(pkg->previews[0].size(), QSize(8, 8));
+        QCOMPARE(QString::fromStdString(pkg->items[0].id), QString::fromStdString(*platform::sha256FileHex(b + L"\\slime.png", &err)));
+        pkg->items[0].favourite = true;
+        pkg->items[0].comment = "love the eyes";
+        std::string reviewer;
+        const auto fb = parseReviewFeedback(reviewFeedbackJson(*pkg, "Asha"), &reviewer);
+        QVERIFY(fb.has_value());
+        QCOMPARE(QString::fromStdString(reviewer), QStringLiteral("Asha"));
+        QVERIFY((*fb)[0].favourite);
+        QCOMPARE(QString::fromStdString((*fb)[0].comment), QStringLiteral("love the eyes"));
+        QVERIFY(!parseReviewFeedback("{}").has_value());
+    }
+
+    void modelWireframeAndUvLayout() {
+        QTemporaryDir tmp;
+        writeBytes(base(tmp) + L"\\box.glb", box_glb, box_glb_len);
+        ModelGeometry g;
+        std::string err;
+        QVERIFY(loadModel(base(tmp) + L"\\box.glb", nullptr, &g, &err));
+        ModelRenderOptions o;
+        o.size_px = 96;
+        o.wireframe = true;
+        QVERIFY(!renderModel(g, o).isNull());
+        // The Box sample has no texture coordinates; a UV layout is only drawn when they exist.
+        if (g.tri_uv.empty()) {
+            QVERIFY(renderUvLayout(g, 128).isNull());
+        } else {
+            QCOMPARE(renderUvLayout(g, 128).size(), QSize(128, 128));
+        }
+        ModelGeometry tri;
+        tri.positions = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+        tri.indices = {0, 1, 2};
+        tri.tri_rgb = {0xFFFFFF};
+        tri.tri_uv = {0, 0, 1, 0, 0, 1};
+        const QImage uv = renderUvLayout(tri, 128);
+        QCOMPARE(uv.size(), QSize(128, 128));
     }
 
     // ---------------------------------------------------------------- cloud + backup

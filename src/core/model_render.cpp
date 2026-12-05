@@ -119,6 +119,35 @@ QImage renderModel(const ModelGeometry& g, const ModelRenderOptions& o) {
     return img;
 }
 
+QImage renderUvLayout(const ModelGeometry& g, int size_px, QColor line) {
+    if (g.tri_uv.empty()) return {};
+    const int S = std::clamp(size_px, 64, 2048);
+    QImage img(S, S, QImage::Format_ARGB32_Premultiplied);
+    img.fill(QColor(0x14, 0x14, 0x14));
+    QPainter p(&img);
+    p.setPen(QColor(255, 255, 255, 40));
+    for (int i = 0; i <= 8; ++i) {
+        p.drawLine(i * S / 8, 0, i * S / 8, S);
+        p.drawLine(0, i * S / 8, S, i * S / 8);
+    }
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(QPen(line, 1.0));
+    auto pt = [&](std::size_t i) {
+        // wrap repeating UVs into the square so tiling textures still show their layout
+        float u = g.tri_uv[i], v = g.tri_uv[i + 1];
+        u -= std::floor(u);
+        v -= std::floor(v);
+        return QPointF(u * S, v * S);
+    };
+    for (std::size_t i = 0; i + 5 < g.tri_uv.size(); i += 6) {
+        const QPointF a = pt(i), b = pt(i + 2), c = pt(i + 4);
+        p.drawLine(a, b);
+        p.drawLine(b, c);
+        p.drawLine(c, a);
+    }
+    return img;
+}
+
 QImage renderModelThumbnail(const std::wstring& path, int size_px, std::string* error_out) {
     ModelGeometry g;
     if (!loadModel(path, nullptr, &g, error_out, 150000)) return {};

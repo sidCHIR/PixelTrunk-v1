@@ -16,6 +16,17 @@ PixelTrunk is a native Windows desktop application built with C++20, Qt 6 Widget
 - **Workbench interface:** Geist fonts, System/Dark/OLED/Light themes with new accents, a project switcher, a multi-select action bar and a full-width grid.
 - **Pattern batch rename** (`{name}_{n:03}`, `{w}x{h}`, find & replace, case) and full + relative paths with copy buttons in the Inspector.
 
+## Command line (for build scripts)
+
+```
+pixeltrunk-cli validate Assets --rules rules.json --json      # exit 1 if any asset breaks a rule
+pixeltrunk-cli atlas Assets/ui --out build/ui_atlas.png --padding 2 --trim
+pixeltrunk-cli credits --project "Slime Quest" --out CREDITS.md
+pixeltrunk-cli release record Workspace --name v0.3 --out v0.3.json
+pixeltrunk-cli release verify v0.3.json Workspace             # exit 1 unless the files match exactly
+pixeltrunk-cli godot-usage path/to/godot/project --json
+```
+
 ## Highlights (v1.1)
 
 - Fast, incremental indexing of large libraries (parallel scan, background header probing, persistent thumbnail cache, incremental change reconciliation), including OneDrive and other cloud-synced folders.

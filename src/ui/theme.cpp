@@ -412,8 +412,14 @@ QString buildStylesheet(const ThemeTokens& t) {
         border-color: {{border_strong}};
     }
     QPushButton:focus, QToolButton:focus {
-        border-color: {{accent}};
+        border: 2px solid {{accent}};
         outline: none;
+    }
+    QCheckBox:focus, QRadioButton:focus {
+        color: {{accent}};
+    }
+    QListView:focus, QTreeView:focus, QTableView:focus, QPlainTextEdit:focus, QSpinBox:focus {
+        border: 1px solid {{accent}};
     }
     QPushButton:disabled, QToolButton:disabled {
         background-color: transparent;

@@ -71,6 +71,7 @@ void sampleTriangles(ModelGeometry& g, std::size_t max_tris) {
     }
     g.indices.swap(idx);
     g.tri_rgb.swap(col);
+    g.tri_uv.clear();  // UV layout is only drawn for models small enough to keep every triangle
 }
 
 // ---------------------------------------------------------------- glTF / GLB
@@ -91,8 +92,10 @@ void gltfRelease(const cgltf_memory_options*, const cgltf_file_options*, void* d
 void gltfAppendPrimitive(const cgltf_primitive& prim, const float* world, ModelInfo* info, ModelGeometry* g) {
     if (prim.type != cgltf_primitive_type_triangles) return;
     const cgltf_accessor* pos = nullptr;
+    const cgltf_accessor* uv = nullptr;
     for (cgltf_size a = 0; a < prim.attributes_count; ++a) {
         if (prim.attributes[a].type == cgltf_attribute_type_position) pos = prim.attributes[a].data;
+        if (prim.attributes[a].type == cgltf_attribute_type_texcoord && prim.attributes[a].index == 0) uv = prim.attributes[a].data;
     }
     if (!pos) return;
     const std::size_t vcount = pos->count;
@@ -122,6 +125,11 @@ void gltfAppendPrimitive(const cgltf_primitive& prim, const float* world, ModelI
         for (std::size_t k = 0; k < 3; ++k) {
             const std::size_t vi = prim.indices ? cgltf_accessor_read_index(prim.indices, i + k) : i + k;
             g->indices.push_back(base + static_cast<std::uint32_t>(std::min(vi, vcount - 1)));
+            if (uv) {
+                float t[2] = {0, 0};
+                cgltf_accessor_read_float(uv, std::min(vi, vcount - 1), t, 2);
+                g->tri_uv.insert(g->tri_uv.end(), {t[0], t[1]});
+            }
         }
         g->tri_rgb.push_back(rgb);
     }
@@ -259,6 +267,10 @@ bool loadUfbx(const std::wstring& path, bool obj, ModelInfo* info, ModelGeometry
                                                                 ufbx_get_vertex_vec3(&mesh->vertex_position, tri_idx[t * 3 + static_cast<uint32_t>(k)]));
                     g->positions.insert(g->positions.end(), {static_cast<float>(p.x), static_cast<float>(p.y), static_cast<float>(p.z)});
                     g->indices.push_back(base + static_cast<std::uint32_t>(k));
+                    if (mesh->vertex_uv.exists) {
+                        const ufbx_vec2 uvv = ufbx_get_vertex_vec2(&mesh->vertex_uv, tri_idx[t * 3 + static_cast<uint32_t>(k)]);
+                        g->tri_uv.insert(g->tri_uv.end(), {static_cast<float>(uvv.x), 1.0f - static_cast<float>(uvv.y)});
+                    }
                 }
                 g->tri_rgb.push_back(rgb);
             }

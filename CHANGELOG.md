@@ -117,16 +117,46 @@
   packs that need reconnecting.
 - Libraries: miniz (ZIP), stb_vorbis, dr_wav, dr_mp3, dr_flac (all MIT / public domain).
 
+### New — wave 3
+
+- **H1 Source pack updates** (*Actions → Review a Source Pack Update*): compare the installed pack with its new version.
+  Files you never edited are updated automatically; files where both you and the creator changed something are flagged
+  as conflicts with a side-by-side view (installed / new / yours). Optionally re-points the Source at the new folder.
+- **H3 Where is this used?** (*Tools*, Godot): scans scenes, resources and scripts for `res://` and `uid://` references.
+  Scripts that build paths at runtime are listed as "unknown" rather than guessed.
+- **H4 Dependencies on export:** sending a `.gltf` brings its `.bin` and textures, an `.obj` its `.mtl` and texture maps,
+  a Godot `.tres`/`.tscn` its resources; missing ones are reported.
+- **H6 Variants** (*Tools → Make Variant*): pixel-perfect 2–8× scale, trim, outline and exact palette swaps. The original
+  is never touched; *Actions → Rebuild Variants* regenerates any variant whose source changed.
+- **H7 Version history** (*Tools → Version History*, `Ctrl+Shift+H`): save labelled local versions, compare any version
+  with the current file (side by side + changed pixels highlighted) and restore as a new file.
+- **H8 Releases** (*Actions → Record / Verify Release*): record every Workspace file with its SHA-256, origin and engine
+  settings; verify later, on any PC, that exactly those files are present.
+- **H9 Release audit** (*Actions → Release Audit*): one table of Workspace assets with engine usage, credits, changes since
+  import and readability, sorted by what needs attention; export as Markdown.
+- **H10 Command line:** `pixeltrunk-cli.exe` runs scan, validate, atlas, credits, release record/verify and godot-usage,
+  with `--json` output and exit codes for build scripts.
+- **H12 Review packages:** *Tools → Export Review Package* writes a `.ptreview` file; a teammate opens it
+  (*Actions → Open Review Package*), stars and comments, and sends back a small `.ptfeedback` file that
+  *Import Review Feedback* merges into favourites, notes and a `#reviewed` tag (matched by content, so renames don't matter).
+- **H13 Animation alignment** (*Tools*): onion skin of neighbouring frames, the median ground line, and frames whose feet
+  jump more than the tolerance flagged.
+- **3D Wireframe and UV views** in Quick Look (W / U).
+- **B14 Accessibility:** clearer focus rings, screen-reader text for every asset card (name, type, size, favourite, tags)
+  and accessible names on all new controls.
+
 ### Tests
 
-- New `test_v2` suite (31 tests): rename patterns and collisions, engine detection and reference paths, send policies,
+- New `test_v2` suite (39 tests): rename patterns and collisions, engine detection and reference paths, send policies,
   link persistence, GLB/FBX/OBJ loading and corrupt files, rendering, scanner + search, Dropbox config parsing,
   backups, preference migration, accent contrast, fonts and the selection bar.
 - Wave 1 adds notes/tags/recent persistence, atlas determinism and overlap checks, SpriteFrames output, nine-slice
   corners, validation rules and contact sheets.
 - Wave 2 adds audio decoding and waveforms, font coverage, ZIP reading and zip-slip protection, rules, backup restore,
   cross-project search and export renaming.
-- Full suite under Wine: 109 passed, 3 skipped, 2 failed. The 2 failures are the same Wine-only cases as v1.0/v1.1
+- Wave 3 adds version history and diffs, variants, alignment, Godot usage, dependencies, releases, pack updates,
+  review packages and UV layouts.
+- Full suite under Wine: 117 passed, 3 skipped, 2 failed. The 2 failures are the same Wine-only cases as v1.0/v1.1
   (a locked-directory ACL and a shutdown-timing check).
 
 ## 1.1.0 — 2026-12-05

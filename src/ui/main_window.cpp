@@ -4,6 +4,11 @@
 #include "ui/feature_dialogs.hpp"
 #include "ui/tool_dialogs.hpp"
 #include "ui/media_dialogs.hpp"
+#include "ui/release_dialogs.hpp"
+#include "core/release_tools.hpp"
+#include "core/credits.hpp"
+#include <QRegularExpression>
+#include <set>
 #include "core/library_ops.hpp"
 #include <QFileInfo>
 #include <QProcess>
@@ -1781,6 +1786,29 @@ void MainWindow::actionSendToEngine(const std::wstring& engine_root) {
         }
         items.push_back(std::move(it));
     }
+    // H4: bring along what each asset needs (glTF buffers and textures, OBJ materials and maps, Godot resources).
+    std::vector<std::string> missing_deps;
+    {
+        std::unordered_set<std::wstring> have;
+        for (const auto& it : items) have.insert(platform::caseFold(it.source_path));
+        const std::size_t n = items.size();
+        for (std::size_t i = 0; i < n; ++i) {
+            const auto deps = findDependencies(items[i].source_path);
+            for (const auto& m : deps.missing) missing_deps.push_back(platform::wideToUtf8(std::filesystem::path(items[i].source_path).filename().wstring()) + " → " + m);
+            const std::filesystem::path base = std::filesystem::path(items[i].source_path).parent_path();
+            for (const auto& d : deps.found) {
+                if (!have.insert(platform::caseFold(d)).second) continue;
+                EngineSendItem dep;
+                dep.source_path = d;
+                std::error_code ec;
+                const auto rel = std::filesystem::relative(std::filesystem::path(d).parent_path(), base, ec);
+                dep.relative_folder = items[i].relative_folder;
+                if (!ec && !rel.empty() && rel != L".") dep.relative_folder = (std::filesystem::path(dep.relative_folder) / rel).lexically_normal().wstring();
+                items.push_back(std::move(dep));
+            }
+        }
+    }
+
     OperationCoordinator::TaskSpec spec;
     spec.operation_type = "send_to_engine";
     spec.project_id = p->id;
@@ -1791,7 +1819,7 @@ void MainWindow::actionSendToEngine(const std::wstring& engine_root) {
         *refs = r.references;
         return r.outcome;
     };
-    spec.on_complete_gui = [this, refs, pid = p->id](const OperationOutcome& out) {
+    spec.on_complete_gui = [this, refs, pid = p->id, missing_deps](const OperationOutcome& out) {
         {
             std::vector<std::wstring> sent;
             for (const auto& c : out.completed) sent.push_back(c.source);
@@ -1807,7 +1835,12 @@ void MainWindow::actionSendToEngine(const std::wstring& engine_root) {
             msg += refs->size() == 1 ? QStringLiteral(" Its engine path is on the clipboard.")
                                      : QStringLiteral(" Their engine paths are on the clipboard.");
         }
-        if (!out.failed.empty()) NoticeDialog::showNotice(this, QStringLiteral("Send to engine"), msg, tokens_);
+        if (!missing_deps.empty()) {
+            QStringList l;
+            for (const auto& m : missing_deps) l << QString::fromStdString(m);
+            msg += QStringLiteral("\n\nMissing dependencies (referenced but not found):\n") + l.join(QLatin1Char('\n'));
+        }
+        if (!out.failed.empty() || !missing_deps.empty()) NoticeDialog::showNotice(this, QStringLiteral("Send to engine"), msg, tokens_);
         setStatusMessage(msg);
     };
     coordinator_.submit(std::move(spec), true);
@@ -2075,6 +2108,236 @@ void MainWindow::runTool(const QString& id) {
         }
     } else if (id == QStringLiteral("restore")) {
         actionRestoreFromBackup();
+    } else if (id == QStringLiteral("versions")) {
+        if (selected.size() != 1 || !p) return;
+        VersionStore store(data_dir_ + L"\\versions\\" + platform::utf8ToWide(p->id));
+        VersionHistoryDialog dlg(selected[0].path, store, tokens_, this);
+        dlg.exec();
+        if (!dlg.restoredPath().empty()) requestAsyncProjectScan({dlg.restoredPath()});
+    } else if (id == QStringLiteral("variant")) {
+        if (selected.size() != 1 || !p) return;
+        VariantStore store(data_dir_ + L"\\variants\\" + platform::utf8ToWide(p->id) + L".json");
+        VariantDialog dlg(selected[0].path, store, tokens_, this);
+        if (dlg.exec() == QDialog::Accepted) requestAsyncProjectScan({dlg.builtPath()});
+    } else if (id == QStringLiteral("rebuild_variants")) {
+        if (!p) return;
+        VariantStore store(data_dir_ + L"\\variants\\" + platform::utf8ToWide(p->id) + L".json");
+        const auto stale = store.stale();
+        std::string err;
+        const int n = store.rebuildStale(&err);
+        requestAsyncProjectScan();
+        NoticeDialog::showNotice(this, QStringLiteral("Variants"),
+                                 QStringLiteral("%1 variant(s) recorded, %2 out of date, %3 rebuilt.%4").arg(store.records().size()).arg(stale.size()).arg(n)
+                                     .arg(err.empty() ? QString() : QStringLiteral("\n") + QString::fromStdString(err)), tokens_);
+    } else if (id == QStringLiteral("alignment")) {
+        if (selected.size() != 1) return;
+        const QImage img = load(selected[0]);
+        if (img.isNull()) return;
+        const int side = std::min(img.width(), img.height());
+        AlignmentDialog dlg(img, QSize(side, side), tokens_, this);
+        dlg.exec();
+    } else if (id == QStringLiteral("usage")) {
+        if (selected.size() != 1 || !p) return;
+        std::optional<EngineLink> godot;
+        for (const auto& l : engine_links_.linksFor(p->id)) if (l.kind == EngineKind::Godot) godot = l;
+        if (!godot) {
+            NoticeDialog::showNotice(this, QStringLiteral("Where is this used?"), QStringLiteral("Link a Godot project first (Library → Engines)."), tokens_);
+            return;
+        }
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const UsageMap map = buildGodotUsageMap(godot->project_root);
+        QApplication::restoreOverrideCursor();
+        // The asset may be inside the Godot project, or be the source of a copy sent there with the same name.
+        const std::wstring name = std::filesystem::path(selected[0].path).filename().wstring();
+        std::vector<QStringList> rows;
+        for (const auto& [res, refs] : map.by_res_path) {
+            const bool same_file = platform::isSubpathOrEqual(selected[0].path, godot->project_root)
+                                       ? res == engineReferencePath(*godot, selected[0].path)
+                                       : QString::fromStdString(res).endsWith(QLatin1Char('/') + QString::fromStdWString(name), Qt::CaseInsensitive);
+            if (!same_file) continue;
+            for (const auto& r : refs) {
+                rows.push_back({QString::fromStdString(res), QString::fromStdWString(std::filesystem::relative(r.file, godot->project_root).wstring()),
+                                QString::number(r.line), QStringLiteral("confirmed")});
+            }
+        }
+        QString summary = QStringLiteral("%1 reference(s) in %2 scanned Godot file(s).").arg(rows.size()).arg(map.files_scanned);
+        if (!map.dynamic_loaders.empty())
+            summary += QStringLiteral(" %1 script(s) build resource paths at runtime, so usage there can't be confirmed.").arg(map.dynamic_loaders.size());
+        for (const auto& d : map.dynamic_loaders)
+            rows.push_back({QStringLiteral("(runtime path)"), QString::fromStdWString(std::filesystem::relative(d, godot->project_root).wstring()), QString(), QStringLiteral("unknown")});
+        ReportDialog dlg(QStringLiteral("Where is %1 used?").arg(QString::fromStdWString(name)), summary,
+                         {QStringLiteral("Resource"), QStringLiteral("Used in"), QStringLiteral("Line"), QStringLiteral("Certainty")}, rows, tokens_, this);
+        dlg.exec();
+    } else if (id == QStringLiteral("pack_update")) {
+        if (!p || p->sources.empty()) {
+            NoticeDialog::showNotice(this, QStringLiteral("Pack update"), QStringLiteral("Link a Source pack first."), tokens_);
+            return;
+        }
+        QStringList names;
+        for (const auto& s2 : p->sources) names << QString::fromStdWString(s2);
+        bool ok = false;
+        const QString old_root = names.size() == 1 ? names[0]
+                                 : QInputDialog::getItem(this, QStringLiteral("Pack update"), QStringLiteral("Which Source pack has a new version?"), names, 0, false, &ok);
+        if (old_root.isEmpty() || (names.size() > 1 && !ok)) return;
+        const QString new_root = QFileDialog::getExistingDirectory(this, QStringLiteral("Choose the folder of the NEW version of the pack"));
+        if (new_root.isEmpty()) return;
+        std::map<std::wstring, std::wstring> ws_by_source;
+        for (const auto& [ws_cf, o] : metadata_repo_.getAssetOriginsMap(p->id))
+            ws_by_source[platform::caseFold(platform::normalizeSeparators(o.source_path))] = o.asset_path;
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        auto items = reviewPackUpdate(old_root.toStdWString(), platform::normalizeSeparators(QDir::toNativeSeparators(new_root).toStdWString()), ws_by_source);
+        QApplication::restoreOverrideCursor();
+        PackUpdateDialog dlg(items, tokens_, this);
+        if (dlg.exec() != QDialog::Accepted) return;
+        int updated = 0;
+        std::vector<std::wstring> changed;
+        for (const auto& it : dlg.items()) {
+            if (it.kind != PackUpdateKind::SafeUpdate || it.workspace_copy.empty()) continue;
+            std::error_code ec;
+            std::filesystem::copy_file(it.new_file, it.workspace_copy, std::filesystem::copy_options::overwrite_existing, ec);
+            if (!ec) {
+                ++updated;
+                changed.push_back(it.workspace_copy);
+            }
+        }
+        if (dlg.switchPack()) {
+            std::string err;
+            auto upd = registry_.reconnectSource(p->id, old_root.toStdWString(), platform::normalizeSeparators(QDir::toNativeSeparators(new_root).toStdWString()), &err);
+            if (upd) {
+                MetadataPathUpdate u;
+                u.kind = "source_reconnect";
+                u.old_path = old_root.toStdWString();
+                u.new_path = *upd;
+                u.is_dir = true;
+                metadata_repo_.applyPathUpdates(p->id, {u});
+            }
+        }
+        requestAsyncProjectScan(changed);
+        setStatusMessage(QStringLiteral("Updated %1 Workspace file(s) from the new pack.").arg(updated));
+    } else if (id == QStringLiteral("release_record")) {
+        if (!p) return;
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, QStringLiteral("Record release"), QStringLiteral("Release name (e.g. v0.3 demo):"), QLineEdit::Normal, {}, &ok);
+        if (!ok || name.trimmed().isEmpty()) return;
+        std::map<std::wstring, std::wstring> origins;
+        for (const auto& [k, o] : metadata_repo_.getAssetOriginsMap(p->id)) origins[platform::caseFold(platform::normalizeSeparators(o.asset_path))] = o.source_path;
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        auto rec = recordRelease(name.trimmed().toStdString(), p->workspace, origins);
+        if (auto l = engine_links_.defaultFor(p->id)) {
+            rec.settings["engine"] = engineKindName(l->kind);
+            rec.settings["engine_version"] = l->engine_version;
+            rec.settings["import_folder"] = platform::wideToUtf8(l->import_subdir);
+        }
+        QApplication::restoreOverrideCursor();
+        const std::wstring dir = data_dir_ + L"\\releases\\" + platform::utf8ToWide(p->id);
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        QString safe = name.trimmed();
+        safe.replace(QRegularExpression(QStringLiteral("[<>:\"/\\\\|?*]")), QStringLiteral("_"));
+        const std::wstring file = dir + L"\\" + safe.toStdWString() + L".json";
+        std::string err;
+        if (!platform::atomicWriteFile(file, releaseToJson(rec), &err)) {
+            NoticeDialog::showNotice(this, QStringLiteral("Record release"), QString::fromStdString(err), tokens_);
+            return;
+        }
+        NoticeDialog::showNotice(this, QStringLiteral("Release recorded"),
+                                 QStringLiteral("Recorded %1 file(s) with their content hashes as \"%2\".\n\nUse Verify Release on any PC to check it has "
+                                                "exactly these files. The record is also usable with pixeltrunk-cli in a build script:\n%3")
+                                     .arg(rec.entries.size()).arg(name.trimmed(), QString::fromStdWString(file)), tokens_);
+    } else if (id == QStringLiteral("release_verify")) {
+        if (!p) return;
+        const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Choose a release record"),
+                                                       QString::fromStdWString(data_dir_ + L"\\releases\\" + platform::utf8ToWide(p->id)), QStringLiteral("Release (*.json)"));
+        if (f.isEmpty()) return;
+        QFile rf(f);
+        rf.open(QIODevice::ReadOnly);
+        const auto rec = releaseFromJson(rf.readAll().toStdString());
+        if (!rec) {
+            NoticeDialog::showNotice(this, QStringLiteral("Verify release"), QStringLiteral("That isn't a PixelTrunk release record."), tokens_);
+            return;
+        }
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const auto c = verifyRelease(*rec, p->workspace);
+        QApplication::restoreOverrideCursor();
+        std::vector<QStringList> rows;
+        for (const auto& m : c.missing) rows.push_back({QStringLiteral("Missing"), QString::fromStdString(m)});
+        for (const auto& m : c.changed) rows.push_back({QStringLiteral("Changed"), QString::fromStdString(m)});
+        for (const auto& m : c.extra) rows.push_back({QStringLiteral("Not in release"), QString::fromStdString(m)});
+        ReportDialog dlg(QStringLiteral("Verify \"%1\"").arg(QString::fromStdString(rec->name)),
+                         c.exact() ? QStringLiteral("✓ This PC has exactly the %1 files of the release.").arg(c.matching)
+                                   : QStringLiteral("%1 matching, %2 missing, %3 changed, %4 extra.").arg(c.matching).arg(c.missing.size()).arg(c.changed.size()).arg(c.extra.size()),
+                         {QStringLiteral("Status"), QStringLiteral("File")}, rows, tokens_, this);
+        dlg.exec();
+    } else if (id == QStringLiteral("audit")) {
+        actionReleaseAudit();
+    } else if (id == QStringLiteral("review_export")) {
+        if (selected.empty()) return;
+        const QString f = QFileDialog::getSaveFileName(this, QStringLiteral("Export review package"), QStringLiteral("review.ptreview"),
+                                                       QStringLiteral("PixelTrunk review (*.ptreview)"));
+        if (f.isEmpty()) return;
+        std::vector<std::pair<std::wstring, QImage>> items;
+        for (const auto& a : selected) items.emplace_back(a.path, load(a));
+        std::string err;
+        if (!exportReviewPackage(items, p ? p->name : std::string("Review"), QDir::toNativeSeparators(f).toStdWString(), &err)) {
+            NoticeDialog::showNotice(this, QStringLiteral("Review package"), QString::fromStdString(err), tokens_);
+            return;
+        }
+        setStatusMessage(QStringLiteral("Review package with %1 asset(s) saved. Send it to a teammate; they open it in PixelTrunk (Actions → Open Review Package).").arg(items.size()));
+    } else if (id == QStringLiteral("review_open")) {
+        const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Open review package"), QString(), QStringLiteral("PixelTrunk review (*.ptreview)"));
+        if (f.isEmpty()) return;
+        std::string err;
+        auto pkg = openReviewPackage(QDir::toNativeSeparators(f).toStdWString(), &err);
+        if (!pkg) {
+            NoticeDialog::showNotice(this, QStringLiteral("Review package"), QString::fromStdString(err), tokens_);
+            return;
+        }
+        ReviewDialog dlg(std::move(*pkg), tokens_, this);
+        dlg.exec();
+    } else if (id == QStringLiteral("review_import")) {
+        if (!p) return;
+        const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Import review feedback"), QString(), QStringLiteral("Feedback (*.ptfeedback)"));
+        if (f.isEmpty()) return;
+        QFile ff(f);
+        ff.open(QIODevice::ReadOnly);
+        std::string reviewer;
+        const auto items = parseReviewFeedback(ff.readAll().toStdString(), &reviewer);
+        if (!items) {
+            NoticeDialog::showNotice(this, QStringLiteral("Review feedback"), QStringLiteral("That isn't a PixelTrunk feedback file."), tokens_);
+            return;
+        }
+        // Match by content hash, so feedback still lands after renames.
+        std::map<std::string, const AssetEntry*> by_hash;
+        const auto snap = asset_index_.snapshot();
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        if (snap) {
+            std::set<std::string> wanted;
+            std::map<std::string, std::string> wanted_names;
+            for (const auto& it : *items) wanted_names[platform::caseFoldUtf8(it.name)] = it.id;
+            for (const auto& a : snap->assets) {
+                if (!wanted_names.contains(a.name_folded_utf8) && items->size() > 50) continue;  // big libraries: check same-named files first
+                std::string err2;
+                if (auto h = platform::sha256FileHex(a.path, &err2)) by_hash[*h] = &a;
+            }
+        }
+        QApplication::restoreOverrideCursor();
+        int applied = 0;
+        for (const auto& it : *items) {
+            auto m = by_hash.find(it.id);
+            if (m == by_hash.end()) continue;
+            const AssetEntry* a = m->second;
+            if (it.favourite) metadata_repo_.setFavorite(p->id, a->path, true);
+            if (!it.comment.empty()) {
+                std::string text = a->note;
+                if (!text.empty()) text += "\n";
+                text += "Review" + (reviewer.empty() ? std::string() : " (" + reviewer + ")") + ": " + it.comment;
+                metadata_repo_.setNote(p->id, a->path, text);
+            }
+            metadata_repo_.addTag(p->id, a->path, "reviewed");
+            ++applied;
+        }
+        refreshMetadataOnly();
+        setStatusMessage(QStringLiteral("Merged feedback on %1 of %2 asset(s): favourites starred, comments added to notes, tagged #reviewed.").arg(applied).arg(items->size()));
     } else if (id == QStringLiteral("clean_tags")) {
         if (!p) return;
         const std::string pid = p->id;
@@ -2194,6 +2457,63 @@ void MainWindow::updateOriginInfo() {
             if (now.size() == 1 && now[0] == id) self->inspector_->setOriginInfo(state);
         }, Qt::QueuedConnection);
     });
+}
+
+void MainWindow::actionReleaseAudit() {
+    const ProjectEntry* p = registry_.active();
+    const auto snap = asset_index_.snapshot();
+    if (!p || !snap) return;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    std::vector<std::wstring> roots;
+    for (const auto& s : p->sources) roots.push_back(platform::canonicalPath(s, false).value_or(s));
+    const auto origins = metadata_repo_.getAssetOriginsMap(p->id);
+    const auto packs = metadata_repo_.listSourcePacks(p->id);
+    std::optional<EngineLink> godot;
+    for (const auto& l : engine_links_.linksFor(p->id)) if (l.kind == EngineKind::Godot) godot = l;
+    UsageMap usage;
+    std::set<std::wstring> used_names;
+    if (godot) {
+        usage = buildGodotUsageMap(godot->project_root);
+        for (const auto& [res, refs] : usage.by_res_path) {
+            const auto slash = res.find_last_of('/');
+            used_names.insert(platform::caseFold(platform::utf8ToWide(slash == std::string::npos ? res : res.substr(slash + 1))));
+        }
+    }
+    std::vector<QStringList> rows;
+    int issues = 0;
+    for (const auto& a : snap->assets) {
+        if (a.scope != ScopeKind::Workspace) continue;
+        const bool credited = !CreditsBuilder::creditLineFor(a, roots, origins, packs).empty();
+        QString changed = QStringLiteral("—");
+        if (auto o = origins.find(a.path_cf); o != origins.end()) {
+            std::error_code ec;
+            if (!std::filesystem::exists(o->second.source_path, ec)) changed = QStringLiteral("original missing");
+            else if (std::filesystem::file_size(o->second.source_path, ec) != a.size_bytes) changed = QStringLiteral("edited");
+            else changed = QStringLiteral("unchanged");
+        } else {
+            changed = QStringLiteral("unknown origin");
+        }
+        const QString used = !godot ? QStringLiteral("(no Godot link)")
+                           : used_names.contains(platform::caseFold(a.name)) ? QStringLiteral("used")
+                           : usage.dynamic_loaders.empty() ? QStringLiteral("not referenced") : QStringLiteral("unknown");
+        const bool problem = !credited || a.decode_failed || changed == QStringLiteral("unknown origin") || changed == QStringLiteral("original missing");
+        if (problem) ++issues;
+        rows.push_back({problem ? QStringLiteral("⚠") : QStringLiteral("✓"), QString::fromStdWString(a.name), used,
+                        credited ? QStringLiteral("credited") : QStringLiteral("missing credits"), changed,
+                        a.decode_failed ? QStringLiteral("unreadable") : QStringLiteral("ok"), QString::fromStdWString(a.path)});
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const QStringList& x, const QStringList& y) { return x[0] > y[0]; });
+    QApplication::restoreOverrideCursor();
+    ReportDialog dlg(QStringLiteral("Release audit: %1").arg(QString::fromStdString(p->name)),
+                     QStringLiteral("%1 Workspace asset(s), %2 need attention (missing credits, unknown or missing originals, unreadable files). "
+                                    "Engine usage comes from the linked Godot project.").arg(rows.size()).arg(issues),
+                     {QString(), QStringLiteral("Asset"), QStringLiteral("In engine"), QStringLiteral("Credits"), QStringLiteral("Since import"),
+                      QStringLiteral("File"), QStringLiteral("Path")},
+                     rows, tokens_, this);
+    connect(&dlg, &ReportDialog::rowActivated, this, [this, rows](int r) {
+        if (r >= 0 && static_cast<std::size_t>(r) < rows.size()) platform::revealInExplorer(rows[static_cast<std::size_t>(r)][6].toStdWString());
+    });
+    dlg.exec();
 }
 
 void MainWindow::actionAddCloudSource() {
@@ -3439,6 +3759,15 @@ void MainWindow::showActionsDropdown() {
     m.addAction(QStringLiteral("Organise with Rules..."), this, [this]() { runTool(QStringLiteral("rules")); })->setEnabled(p != nullptr);
     m.addAction(QStringLiteral("Search All Projects..."), this, [this]() { runTool(QStringLiteral("search_all")); });
     m.addAction(QStringLiteral("Browse a ZIP Pack..."), this, [this]() { runTool(QStringLiteral("zip")); })->setEnabled(p != nullptr);
+    m.addAction(QStringLiteral("Review a Source Pack Update..."), this, [this]() { runTool(QStringLiteral("pack_update")); })->setEnabled(p != nullptr);
+    m.addAction(QStringLiteral("Rebuild Variants"), this, [this]() { runTool(QStringLiteral("rebuild_variants")); })->setEnabled(p != nullptr);
+    m.addSeparator();
+    m.addAction(QStringLiteral("Release Audit..."), this, [this]() { runTool(QStringLiteral("audit")); })->setEnabled(p != nullptr);
+    m.addAction(QStringLiteral("Record Release..."), this, [this]() { runTool(QStringLiteral("release_record")); })->setEnabled(p != nullptr);
+    m.addAction(QStringLiteral("Verify Release..."), this, [this]() { runTool(QStringLiteral("release_verify")); })->setEnabled(p != nullptr);
+    m.addAction(QStringLiteral("Open Review Package..."), this, [this]() { runTool(QStringLiteral("review_open")); });
+    m.addAction(QStringLiteral("Import Review Feedback..."), this, [this]() { runTool(QStringLiteral("review_import")); })->setEnabled(p != nullptr);
+    m.addSeparator();
 
     QAction* a_cloud = m.addAction(QStringLiteral("Back up Project to Cloud or Folder..."));
     a_cloud->setEnabled(p != nullptr);

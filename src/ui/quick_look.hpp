@@ -124,6 +124,8 @@ private:
     QComboBox* clip_combo_ = nullptr;
     QPushButton* btn_save_clip_ = nullptr;
     QPushButton* btn_backdrop_ = nullptr;
+    QPushButton* btn_wire_ = nullptr;
+    QPushButton* btn_uv_ = nullptr;
     // N1: named clips per sprite sheet: name -> (first frame, frame count, fps)
     struct Clip { QString name; int first = 0; int count = 1; int fps = 8; };
     std::vector<Clip> clips_;

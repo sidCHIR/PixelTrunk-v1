@@ -56,6 +56,15 @@ QuickLookFrames decodeForQuickLook(const std::wstring& path) {
         }
         ModelRenderOptions o;
         o.size_px = 560;
+        o.wireframe = QSettings().value(QStringLiteral("quicklook/wireframe"), false).toBool();
+        if (QSettings().value(QStringLiteral("quicklook/uv"), false).toBool()) {
+            QImage uv = renderUvLayout(g, 560);
+            if (!uv.isNull()) {
+                out.frames.push_back(uv);
+                out.model_summary = QStringLiteral("UV layout · %1 triangles").arg(QLocale().toString(info.triangles));
+                return out;
+            }
+        }
         for (int f = 0; f < 24; ++f) {
             o.yaw_deg = -35.0f + 15.0f * static_cast<float>(f);
             out.frames.push_back(renderModel(g, o));
@@ -373,6 +382,18 @@ QuickLookDialog::QuickLookDialog(QWidget* parent) : QDialog(parent) {
     btn_backdrop_->setToolTip(QStringLiteral("Preview the sprite on top of a screenshot of your game"));
     btn_backdrop_->setFocusPolicy(Qt::NoFocus);
     tl->addWidget(btn_backdrop_);
+    btn_wire_ = new QPushButton(QStringLiteral("Wireframe"), top);
+    btn_wire_->setCheckable(true);
+    btn_wire_->setChecked(QSettings().value(QStringLiteral("quicklook/wireframe"), false).toBool());
+    btn_wire_->setToolTip(QStringLiteral("3D models: draw the triangle edges (W)"));
+    btn_wire_->setFocusPolicy(Qt::NoFocus);
+    tl->addWidget(btn_wire_);
+    btn_uv_ = new QPushButton(QStringLiteral("UV"), top);
+    btn_uv_->setCheckable(true);
+    btn_uv_->setChecked(QSettings().value(QStringLiteral("quicklook/uv"), false).toBool());
+    btn_uv_->setToolTip(QStringLiteral("3D models: show the texture (UV) layout (U)"));
+    btn_uv_->setFocusPolicy(Qt::NoFocus);
+    tl->addWidget(btn_uv_);
     btn_sheet_ = mkBtn(QStringLiteral("Sprite sheet"), QStringLiteral("Animate as a sprite sheet (A)"));
     root->addWidget(top);
 
@@ -449,6 +470,14 @@ QuickLookDialog::QuickLookDialog(QWidget* parent) : QDialog(parent) {
         st.setValue(QStringLiteral("quicklook/backdrop"), f);
         canvas_->setSceneImage(img);
         canvas_->setBackground(QuickLookCanvas::Background::Scene);
+    });
+    connect(btn_wire_, &QPushButton::toggled, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("quicklook/wireframe"), on);
+        loadCurrent();
+    });
+    connect(btn_uv_, &QPushButton::toggled, this, [this](bool on) {
+        QSettings().setValue(QStringLiteral("quicklook/uv"), on);
+        loadCurrent();
     });
     connect(clip_combo_, &QComboBox::currentIndexChanged, this, [this](int) { applyClip(); });
     connect(btn_save_clip_, &QPushButton::clicked, this, [this]() {
@@ -677,6 +706,8 @@ void QuickLookDialog::keyPressEvent(QKeyEvent* e) {
         case Qt::Key_Equal: canvas_->setZoom(std::max(1, canvas_->zoom()) * 2); return;
         case Qt::Key_Minus: canvas_->setZoom(canvas_->zoom() <= 1 ? 0 : canvas_->zoom() / 2); return;
         case Qt::Key_B: btn_bg_->click(); return;
+        case Qt::Key_W: btn_wire_->toggle(); return;
+        case Qt::Key_U: btn_uv_->toggle(); return;
         case Qt::Key_A: btn_sheet_->toggle(); return;
         case Qt::Key_P: btn_play_->click(); return;
         default: break;
