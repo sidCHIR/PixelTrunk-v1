@@ -105,3 +105,14 @@ NO WARRANTY
 --------------------------------------------------------------------------------
 THE THIRD-PARTY COMPONENTS ARE PROVIDED "AS IS" UNDER THEIR RESPECTIVE LICENSES,
 WITHOUT WARRANTY OF ANY KIND. See the license texts for details.
+
+Geist and Geist Mono fonts
+Copyright (c) 2023 Vercel, in collaboration with basement.studio
+Licensed under the SIL Open Font License 1.1 (see Geist-OFL.txt).
+Bundled as resources/fonts/*.ttf.
+
+cgltf — single-file glTF 2.0 loader
+Copyright (c) 2018-2021 Johannes Kuhlmann. MIT License (see third_party/cgltf/LICENSE).
+
+ufbx — single-source-file FBX / OBJ loader
+Copyright (c) 2020 Samuli Raivio. MIT License or Public Domain (see third_party/ufbx/LICENSE).

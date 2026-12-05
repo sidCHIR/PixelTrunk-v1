@@ -1,4 +1,5 @@
 #include "core/thumbnail_pipeline.hpp"
+#include "core/model_render.hpp"
 #include "core/library_cache.hpp"
 #include "core/tga_decoder.hpp"
 #include "platform/windows_platform.hpp"
@@ -522,6 +523,28 @@ ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailReque
     if (effective_size == 0) {
         out.decode_failed = true;
         out.error_text = "Zero-byte image file";
+        return out;
+    }
+
+    // 3D models: render a shaded thumbnail instead of decoding an image.
+    if (const ImageFormat ext_fmt = parseImageFormat(std::wstring_view(req.path).substr(std::wstring_view(req.path).find_last_of(L'.') + 1));
+        isModelFormat(ext_fmt)) {
+        std::string model_err;
+        QImage rendered = renderModelThumbnail(req.path, std::clamp<int>(req.bucket_px, 64, 512), &model_err);
+        if (rendered.isNull()) {
+            out.decode_failed = true;
+            out.error_text = model_err.empty() ? "Could not read the 3D model" : model_err;
+            return out;
+        }
+        out.fmt = ext_fmt;
+        out.has_alpha = true;
+        out.dhash = computeDifferenceHash(rendered);
+        out.has_dhash = true;
+        if (const auto c = computeDominantColor(rendered)) {
+            out.dominant_rgb = *c;
+            out.has_color = true;
+        }
+        out.image = std::move(rendered);
         return out;
     }
 

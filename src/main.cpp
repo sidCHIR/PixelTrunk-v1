@@ -4,6 +4,7 @@
 #include "platform/windows_platform.hpp"
 #include "ui/icons.hpp"
 #include "ui/main_window.hpp"
+#include "ui/theme.hpp"
 
 #include <QApplication>
 #include <QCommandLineOption>
@@ -16,10 +17,12 @@ int main(int argc, char* argv[]) {
     iao::platform::setWindowsAppUserModelId(L"IndieAssetOrganizer.Native.v1");
 
     QApplication app(argc, argv);
+    QApplication::setOrganizationName(QStringLiteral("PixelTrunk"));
     QApplication::setApplicationName(QStringLiteral("PixelTrunk"));
     QApplication::setApplicationVersion(QStringLiteral(PIXELTRUNK_VERSION));
     QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
     app.setWindowIcon(iao::ui::officialAppIcon());
+    iao::ui::registerBundledFonts();
 
     QCommandLineParser parser;
     parser.setApplicationDescription(

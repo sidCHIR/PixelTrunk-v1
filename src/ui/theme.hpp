@@ -19,14 +19,24 @@ struct AccentPreset {
     const char* light_hex;
 };
 
-inline constexpr std::array<AccentPreset, 6> kAccentPresets = {{
-    {"cobalt",  "Cobalt Blue",   "#4F8EFF", "#2563EB"},
-    {"teal",    "Studio Teal",   "#22C4B5", "#0D9488"},
-    {"violet",  "Arcane Violet", "#9076FF", "#7C3AED"},
-    {"emerald", "Verdant Mint",  "#24C483", "#059669"},
-    {"amber",   "Ember Gold",    "#F5A524", "#D97706"},
-    {"rose",    "Crimson Rose",  "#F25A76", "#E11D48"},
+inline constexpr std::array<AccentPreset, 10> kAccentPresets = {{
+    {"lime",    "Workbench Lime", "#C6F432", "#4D7A00"},
+    {"signal",  "Signal Orange",  "#FF6B35", "#C2410C"},
+    {"sky",     "Arcade Sky",     "#5BC8FF", "#0369A1"},
+    {"pink",    "Bubblegum",      "#FF7AC6", "#BE185D"},
+    {"cobalt",  "Cobalt Blue",    "#4F8EFF", "#2563EB"},
+    {"teal",    "Studio Teal",    "#22C4B5", "#0D9488"},
+    {"violet",  "Arcane Violet",  "#9076FF", "#7C3AED"},
+    {"emerald", "Verdant Mint",   "#24C483", "#059669"},
+    {"amber",   "Ember Gold",     "#F5A524", "#D97706"},
+    {"rose",    "Crimson Rose",   "#F25A76", "#E11D48"},
 }};
+
+// Loads the bundled Geist / Geist Mono faces from resources. Safe to call more than once.
+void registerBundledFonts();
+// Family names to use in code that sets fonts directly.
+QString uiFontFamily();
+QString monoFontFamily();
 
 struct ThemeTokens {
     std::string mode = "dark";  // Resolved concrete mode: "dark", "black", or "light"

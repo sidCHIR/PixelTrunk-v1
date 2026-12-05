@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/model_loader.hpp"
+
 #include "core/asset_index.hpp"
 #include "core/preferences_store.hpp"
 #include "core/thumbnail_pipeline.hpp"
@@ -9,6 +11,9 @@
 
 #include <QComboBox>
 #include <QFrame>
+#include <QHash>
+#include <QPlainTextEdit>
+#include <QTimer>
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
@@ -66,6 +71,7 @@ public:
     void refreshMetadataIfShowing(const std::vector<AssetId>& updated_ids, const std::vector<AssetEntry>& selected_assets);
 
     QString displayedLocationText() const;
+    void setEngineTarget(const QString& engine_label);  // empty hides "Send to …"
     std::wstring copyPathValue() const noexcept { return current_copy_path_; }
 
 signals:
@@ -79,12 +85,19 @@ signals:
 
     void copyPathRequested(const std::wstring& path);
     void copyAssetsRequested();
+    void sendToEngineRequested();
+    void noteEdited(const std::wstring& path, const std::string& note);
     void cutAssetsRequested();
     void renameAssetRequested();
     void deleteAssetsRequested();
 
 private:
     void showDimsAndFormat(const AssetEntry& a);
+    void showPathRows(const AssetEntry& a);
+    void showModelFacts(const AssetEntry& a);
+    void applyFileInfoVisibility(bool single);
+    void requestHash(const AssetEntry& a);
+    std::wstring relativeDisplayFor(const AssetEntry& a) const;
 
     ThemeTokens tokens_;
     UserPreferences prefs_;
@@ -111,9 +124,28 @@ private:
     QLabel* val_format_ = nullptr;
     QLabel* val_size_ = nullptr;
     QLabel* val_location_ = nullptr;
+    QLabel* val_relative_ = nullptr;
+    QLabel* val_modified_ = nullptr;
+    QLabel* val_hash_ = nullptr;
+    QLabel* key_location_ = nullptr;
+    QLabel* key_relative_ = nullptr;
+    QLabel* key_size_ = nullptr;
+    QLabel* key_modified_ = nullptr;
+    QLabel* key_hash_ = nullptr;
+    QPushButton* btn_copy_rel_ = nullptr;
+    QPlainTextEdit* note_edit_ = nullptr;
+    QTimer note_timer_;
+    QString current_relative_;
+    QString hash_pending_key_;
+    QHash<QString, QString> hash_cache_;
+    QHash<QString, std::pair<ModelInfo, QString>> model_cache_;
+    QString model_pending_key_;
+    QLabel* key_dims_ = nullptr;
+    QLabel* key_format_ = nullptr;
     QPushButton* btn_copy_path_ = nullptr;
 
     QPushButton* btn_copy_ = nullptr;
+    QPushButton* btn_send_engine_ = nullptr;
     QPushButton* btn_cut_ = nullptr;
     QPushButton* btn_rename_ = nullptr;
     QPushButton* btn_delete_ = nullptr;

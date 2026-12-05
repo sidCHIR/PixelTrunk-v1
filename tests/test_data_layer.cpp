@@ -46,7 +46,7 @@ private slots:
 
         PreferencesStore store(prefs_path);
         QCOMPARE(store.prefs().theme_mode, std::string("dark"));
-        QCOMPARE(store.prefs().accent_key, std::string("cobalt"));
+        QCOMPARE(store.prefs().accent_key, std::string("lime"));
         QCOMPARE(store.prefs().thumbnail_size, 156);
 
         UserPreferences custom;
@@ -61,7 +61,7 @@ private slots:
 
         PreferencesStore reloaded(prefs_path);
         QCOMPARE(reloaded.prefs().theme_mode, std::string("black"));
-        QCOMPARE(reloaded.prefs().accent_key, std::string("cobalt"));
+        QCOMPARE(reloaded.prefs().accent_key, std::string("lime"));
         QCOMPARE(reloaded.prefs().thumbnail_size, 232);
         QCOMPARE(reloaded.prefs().show_format_badges, false);
         QVERIFY(reloaded.prefs().splitter_sizes.has_value());

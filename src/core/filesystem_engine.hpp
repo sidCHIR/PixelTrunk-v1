@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/rename_pattern.hpp"
+
 #include "core/asset_index.hpp"
 #include "core/recovery_journal.hpp"
 #include "core/types.hpp"
@@ -188,6 +190,15 @@ public:
         std::wstring_view prefix,
         const ProjectRootsContext& ctx,
         const std::unordered_map<std::wstring, std::unordered_map<std::wstring, std::wstring>>* cached_dir_entries = nullptr);
+
+    // v2 pattern rename ({name}, {n:03}, {w}x{h}, {folder}, {date}, find & replace, case).
+    // `file_info` (optional, same order as source_paths) supplies dimensions / dates for {w} {h} {date}.
+    static BatchRenamePreviewResult buildAndValidateBatchRenamePattern(
+        const std::vector<std::wstring>& source_paths,
+        const RenamePatternOptions& opts,
+        const ProjectRootsContext& ctx,
+        const std::unordered_map<std::wstring, std::unordered_map<std::wstring, std::wstring>>* cached_dir_entries = nullptr,
+        const std::vector<RenameTokenValues>* file_info = nullptr);
 
     static OperationOutcome executeSingleFileRename(
         std::wstring_view source_path,

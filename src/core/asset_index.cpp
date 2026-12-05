@@ -322,6 +322,8 @@ std::shared_ptr<const IndexSnapshot> AssetIndex::rebuildFromScan(
             ae.favorite = mit->second.favorite;
             ae.tags = mit->second.tags;
             ae.collection_ids = mit->second.collection_ids;
+            ae.note = mit->second.note;
+            ae.note_folded = platform::caseFoldUtf8(ae.note);
         }
 
         next->assets.push_back(std::move(ae));
@@ -351,8 +353,12 @@ std::shared_ptr<const IndexSnapshot> AssetIndex::updateMetadataOnly(
             ae.favorite = mit->second.favorite;
             ae.tags = mit->second.tags;
             ae.collection_ids = mit->second.collection_ids;
+            ae.note = mit->second.note;
+            ae.note_folded = platform::caseFoldUtf8(ae.note);
         } else {
             ae.favorite = false;
+            ae.note.clear();
+            ae.note_folded.clear();
             ae.tags.clear();
             ae.collection_ids.clear();
         }

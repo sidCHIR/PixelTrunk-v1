@@ -174,6 +174,8 @@ SearchQuery SearchQuery::parse(std::string_view utf8) {
                 if (val == "opaque") { q.alpha_ = false; continue; }
                 if (val == "cloud") { q.cloud_ = true; continue; }
                 if (val == "broken" || val == "unreadable") { q.broken_ = true; continue; }
+                if (val == "model" || val == "3d" || val == "mesh") { q.model_ = true; continue; }
+                if (val == "image" || val == "2d" || val == "sprite") { q.model_ = false; continue; }
                 if (val == "square") { q.orientation_ = Orientation::Square; continue; }
                 if (val == "landscape" || val == "wide") { q.orientation_ = Orientation::Landscape; continue; }
                 if (val == "portrait" || val == "tall") { q.orientation_ = Orientation::Portrait; continue; }
@@ -227,7 +229,7 @@ SearchQuery SearchQuery::parse(std::string_view utf8) {
 
 bool SearchQuery::empty() const noexcept {
     return words_.empty() && excluded_.empty() && tags_.empty() && path_terms_.empty() && formats_.empty() &&
-           width_.empty() && height_.empty() && size_.empty() && !favorite_ && !alpha_ && !cloud_ && !broken_ &&
+           width_.empty() && height_.empty() && size_.empty() && !favorite_ && !alpha_ && !cloud_ && !broken_ && !model_ &&
            orientation_ == Orientation::Any && !color_name_ && !color_rgb_;
 }
 
@@ -239,6 +241,7 @@ bool SearchQuery::usesDecodedMetadata() const noexcept {
 bool SearchQuery::matches(const AssetEntry& a, std::string_view folder_path_cf_utf8) const {
     auto textHit = [&](const std::string& needle) {
         if (a.name_folded_utf8.find(needle) != std::string::npos) return true;
+        if (!a.note_folded.empty() && a.note_folded.find(needle) != std::string::npos) return true;
         return std::any_of(a.tags.begin(), a.tags.end(), [&](const std::string& t) { return t.find(needle) != std::string::npos; });
     };
     for (const auto& w : words_) {
@@ -259,6 +262,7 @@ bool SearchQuery::matches(const AssetEntry& a, std::string_view folder_path_cf_u
     if (favorite_ && a.favorite != *favorite_) return false;
     if (cloud_ && a.online_only != *cloud_) return false;
     if (broken_ && a.decode_failed.load() != *broken_) return false;
+    if (model_ && isModelFormat(a.fmt.load()) != *model_) return false;
     if (!size_.empty()) {
         for (const auto& t : size_) {
             if (!t.test(a.size_bytes)) return false;

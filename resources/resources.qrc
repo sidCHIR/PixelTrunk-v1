@@ -5,5 +5,10 @@
         <file>assets/check.svg</file>
         <file>assets/chevron_down_dark.svg</file>
         <file>assets/chevron_down_light.svg</file>
+        <file>fonts/Geist-Regular.ttf</file>
+        <file>fonts/Geist-Medium.ttf</file>
+        <file>fonts/Geist-SemiBold.ttf</file>
+        <file>fonts/GeistMono-Regular.ttf</file>
+        <file>fonts/GeistMono-Medium.ttf</file>
     </qresource>
 </RCC>

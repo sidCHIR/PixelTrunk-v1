@@ -1,5 +1,103 @@
 # Changelog
 
+## 2.0.0 — 2026-12-05
+
+### New — game engines (Godot, Unity, Unreal)
+
+- **Link engine projects.** *Library → Engines → +* (or the hint button) links a folder holding `project.godot`, a
+  `.uproject`, or Unity's `Assets` + `ProjectSettings`. PixelTrunk reads the game name and engine version
+  (e.g. *Slime Quest · Godot 4.3*, *Neon Drift · Unity 6000.0.23f1*, *Tiny · Unreal 5.4*).
+- **Send to engine** (`Ctrl+E`, the Inspector's primary button, the selection bar, or *right-click → Send to Engine*).
+  Copies the selection into the engine's import folder (`assets/`, `Assets/PixelTrunk/`, `Content/PixelTrunk/` by
+  default), keeping or flattening folders. Existing files are replaced in place by default, so Godot UIDs and Unity
+  `.meta` GUIDs stay valid; *Keep both* and *Skip* are available. Files arrive through a temp-file swap, so an editor
+  never imports a half-written file. File types an engine can't import are left out and reported.
+- **Engine paths on the clipboard.** After a send, `res://…`, `Assets/…` or `/Game/…` paths for the copied files are
+  on the clipboard.
+- Per-engine settings (import folder, layout, collisions, default engine) are stored in `engine_links.json`.
+
+### New — 3D models
+
+- **GLB, glTF, FBX and OBJ** are indexed, searched, renamed, imported and sent to engines like images.
+- **Rendered thumbnails** from a built-in software rasteriser (no GPU or drivers needed), with per-material colours.
+- **Quick Look turntable:** Space plays a 24-frame 360° spin, with format, triangles, materials, rig and animations.
+- **Inspector facts:** triangles, vertices, size in metres, meshes, materials (PBR), textures, bones and animation names.
+- **Filters:** *All types / Images (2D) / 3D models* plus per-format entries; search with `is:3d` or `is:2d`.
+- Loaders: cgltf (MIT) for glTF/GLB, ufbx (MIT / public domain) for FBX/OBJ. Corrupt files are reported, never crash.
+
+### New — cloud folders and backup (Dropbox, Google Drive, OneDrive)
+
+- **Add a cloud folder as a Source** (*Sources → + → Add cloud folder*). PixelTrunk finds the folders that the
+  Dropbox, Google Drive and OneDrive desktop apps keep in sync. There's no sign-in or API key in PixelTrunk: the
+  providers' own apps do the syncing, so it stays offline-first.
+- **Back up a project** (*Actions → Back up Project to Cloud or Folder…*) to a cloud folder or any folder:
+  `PixelTrunk Backups/<project>/<timestamp>/` with `metadata.db`, an optional copy of the Workspace and a
+  `manifest.json` listing the linked Source packs to reconnect on restore. Runs in the background and can be cancelled.
+
+### New — Workbench interface
+
+- **Geist and Geist Mono** fonts are bundled (SIL OFL), with sentence-case section titles and mono for paths and numbers.
+- **Workbench theme:** graphite Dark, pure-black OLED, Light and System modes; four new accents (Workbench Lime, the new
+  default, Signal Orange, Arcade Sky, Bubblegum). Text on accent buttons switches between dark and white automatically
+  to stay readable.
+- **Project switcher** in the header shows the current project and its folder; `Ctrl+1…9` jump between projects.
+- **Selection bar:** selecting two or more assets shows Batch rename · Move · Tag · Send to engine · Clear.
+- **+ buttons** next to *Project folders* (new folder, import files, import a folder) and *Source packs* (add folder,
+  add cloud folder).
+- **Workspace / Sources switch** now lists Workspace first.
+- **Grid uses the full width:** cards are spread evenly instead of leaving an empty strip on the right.
+- **"This folder / All assets"** labels no longer clip.
+
+### New — batch rename patterns
+
+- Patterns with clickable tokens: `{name}` `{n}` `{n:03}` `{w}x{h}` `{folder}` `{date}`, plus find & replace, letter
+  case (lower, UPPER, snake_case, kebab-case), a start number and saved patterns. A plain prefix still works exactly as
+  in v1 (`Dungeon_Enemy` → `Dungeon_Enemy_001.png`). Clashes are flagged before anything changes; Ctrl+Z undoes.
+
+### New — file info in the Inspector
+
+- **Full path and relative path** rows, each with its own copy button. *Appearance → File info → Show path as:
+  Full / Relative / Both* (v1's relative-path switch migrates automatically).
+- Optional **modified date** and **SHA-256 hash** (computed in the background and cached), and a file-size switch.
+
+### New — wave 1 of the 45-feature plan
+
+- **B4 Compare side by side** (*right-click → Tools*): 2–4 assets at one shared zoom (1–16×, nearest-neighbour) on the
+  same background (dark/light checker, magenta, grass).
+- **B6 Copy Reference → Original Source Path** for Workspace copies.
+- **B7 Recently used:** *Library → Recently used* lists recently viewed (Quick Look / opened), imported and
+  exported (sent to an engine, contact sheets) assets, newest first.
+- **B8 Selection tray:** `Ctrl+T` collects the selection while you move between folders and searches; the *Tray (n)*
+  button in the status bar shows the tray, saves it as a collection or clears it.
+- **B9 Asset notes:** a *Notes* box in the Inspector; notes are saved automatically, follow renames and moves, and plain
+  search finds them.
+- **B11 Contact sheets:** a labelled PNG overview of the selection (or the whole view) at one scale, integer-scaled for
+  pixel art; 3D models are rendered in.
+- **B13 Tag cleanup** (*Actions → Clean Up Tags*): rename or merge tags with counts shown first; saved searches that use
+  the old tag are updated.
+- **N10 Credits** already exports Markdown, plain text and CSV.
+- **N15 Validation rules** (*Actions → Validate Assets*): reusable rules for format, exact or maximum size, transparency,
+  power of two, file size and a file-name pattern; every failing file is listed with the rule it breaks. Two starter
+  rules are included.
+- **H2 Godot SpriteFrames** (*Tools → Godot SpriteFrames from Sheet*): frame size, spacing, margin and named clips with
+  FPS and looping are written as a `.tres` you can drop onto an AnimatedSprite2D.
+- **H5 Atlas builder** (*Tools → Build Atlas*): padding, edge extrusion, power-of-two, trimming and a size limit, with a
+  live preview. Output (PNG + TexturePacker-style JSON) is deterministic, so unchanged inputs rebuild byte for byte.
+- **H14 Nine-slice tester** (*Tools → Nine-slice Tester*): set the margins, resize live (stretch or tile the centre) and
+  copy Godot NinePatchRect settings or JSON.
+- **Missing credits** smart list: Workspace assets whose creator or licence is unknown.
+- Metadata schema v4 (notes, recently used); older databases upgrade automatically.
+
+### Tests
+
+- New `test_v2` suite (24 tests): rename patterns and collisions, engine detection and reference paths, send policies,
+  link persistence, GLB/FBX/OBJ loading and corrupt files, rendering, scanner + search, Dropbox config parsing,
+  backups, preference migration, accent contrast, fonts and the selection bar.
+- Wave 1 adds notes/tags/recent persistence, atlas determinism and overlap checks, SpriteFrames output, nine-slice
+  corners, validation rules and contact sheets.
+- Full suite under Wine: 102 passed, 3 skipped, 2 failed. The 2 failures are the same Wine-only cases as v1.0/v1.1
+  (a locked-directory ACL and a shutdown-timing check).
+
 ## 1.1.0 — 2026-12-05
 
 ### Fixed — missing folders

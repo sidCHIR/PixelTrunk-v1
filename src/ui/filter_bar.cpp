@@ -33,19 +33,25 @@ FilterBar::FilterBar(QWidget* parent)
     search_input_ = new QLineEdit(primary_row_);
     search_input_->setMinimumWidth(90);
     search_input_->setClearButtonEnabled(true);
-    search_input_->setPlaceholderText(QStringLiteral("Search assets by filename or #tag..."));
+    search_input_->setPlaceholderText(QStringLiteral("Search sprites and models… try is:3d  w>32  #enemy"));
     row->addWidget(search_input_, 1);
 
     format_combo_ = new QComboBox(primary_row_);
     format_combo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     format_combo_->setMinimumContentsLength(6);
-    format_combo_->addItem(QStringLiteral("All Formats"), QStringLiteral("ALL"));
+    format_combo_->addItem(QStringLiteral("All types"), QStringLiteral("ALL"));
+    format_combo_->addItem(QStringLiteral("Images (2D)"), QStringLiteral("KIND_IMAGE"));
+    format_combo_->addItem(QStringLiteral("3D models"), QStringLiteral("KIND_MODEL"));
+    format_combo_->insertSeparator(format_combo_->count());
     format_combo_->addItem(QStringLiteral("PNG"), QStringLiteral("PNG"));
     format_combo_->addItem(QStringLiteral("JPG"), QStringLiteral("JPG"));
     format_combo_->addItem(QStringLiteral("WEBP"), QStringLiteral("WEBP"));
     format_combo_->addItem(QStringLiteral("BMP"), QStringLiteral("BMP"));
     format_combo_->addItem(QStringLiteral("GIF"), QStringLiteral("GIF"));
     format_combo_->addItem(QStringLiteral("TGA"), QStringLiteral("TGA"));
+    format_combo_->addItem(QStringLiteral("GLB / glTF"), QStringLiteral("GLB"));
+    format_combo_->addItem(QStringLiteral("FBX"), QStringLiteral("FBX"));
+    format_combo_->addItem(QStringLiteral("OBJ"), QStringLiteral("OBJ"));
     row->addWidget(format_combo_);
 
     sort_combo_ = new QComboBox(primary_row_);

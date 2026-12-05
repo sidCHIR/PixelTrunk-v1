@@ -287,7 +287,7 @@ private slots:
         QTemporaryDir tmp;
         MetadataRepository repo(base(tmp) + L"\\meta");
         const std::string pid = "prov";
-        QCOMPARE(repo.schemaVersion(pid), 3);
+        QCOMPARE(repo.schemaVersion(pid), MetadataRepository::kCurrentSchemaVersion);
         const std::wstring ws = base(tmp) + L"\\WS";
         const std::wstring src = base(tmp) + L"\\Pack";
         std::filesystem::create_directories(ws + L"\\Chars");

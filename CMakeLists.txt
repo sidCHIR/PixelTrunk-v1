@@ -3,7 +3,7 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 1.1.0
+    VERSION 2.0.0
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
     LANGUAGES C CXX RC
 )
@@ -72,6 +72,18 @@ elseif(MINGW)
 endif()
 
 # ---------------------------------------------------------------------------
+# 3D model loaders (v2.0): ufbx for FBX / OBJ, cgltf (header-only, built in model_loader.cpp) for glTF / GLB
+# ---------------------------------------------------------------------------
+add_library(iao_ufbx STATIC third_party/ufbx/ufbx.c)
+target_include_directories(iao_ufbx PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/ufbx ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cgltf)
+target_compile_definitions(iao_ufbx PRIVATE UFBX_NO_SUBDIVISION UFBX_NO_TESSELLATION UFBX_NO_GEOMETRY_CACHE UFBX_NO_SCENE_EVALUATION UFBX_NO_SKINNING_EVALUATION UFBX_NO_ANIMATION_BAKING)
+if(MSVC)
+    target_compile_options(iao_ufbx PRIVATE /W0)
+else()
+    target_compile_options(iao_ufbx PRIVATE -w -O2)
+endif()
+
+# ---------------------------------------------------------------------------
 # Embedded SQLite 3.54.1 Amalgamation (Static C Target, Zero External .dll)
 # ---------------------------------------------------------------------------
 add_library(iao_sqlite STATIC
@@ -104,6 +116,7 @@ set(IAO_CORE_SOURCES
     src/platform/windows_platform.cpp
     src/platform/single_instance.cpp
     src/platform/diagnostics_log.cpp
+    src/platform/cloud_folders.cpp
     src/platform/diagnostics_log.hpp
 )
 
@@ -129,6 +142,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/asset_index.cpp")
         src/core/search_query.cpp
         src/core/search_query.hpp
         src/core/credits.cpp
+        src/core/rename_pattern.cpp
+        src/core/project_backup.cpp
+        src/core/engine_link.cpp
+        src/core/model_loader.cpp
+        src/core/model_render.cpp
+        src/core/asset_tools.cpp
         src/core/credits.hpp
         src/core/filesystem_watcher.cpp
         src/core/filesystem_watcher.hpp
@@ -164,6 +183,7 @@ target_include_directories(iao_core PUBLIC
 target_link_libraries(iao_core PUBLIC
     iao_build_flags
     iao_sqlite
+    iao_ufbx
     Qt6::Core
     Qt6::Gui
     Qt6::Network
@@ -207,6 +227,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
         src/ui/dialogs.cpp
         src/ui/dialogs.hpp
         src/ui/quick_look.cpp
+        src/ui/selection_bar.cpp
+        src/ui/tool_dialogs.cpp
         src/ui/quick_look.hpp
         src/ui/feature_dialogs.cpp
         src/ui/feature_dialogs.hpp
@@ -255,6 +277,7 @@ if(TARGET iao_ui)
     iao_add_test(test_security_hardening tests/test_security_hardening.cpp iao_ui)
     iao_add_test(test_regressions tests/test_regressions.cpp iao_ui)
     iao_add_test(test_features tests/test_features.cpp iao_ui)
+    iao_add_test(test_v2 tests/test_v2.cpp iao_ui)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/bench_main.cpp")
         add_executable(iao_bench bench/bench_main.cpp)
         target_link_libraries(iao_bench PRIVATE iao_ui)

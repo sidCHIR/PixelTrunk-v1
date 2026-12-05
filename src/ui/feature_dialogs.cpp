@@ -1,4 +1,8 @@
 #include "ui/feature_dialogs.hpp"
+#include <QListWidget>
+#include <QFileDialog>
+#include <QDir>
+#include <QCheckBox>
 #include "platform/windows_platform.hpp"
 
 #include <QApplication>
@@ -174,6 +178,214 @@ LibraryHealthDialog::Action LibraryHealthDialog::show(QWidget* parent, const Lib
     LibraryHealthDialog dlg(data, tokens, parent);
     dlg.exec();
     return dlg.chosenAction();
+}
+
+// ---------------------------------------------------------------------------
+// CloudFolderDialog
+// ---------------------------------------------------------------------------
+CloudFolderDialog::CloudFolderDialog(Purpose purpose, std::vector<platform::CloudFolder> folders, const ThemeTokens&, QWidget* parent)
+    : QDialog(parent), purpose_(purpose), folders_(std::move(folders)) {
+    const bool backup = purpose_ == Purpose::Backup;
+    setWindowTitle(backup ? QStringLiteral("Back up project") : QStringLiteral("Add a cloud folder"));
+    setMinimumWidth(560);
+    setModal(true);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(18, 16, 18, 16);
+    root->setSpacing(10);
+
+    auto* title = new QLabel(backup ? QStringLiteral("Where should the backup go?")
+                                    : QStringLiteral("Add assets from Dropbox, Google Drive or OneDrive"), this);
+    QFont tf = title->font();
+    tf.setPixelSize(16);
+    tf.setWeight(QFont::DemiBold);
+    title->setFont(tf);
+    root->addWidget(title);
+
+    auto* note = new QLabel(
+        backup ? QStringLiteral("Pick a cloud folder and its desktop app uploads the backup for you. "
+                                "Source packs are listed in the backup, not copied, so it stays small.")
+               : QStringLiteral("PixelTrunk uses the folders that the Dropbox, Google Drive and OneDrive desktop apps keep in sync. "
+                                "There is nothing to sign in to here, and your files stay protected as a Source."),
+        this);
+    note->setProperty("role", QStringLiteral("secondary"));
+    note->setWordWrap(true);
+    root->addWidget(note);
+
+    list_ = new QListWidget(this);
+    list_->setMinimumHeight(150);
+    list_->setAccessibleName(QStringLiteral("Cloud folders found on this PC"));
+    for (const auto& f : folders_) {
+        auto* item = new QListWidgetItem(QStringLiteral("%1\n%2").arg(QString::fromStdWString(f.label), QString::fromStdWString(f.path)), list_);
+        item->setData(Qt::UserRole, QString::fromStdWString(f.path));
+    }
+    if (folders_.empty()) {
+        auto* item = new QListWidgetItem(
+            QStringLiteral("No Dropbox, Google Drive or OneDrive folder found.\n"
+                           "Install the provider's desktop app and sign in there, or use “Choose another folder…”."), list_);
+        item->setFlags(Qt::NoItemFlags);
+    } else {
+        list_->setCurrentRow(0);
+    }
+    root->addWidget(list_, 1);
+
+    if (backup) {
+        chk_files_ = new QCheckBox(QStringLiteral("Include Workspace files (uncheck for a metadata-only backup)"), this);
+        chk_files_->setChecked(true);
+        root->addWidget(chk_files_);
+    }
+
+    auto* btns = new QHBoxLayout();
+    auto* other = new QPushButton(QStringLiteral("Choose another folder…"), this);
+    other->setProperty("variant", QStringLiteral("ghost"));
+    connect(other, &QPushButton::clicked, this, [this]() {
+        const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Choose a folder"));
+        if (dir.isEmpty()) return;
+        chosen_ = QDir::toNativeSeparators(dir).toStdWString();
+        if (chk_files_) include_files_ = chk_files_->isChecked();
+        accept();
+    });
+    btns->addWidget(other);
+    btns->addStretch(1);
+    auto* cancel = new QPushButton(QStringLiteral("Cancel"), this);
+    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    btns->addWidget(cancel);
+    if (!backup) {
+        auto* inside = new QPushButton(QStringLiteral("Pick a subfolder…"), this);
+        inside->setEnabled(!folders_.empty());
+        connect(inside, &QPushButton::clicked, this, [this]() { choose(true); });
+        btns->addWidget(inside);
+    }
+    auto* ok = new QPushButton(backup ? QStringLiteral("Back up here") : QStringLiteral("Add whole folder"), this);
+    ok->setProperty("variant", QStringLiteral("primary"));
+    ok->setEnabled(!folders_.empty());
+    ok->setDefault(true);
+    connect(ok, &QPushButton::clicked, this, [this]() { choose(false); });
+    btns->addWidget(ok);
+    root->addLayout(btns);
+}
+
+void CloudFolderDialog::choose(bool browse_inside) {
+    QListWidgetItem* it = list_->currentItem();
+    if (!it || !(it->flags() & Qt::ItemIsEnabled)) return;
+    QString path = it->data(Qt::UserRole).toString();
+    if (browse_inside) {
+        const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Pick a folder inside %1").arg(path), path);
+        if (dir.isEmpty()) return;
+        path = QDir::toNativeSeparators(dir);
+    }
+    chosen_ = path.toStdWString();
+    if (chk_files_) include_files_ = chk_files_->isChecked();
+    accept();
+}
+
+// ---------------------------------------------------------------------------
+// EngineLinkDialog
+// ---------------------------------------------------------------------------
+EngineLinkDialog::EngineLinkDialog(const EngineLink& link, bool is_new, const ThemeTokens&, QWidget* parent)
+    : QDialog(parent), base_(link) {
+    const QString engine = QString::fromLatin1(engineKindName(link.kind));
+    setWindowTitle(is_new ? QStringLiteral("Link %1 project").arg(engine) : QStringLiteral("%1 link settings").arg(engine));
+    setMinimumWidth(560);
+    setModal(true);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(18, 16, 18, 16);
+    root->setSpacing(10);
+
+    auto* title = new QLabel(QStringLiteral("%1 · %2").arg(QString::fromStdString(link.name), engine), this);
+    QFont tf = title->font();
+    tf.setPixelSize(17);
+    tf.setWeight(QFont::DemiBold);
+    title->setFont(tf);
+    root->addWidget(title);
+    auto* meta = new QLabel(QStringLiteral("%1%2").arg(
+                                link.engine_version.empty() ? QString() : QStringLiteral("Version %1 · ").arg(QString::fromStdString(link.engine_version)),
+                                QString::fromStdWString(link.project_root)),
+                            this);
+    meta->setProperty("role", QStringLiteral("mono"));
+    meta->setWordWrap(true);
+    root->addWidget(meta);
+
+    QString how;
+    switch (link.kind) {
+        case EngineKind::Godot:
+            how = QStringLiteral("Godot imports new files as soon as its editor window gets focus. References use res:// paths.");
+            break;
+        case EngineKind::Unity:
+            how = QStringLiteral("Unity imports files placed under Assets/ automatically and keeps their .meta GUIDs when a file is replaced. "
+                                 "glTF needs the glTFast package.");
+            break;
+        case EngineKind::Unreal:
+            how = QStringLiteral("Unreal imports files dropped into Content/ when “Monitor Content Directories” is on "
+                                 "(Editor Preferences › Loading & Saving, on by default). References use /Game/ paths.");
+            break;
+    }
+    auto* howl = new QLabel(how, this);
+    howl->setProperty("role", QStringLiteral("secondary"));
+    howl->setWordWrap(true);
+    root->addWidget(howl);
+
+    auto* form = new QFormLayout();
+    form->setHorizontalSpacing(12);
+    form->setVerticalSpacing(8);
+    auto* sub_row = new QHBoxLayout();
+    subdir_ = new QLineEdit(QString::fromStdWString(link.import_subdir), this);
+    subdir_->setAccessibleName(QStringLiteral("Import folder inside the engine project"));
+    auto* browse = new QPushButton(QStringLiteral("Browse…"), this);
+    connect(browse, &QPushButton::clicked, this, [this]() {
+        const QString start = QString::fromStdWString(base_.project_root);
+        const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Import folder"), start);
+        if (dir.isEmpty()) return;
+        const QString rel = QDir(start).relativeFilePath(dir);
+        if (rel.startsWith(QStringLiteral(".."))) return;  // must stay inside the engine project
+        subdir_->setText(QDir::toNativeSeparators(rel));
+    });
+    sub_row->addWidget(subdir_, 1);
+    sub_row->addWidget(browse);
+    form->addRow(QStringLiteral("Import into"), sub_row);
+
+    layout_ = new QComboBox(this);
+    layout_->addItem(QStringLiteral("Keep folder structure"));
+    layout_->addItem(QStringLiteral("Put everything in one folder"));
+    layout_->setCurrentIndex(link.layout == EngineFolderLayout::Flat ? 1 : 0);
+    form->addRow(QStringLiteral("Folders"), layout_);
+
+    collision_ = new QComboBox(this);
+    collision_->addItem(QStringLiteral("Replace it (engine references stay intact)"));
+    collision_->addItem(QStringLiteral("Keep both (adds “(2)”)"));
+    collision_->addItem(QStringLiteral("Skip it"));
+    collision_->setCurrentIndex(link.collision == EngineCollision::KeepBoth ? 1 : link.collision == EngineCollision::Skip ? 2 : 0);
+    form->addRow(QStringLiteral("If a file exists"), collision_);
+    root->addLayout(form);
+
+    default_ = new QCheckBox(QStringLiteral("Use as the default “Send to” engine for this project"), this);
+    default_->setChecked(link.is_default || is_new);
+    root->addWidget(default_);
+
+    auto* btns = new QHBoxLayout();
+    btns->addStretch(1);
+    auto* cancel = new QPushButton(QStringLiteral("Cancel"), this);
+    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    auto* ok = new QPushButton(is_new ? QStringLiteral("Link project") : QStringLiteral("Save"), this);
+    ok->setProperty("variant", QStringLiteral("primary"));
+    ok->setDefault(true);
+    connect(ok, &QPushButton::clicked, this, &QDialog::accept);
+    btns->addWidget(cancel);
+    btns->addWidget(ok);
+    root->addLayout(btns);
+}
+
+EngineLink EngineLinkDialog::result() const {
+    EngineLink l = base_;
+    QString sub = QDir::toNativeSeparators(subdir_->text().trimmed());
+    while (sub.startsWith(QLatin1Char('\\'))) sub.remove(0, 1);
+    if (sub.contains(QStringLiteral(".."))) sub = QString::fromStdWString(defaultImportSubdir(l.kind));
+    l.import_subdir = sub.toStdWString();
+    l.layout = layout_->currentIndex() == 1 ? EngineFolderLayout::Flat : EngineFolderLayout::KeepStructure;
+    l.collision = collision_->currentIndex() == 1 ? EngineCollision::KeepBoth
+                : collision_->currentIndex() == 2 ? EngineCollision::Skip
+                                                  : EngineCollision::Replace;
+    l.is_default = default_->isChecked();
+    return l;
 }
 
 }  // namespace iao::ui

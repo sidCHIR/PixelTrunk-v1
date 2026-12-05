@@ -1,15 +1,19 @@
 #pragma once
 
 #include "core/directory_scanner.hpp"
+#include "core/engine_link.hpp"
 #include "core/library_cache.hpp"
 #include "core/metadata_repository.hpp"
+#include "platform/cloud_folders.hpp"
 #include "ui/theme.hpp"
 
 #include <QDialog>
 
 #include <optional>
 
+class QCheckBox;
 class QComboBox;
+class QListWidget;
 class QLineEdit;
 class QPlainTextEdit;
 
@@ -63,6 +67,43 @@ public:
 
 private:
     Action action_ = Action::None;
+};
+
+// Pick a Dropbox / Google Drive / OneDrive folder (found via their desktop apps) or any folder.
+// Used both to add a cloud folder as a Source and to choose where a backup is pushed.
+class CloudFolderDialog : public QDialog {
+    Q_OBJECT
+public:
+    enum class Purpose { AddSource, Backup };
+    CloudFolderDialog(Purpose purpose, std::vector<platform::CloudFolder> folders, const ThemeTokens& tokens, QWidget* parent = nullptr);
+
+    std::wstring chosenPath() const { return chosen_; }
+    bool includeWorkspaceFiles() const noexcept { return include_files_; }
+
+private:
+    void choose(bool browse_inside);
+
+    Purpose purpose_;
+    std::vector<platform::CloudFolder> folders_;
+    QListWidget* list_ = nullptr;
+    QCheckBox* chk_files_ = nullptr;
+    std::wstring chosen_;
+    bool include_files_ = true;
+};
+
+// Confirm / edit a Godot, Unity or Unreal project link (import folder, folder layout, collisions).
+class EngineLinkDialog : public QDialog {
+    Q_OBJECT
+public:
+    EngineLinkDialog(const EngineLink& link, bool is_new, const ThemeTokens& tokens, QWidget* parent = nullptr);
+    EngineLink result() const;
+
+private:
+    EngineLink base_;
+    QLineEdit* subdir_ = nullptr;
+    QComboBox* layout_ = nullptr;
+    QComboBox* collision_ = nullptr;
+    QCheckBox* default_ = nullptr;
 };
 
 }  // namespace iao::ui

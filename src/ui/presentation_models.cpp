@@ -216,7 +216,8 @@ void AssetGridModel::rebuildVisibleList() {
     }
 
     ImageFormat target_fmt = ImageFormat::Unknown;
-    if (filter_.fmt != "ALL" && !filter_.fmt.empty()) {
+    const int kind_filter = filter_.fmt == "KIND_IMAGE" ? 1 : filter_.fmt == "KIND_MODEL" ? 2 : 0;
+    if (filter_.fmt != "ALL" && !filter_.fmt.empty() && kind_filter == 0) {
         target_fmt = parseImageFormat(platform::utf8ToWide(filter_.fmt));
     }
     const std::string folded_filter_tag = platform::caseFoldUtf8(filter_.tag);
@@ -258,6 +259,9 @@ void AssetGridModel::rebuildVisibleList() {
                 continue;
             }
         }
+        if (virtual_view_.kind == VirtualViewKind::PathSet) {
+            if (!virtual_view_.paths_cf || !virtual_view_.paths_cf->contains(a.path_cf)) continue;
+        }
         if (virtual_view_.kind == VirtualViewKind::Similar) {
             if (!similar_ref || !a.has_dhash.load()) continue;
             const int d = hammingDistance64(*similar_ref, a.dhash.load());
@@ -271,9 +275,13 @@ void AssetGridModel::rebuildVisibleList() {
         }
 
         // Format filter
-        if (target_fmt != ImageFormat::Unknown && a.fmt != target_fmt) {
+        if (target_fmt == ImageFormat::GLB) {
+            if (a.fmt != ImageFormat::GLB && a.fmt != ImageFormat::GLTF) continue;  // "GLB / glTF"
+        } else if (target_fmt != ImageFormat::Unknown && a.fmt != target_fmt) {
             continue;
         }
+        if (kind_filter == 1 && isModelFormat(a.fmt.load())) continue;
+        if (kind_filter == 2 && !isModelFormat(a.fmt.load())) continue;
 
         // Explicit tag dropdown filter
         if (!folded_filter_tag.empty()) {

@@ -9,6 +9,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMessageBox>
+#include <QSettings>
 #include <QShowEvent>
 #include <QStyle>
 #include <QVBoxLayout>
@@ -306,12 +307,14 @@ BatchRenameDialog::BatchRenameDialog(
     std::vector<std::wstring> source_paths,
     ProjectRootsContext roots_ctx,
     const ThemeTokens& tokens,
-    QWidget* parent)
+    QWidget* parent,
+    std::vector<RenameTokenValues> file_info)
     : QDialog(parent),
       source_paths_(std::move(source_paths)),
-      roots_ctx_(std::move(roots_ctx)) {
+      roots_ctx_(std::move(roots_ctx)),
+      file_info_(std::move(file_info)) {
     setWindowTitle(QStringLiteral("Batch Rename"));
-    setMinimumWidth(540);
+    setMinimumWidth(600);
     setModal(true);
 
     // Snapshot sibling filenames ONCE on open so live keystroke preview performs ZERO disk I/O!
@@ -327,24 +330,107 @@ BatchRenameDialog::BatchRenameDialog(
     root->setContentsMargins(18, 16, 18, 16);
     root->setSpacing(10);
 
-    auto* hdr = new QLabel(QStringLiteral("Rename %1 selected asset(s)").arg(source_paths_.size()), this);
+    auto* hdr = new QLabel(QStringLiteral("Batch rename %1 assets").arg(source_paths_.size()), this);
     QFont hf = hdr->font();
-    hf.setPixelSize(15);
+    hf.setPixelSize(17);
     hf.setWeight(QFont::DemiBold);
     hdr->setFont(hf);
     root->addWidget(hdr);
+    auto* sub = new QLabel(QStringLiteral("Renames files on disk. Undo anytime with Ctrl+Z; clashing names are flagged before anything changes."), this);
+    sub->setProperty("role", QStringLiteral("muted"));
+    sub->setWordWrap(true);
+    root->addWidget(sub);
 
-    auto* prefix_lbl = new QLabel(QStringLiteral("Filename prefix:"), this);
+    auto* prefix_lbl = new QLabel(QStringLiteral("Pattern"), this);
     root->addWidget(prefix_lbl);
 
+    // NOTE: the pattern field must stay the dialog's first QLineEdit (tests and accessibility rely on it).
     prefix_edit_ = new QLineEdit(this);
-    prefix_edit_->setMinimumHeight(34);
-    prefix_edit_->setPlaceholderText(QStringLiteral("e.g. Dungeon_Enemy"));
+    prefix_edit_->setMinimumHeight(36);
+    prefix_edit_->setProperty("role", QStringLiteral("mono"));
+    prefix_edit_->setPlaceholderText(QStringLiteral("e.g. enemy_{name}_{n:02}   or just a prefix like Dungeon_Enemy"));
+    prefix_edit_->setAccessibleName(QStringLiteral("Rename pattern"));
+    prefix_lbl->setBuddy(prefix_edit_);
     root->addWidget(prefix_edit_);
 
+    // Clickable tokens insert at the cursor.
+    auto* tok_row = new QHBoxLayout();
+    tok_row->setSpacing(6);
+    const std::pair<const char*, const char*> toks[] = {
+        {"{name}", "Original name"}, {"{n:03}", "Number, padded to 3 digits"}, {"{n}", "Number"},
+        {"{w}x{h}", "Width x height in pixels"}, {"{folder}", "Containing folder"}, {"{date}", "Modified date (YYYY-MM-DD)"}};
+    for (const auto& [tok, tip] : toks) {
+        auto* tb = new QPushButton(QString::fromLatin1(tok), this);
+        tb->setProperty("variant", QStringLiteral("chip"));
+        tb->setToolTip(QString::fromLatin1(tip));
+        const QString t = QString::fromLatin1(tok);
+        connect(tb, &QPushButton::clicked, this, [this, t]() {
+            prefix_edit_->insert(t);
+            prefix_edit_->setFocus();
+        });
+        tok_row->addWidget(tb);
+    }
+    tok_row->addStretch(1);
+    root->addLayout(tok_row);
+
+    // Find & replace / case / start number / saved patterns
+    auto* opt_grid = new QGridLayout();
+    opt_grid->setHorizontalSpacing(8);
+    opt_grid->setVerticalSpacing(6);
+    find_edit_ = new QLineEdit(this);
+    find_edit_->setPlaceholderText(QStringLiteral("Find in {name}"));
+    find_edit_->setAccessibleName(QStringLiteral("Find text in original name"));
+    replace_edit_ = new QLineEdit(this);
+    replace_edit_->setPlaceholderText(QStringLiteral("Replace with"));
+    replace_edit_->setAccessibleName(QStringLiteral("Replacement text"));
+    case_combo_ = new QComboBox(this);
+    case_combo_->addItems({QStringLiteral("Keep case"), QStringLiteral("lowercase"), QStringLiteral("UPPERCASE"),
+                           QStringLiteral("snake_case"), QStringLiteral("kebab-case")});
+    case_combo_->setAccessibleName(QStringLiteral("Letter case"));
+    start_spin_ = new QSpinBox(this);
+    start_spin_->setRange(0, 99999);
+    start_spin_->setValue(1);
+    start_spin_->setPrefix(QStringLiteral("Start at "));
+    start_spin_->setAccessibleName(QStringLiteral("First number"));
+    opt_grid->addWidget(find_edit_, 0, 0);
+    opt_grid->addWidget(replace_edit_, 0, 1);
+    opt_grid->addWidget(case_combo_, 1, 0);
+    opt_grid->addWidget(start_spin_, 1, 1);
+    root->addLayout(opt_grid);
+
+    auto* tmpl_row = new QHBoxLayout();
+    template_combo_ = new QComboBox(this);
+    template_combo_->setAccessibleName(QStringLiteral("Saved patterns"));
+    template_combo_->addItem(QStringLiteral("Saved patterns…"));
+    {
+        QSettings st;
+        for (const QString& t : st.value(QStringLiteral("rename/templates")).toStringList()) template_combo_->addItem(t);
+    }
+    auto* btn_save_tmpl = new QPushButton(QStringLiteral("Save pattern"), this);
+    btn_save_tmpl->setProperty("variant", QStringLiteral("ghost"));
+    connect(template_combo_, &QComboBox::activated, this, [this](int idx) {
+        if (idx > 0) prefix_edit_->setText(template_combo_->itemText(idx));
+    });
+    connect(btn_save_tmpl, &QPushButton::clicked, this, [this]() {
+        const QString t = prefix_edit_->text().trimmed();
+        if (t.isEmpty()) return;
+        QSettings st;
+        QStringList list = st.value(QStringLiteral("rename/templates")).toStringList();
+        list.removeAll(t);
+        list.prepend(t);
+        while (list.size() > 12) list.removeLast();
+        st.setValue(QStringLiteral("rename/templates"), list);
+        template_combo_->clear();
+        template_combo_->addItem(QStringLiteral("Saved patterns…"));
+        template_combo_->addItems(list);
+    });
+    tmpl_row->addWidget(template_combo_, 1);
+    tmpl_row->addWidget(btn_save_tmpl);
+    root->addLayout(tmpl_row);
+
     auto* guidance_lbl = new QLabel(
-        QStringLiteral("Numbering and original file extensions are added automatically. "
-                       "Example: \"Dungeon_Enemy\" → Dungeon_Enemy_001.png, Dungeon_Enemy_002.png, Dungeon_Enemy_003.png"),
+        QStringLiteral("The original extension is always kept. A plain prefix works like v1: "
+                       "\"Dungeon_Enemy\" → Dungeon_Enemy_001.png, Dungeon_Enemy_002.png …"),
         this);
     guidance_lbl->setProperty("role", QStringLiteral("muted"));
     guidance_lbl->setWordWrap(true);
@@ -387,6 +473,10 @@ BatchRenameDialog::BatchRenameDialog(
     debounce_timer_.setInterval(50);
     connect(&debounce_timer_, &QTimer::timeout, this, &BatchRenameDialog::recomputePreview);
     connect(prefix_edit_, &QLineEdit::textChanged, this, [this]() { debounce_timer_.start(); });
+    connect(find_edit_, &QLineEdit::textChanged, this, [this]() { debounce_timer_.start(); });
+    connect(replace_edit_, &QLineEdit::textChanged, this, [this]() { debounce_timer_.start(); });
+    connect(case_combo_, &QComboBox::currentIndexChanged, this, [this]() { debounce_timer_.start(); });
+    connect(start_spin_, &QSpinBox::valueChanged, this, [this]() { debounce_timer_.start(); });
 
     btns->addWidget(btn_cancel);
     btns->addWidget(btn_apply_);
@@ -415,8 +505,21 @@ void BatchRenameDialog::recomputePreview() {
         ext_warning_lbl_->setVisible(false);
     }
 
-    current_preview_ = FilesystemEngine::buildAndValidateBatchRename(
-        source_paths_, prefix, roots_ctx_, &cached_siblings_);
+    if (prefix.find(L'{') == std::wstring::npos && find_edit_->text().isEmpty() && case_combo_->currentIndex() == 0 &&
+        start_spin_->value() == 1) {
+        // v1 prefix behaviour (keeps the prefix validation and messages users know)
+        current_preview_ = FilesystemEngine::buildAndValidateBatchRename(
+            source_paths_, prefix, roots_ctx_, &cached_siblings_);
+    } else {
+        RenamePatternOptions opts;
+        opts.pattern = prefix;
+        opts.find = find_edit_->text().toStdWString();
+        opts.replace = replace_edit_->text().toStdWString();
+        opts.letter_case = static_cast<RenameCase>(case_combo_->currentIndex());
+        opts.start = static_cast<std::size_t>(start_spin_->value());
+        current_preview_ = FilesystemEngine::buildAndValidateBatchRenamePattern(
+            source_paths_, opts, roots_ctx_, &cached_siblings_, file_info_.empty() ? nullptr : &file_info_);
+    }
 
     QStringList rows;
     rows.reserve(static_cast<qsizetype>(current_preview_.preview_rows.size()));
@@ -430,7 +533,7 @@ void BatchRenameDialog::recomputePreview() {
         status_lbl_->setVisible(true);
         btn_apply_->setEnabled(false);
     } else if (current_preview_.plan.empty()) {
-        status_lbl_->setText(QStringLiteral("All selected filenames already match this prefix."));
+        status_lbl_->setText(QStringLiteral("All selected filenames already match this pattern."));
         status_lbl_->setVisible(true);
         btn_apply_->setEnabled(false);
     } else {
@@ -521,7 +624,7 @@ AppearanceDialog::AppearanceDialog(
     root->setSpacing(12);
 
     // 1. APPLICATION THEME
-    auto* th_lbl = new QLabel(QStringLiteral("APPLICATION THEME"), this);
+    auto* th_lbl = new QLabel(QStringLiteral("Appearance"), this);
     th_lbl->setProperty("role", QStringLiteral("section-title"));
     root->addWidget(th_lbl);
 
@@ -529,10 +632,10 @@ AppearanceDialog::AppearanceDialog(
     th_grid->setSpacing(8);
     const QString sys_det = platform::detectWindowsAppsUseLightTheme() ? QStringLiteral("Light") : QStringLiteral("Dark");
     const std::pair<const char*, QString> modes[4] = {
-        {"dark", QStringLiteral("Dark Mode")},
-        {"black", QStringLiteral("Black (OLED)")},
-        {"light", QStringLiteral("Light Mode")},
         {"system", QStringLiteral("System (%1)").arg(sys_det)},
+        {"dark", QStringLiteral("Dark")},
+        {"black", QStringLiteral("OLED (pure black)")},
+        {"light", QStringLiteral("Light")},
     };
     for (int i = 0; i < 4; ++i) {
         auto* b = new QPushButton(modes[i].second, this);
@@ -550,7 +653,7 @@ AppearanceDialog::AppearanceDialog(
     root->addLayout(th_grid);
 
     // 2. ACCENT COLOR
-    auto* ac_lbl = new QLabel(QStringLiteral("ACCENT COLOR"), this);
+    auto* ac_lbl = new QLabel(QStringLiteral("Accent colour"), this);
     ac_lbl->setProperty("role", QStringLiteral("section-title"));
     root->addWidget(ac_lbl);
 
@@ -558,10 +661,13 @@ AppearanceDialog::AppearanceDialog(
     ac_grid->setSpacing(8);
     for (std::size_t i = 0; i < kAccentPresets.size(); ++i) {
         const auto& preset = kAccentPresets[i];
-        auto* b = new QPushButton(QString::fromLatin1(preset.display_name), this);
+        auto* b = new QPushButton(this);
         b->setProperty("variant", QStringLiteral("toggle"));
         b->setCheckable(true);
-        QPixmap sw(14 * 2, 14 * 2);
+        b->setFixedSize(40, 34);
+        b->setToolTip(QString::fromLatin1(preset.display_name));
+        b->setAccessibleName(QString::fromLatin1(preset.display_name));
+        QPixmap sw(18 * 2, 18 * 2);
         sw.setDevicePixelRatio(2.0);
         sw.fill(Qt::transparent);
         {
@@ -569,8 +675,9 @@ AppearanceDialog::AppearanceDialog(
             sp.setRenderHint(QPainter::Antialiasing, true);
             sp.setPen(Qt::NoPen);
             sp.setBrush(QColor(QString::fromLatin1(preset.dark_hex)));
-            sp.drawEllipse(QRectF(1.0, 1.0, 12.0, 12.0));
+            sp.drawRoundedRect(QRectF(1.0, 1.0, 16.0, 16.0), 4.0, 4.0);
         }
+        b->setIconSize(QSize(18, 18));
         b->setIcon(QIcon(sw));
         const std::string key = preset.key;
         connect(b, &QPushButton::clicked, this, [this, key]() {
@@ -579,12 +686,13 @@ AppearanceDialog::AppearanceDialog(
             notifyLiveChange();
         });
         accent_buttons_.emplace_back(key, b);
-        ac_grid->addWidget(b, static_cast<int>(i / 3), static_cast<int>(i % 3));
+        ac_grid->addWidget(b, 0, static_cast<int>(i));
     }
+    ac_grid->setColumnStretch(static_cast<int>(kAccentPresets.size()), 1);
     root->addLayout(ac_grid);
 
     // 3. THUMBNAIL & PREVIEW DISPLAY
-    auto* dp_lbl = new QLabel(QStringLiteral("THUMBNAIL & PREVIEW DISPLAY"), this);
+    auto* dp_lbl = new QLabel(QStringLiteral("Thumbnails & preview"), this);
     dp_lbl->setProperty("role", QStringLiteral("section-title"));
     root->addWidget(dp_lbl);
 
@@ -603,15 +711,44 @@ AppearanceDialog::AppearanceDialog(
     chk_dims_ = new QCheckBox(QStringLiteral("Show pixel dimensions and file size on cards"), this);
     chk_grid_alpha_ = new QCheckBox(QStringLiteral("Render alpha checkerboard behind transparent grid cards"), this);
     chk_insp_alpha_ = new QCheckBox(QStringLiteral("Render alpha checkerboard in Inspector preview"), this);
-    chk_relative_paths_ = new QCheckBox(QStringLiteral("Display relative asset paths in Inspector"), this);
     chk_reduced_motion_ = new QCheckBox(QStringLiteral("Reduce interface motion animations"), this);
 
     root->addWidget(chk_badges_);
     root->addWidget(chk_dims_);
     root->addWidget(chk_grid_alpha_);
     root->addWidget(chk_insp_alpha_);
-    root->addWidget(chk_relative_paths_);
     root->addWidget(chk_reduced_motion_);
+
+    // 3b. FILE INFO (Inspector)
+    auto* fi_lbl = new QLabel(QStringLiteral("File info"), this);
+    fi_lbl->setProperty("role", QStringLiteral("section-title"));
+    root->addWidget(fi_lbl);
+    auto* pd_row = new QHBoxLayout();
+    pd_row->setSpacing(6);
+    pd_row->addWidget(new QLabel(QStringLiteral("Show path as:"), this));
+    const std::pair<const char*, const char*> pmodes[3] = {{"full", "Full"}, {"relative", "Relative"}, {"both", "Both"}};
+    for (const auto& [key, label] : pmodes) {
+        auto* b = new QPushButton(QString::fromLatin1(label), this);
+        b->setProperty("variant", QStringLiteral("toggle"));
+        b->setCheckable(true);
+        const std::string k = key;
+        connect(b, &QPushButton::clicked, this, [this, k]() {
+            prefs_.path_display = k;
+            prefs_.display_relative_paths_in_inspector = (k == "relative");
+            syncControlsFromPrefs();
+            notifyLiveChange();
+        });
+        path_buttons_.emplace_back(k, b);
+        pd_row->addWidget(b);
+    }
+    pd_row->addStretch(1);
+    root->addLayout(pd_row);
+    chk_file_size_ = new QCheckBox(QStringLiteral("Show file size"), this);
+    chk_file_dates_ = new QCheckBox(QStringLiteral("Show created / modified dates"), this);
+    chk_file_hash_ = new QCheckBox(QStringLiteral("Show file hash (SHA-256, for spotting duplicates)"), this);
+    root->addWidget(chk_file_size_);
+    root->addWidget(chk_file_dates_);
+    root->addWidget(chk_file_hash_);
 
     connect(thumb_slider_, &QSlider::valueChanged, this, [this](int v) {
         if (updating_) return;
@@ -625,7 +762,9 @@ AppearanceDialog::AppearanceDialog(
         prefs_.show_dimensions_on_card = chk_dims_->isChecked();
         prefs_.show_checkerboard_cards = chk_grid_alpha_->isChecked();
         prefs_.show_checkerboard_inspector = chk_insp_alpha_->isChecked();
-        prefs_.display_relative_paths_in_inspector = chk_relative_paths_->isChecked();
+        prefs_.show_file_size = chk_file_size_->isChecked();
+        prefs_.show_file_dates = chk_file_dates_->isChecked();
+        prefs_.show_file_hash = chk_file_hash_->isChecked();
         prefs_.reduced_motion = chk_reduced_motion_->isChecked();
         notifyLiveChange();
     };
@@ -633,7 +772,9 @@ AppearanceDialog::AppearanceDialog(
     connect(chk_dims_, &QCheckBox::toggled, this, onChk);
     connect(chk_grid_alpha_, &QCheckBox::toggled, this, onChk);
     connect(chk_insp_alpha_, &QCheckBox::toggled, this, onChk);
-    connect(chk_relative_paths_, &QCheckBox::toggled, this, onChk);
+    connect(chk_file_size_, &QCheckBox::toggled, this, onChk);
+    connect(chk_file_dates_, &QCheckBox::toggled, this, onChk);
+    connect(chk_file_hash_, &QCheckBox::toggled, this, onChk);
     connect(chk_reduced_motion_, &QCheckBox::toggled, this, onChk);
 
     // 4. Native Offline Privacy & Architecture Card (Fixes Bug B10!)
@@ -654,7 +795,7 @@ AppearanceDialog::AppearanceDialog(
     atag->setWordWrap(true);
     alay->addWidget(atag);
     auto* abody = new QLabel(
-        QStringLiteral("100% offline local operation · Zero telemetry, cloud services, or accounts · "
+        QStringLiteral("100% offline local operation · Zero telemetry, no accounts · Cloud folders sync through your own Dropbox, Google Drive or OneDrive app · "
                        "Protected Source roots & journaled filesystem safety."),
         about_card);
     abody->setProperty("role", QStringLiteral("secondary"));
@@ -700,7 +841,12 @@ void AppearanceDialog::syncControlsFromPrefs() {
     chk_dims_->setChecked(prefs_.show_dimensions_on_card);
     chk_grid_alpha_->setChecked(prefs_.show_checkerboard_cards);
     chk_insp_alpha_->setChecked(prefs_.show_checkerboard_inspector);
-    chk_relative_paths_->setChecked(prefs_.display_relative_paths_in_inspector);
+    for (auto& [k, b] : path_buttons_) {
+        b->setChecked(prefs_.path_display == k);
+    }
+    chk_file_size_->setChecked(prefs_.show_file_size);
+    chk_file_dates_->setChecked(prefs_.show_file_dates);
+    chk_file_hash_->setChecked(prefs_.show_file_hash);
     chk_reduced_motion_->setChecked(prefs_.reduced_motion);
     updating_ = false;
 }

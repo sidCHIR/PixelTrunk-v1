@@ -44,11 +44,25 @@ struct AssetMetadataBundle {
     bool favorite = false;
     std::vector<std::string> tags;
     std::vector<std::string> collection_ids;
+    std::string note;  // v4: short searchable note (B9)
+};
+
+enum class RecentKind : std::uint8_t { Viewed = 0, Imported = 1, Exported = 2 };
+
+struct RecentItem {
+    std::wstring path;
+    RecentKind kind = RecentKind::Viewed;
+    std::string at;  // ISO-8601 UTC
+};
+
+struct TagUsage {
+    std::string name;
+    int count = 0;
 };
 
 class MetadataRepository {
 public:
-    static constexpr int kCurrentSchemaVersion = 3;
+    static constexpr int kCurrentSchemaVersion = 4;
 
     explicit MetadataRepository(std::wstring metadata_dir = {});
     ~MetadataRepository();
@@ -103,6 +117,14 @@ public:
         std::string* error_out = nullptr);
 
     // Collections
+    // v4 (2.0): asset notes, tag cleanup, recently used.
+    bool setNote(std::string_view project_id, std::wstring_view asset_path, std::string_view note, std::string* error_out = nullptr);
+    std::vector<TagUsage> listTagUsage(std::string_view project_id, std::string* error_out = nullptr);
+    // Renames `from` to `to`; if `to` already exists the two are merged. Returns assets affected, -1 on error.
+    int renameOrMergeTag(std::string_view project_id, std::string_view from, std::string_view to, std::string* error_out = nullptr);
+    bool recordRecent(std::string_view project_id, RecentKind kind, const std::vector<std::wstring>& paths, std::string* error_out = nullptr);
+    std::vector<RecentItem> listRecent(std::string_view project_id, RecentKind kind, int limit = 200, std::string* error_out = nullptr);
+
     std::vector<CollectionItem> listCollections(
         std::string_view project_id,
         std::string* error_out = nullptr);
@@ -207,6 +229,7 @@ private:
     static bool migrateToV1(sqlite3* db, std::string* error_out);
     static bool migrateToV2(sqlite3* db, std::string* error_out);
     static bool migrateToV3(sqlite3* db, std::string* error_out);
+    static bool migrateToV4(sqlite3* db, std::string* error_out);
     static bool rekeyAssetPathInTx(sqlite3* db, const std::string& old_utf8, const std::string& new_utf8, std::string* error_out);
     static std::wstring normalizeDbAssetPath(std::wstring_view raw_path);
 

@@ -24,12 +24,14 @@ enum class VirtualViewKind : std::uint8_t {
     Tag,
     SavedSearch,
     Similar,   // id_or_tag = reference AssetId (decimal); results ordered by visual distance
+    PathSet,   // v2.0: an explicit list of files (selection tray, recently used, missing credits)
 };
 
 struct VirtualViewState {
     VirtualViewKind kind = VirtualViewKind::None;
     std::string id_or_tag;
     std::string label;
+    std::shared_ptr<const std::unordered_set<std::wstring>> paths_cf;  // PathSet: case-folded paths
 };
 
 // Maximum dHash Hamming distance (of 64 bits) treated as "visually similar".

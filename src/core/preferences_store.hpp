@@ -11,13 +11,17 @@ namespace iao {
 
 struct UserPreferences {
     std::string theme_mode = "dark";   // "dark", "black", "light", "system"
-    std::string accent_key = "cobalt"; // "cobalt", "teal", "violet", "emerald", "amber", "rose"
+    std::string accent_key = "lime";   // see ui::kAccentPresets
     int thumbnail_size = 156;          // [96, 232]
     bool show_format_badges = true;
     bool show_dimensions_on_card = true;
     bool show_checkerboard_cards = true;
     bool show_checkerboard_inspector = true;
-    bool display_relative_paths_in_inspector = false;
+    bool display_relative_paths_in_inspector = false;  // legacy (v1.x); mirrors path_display
+    std::string path_display = "both";  // "full", "relative", "both"
+    bool show_file_size = true;
+    bool show_file_dates = true;
+    bool show_file_hash = false;
     bool reduced_motion = false;
     std::optional<std::array<int, 3>> splitter_sizes;
 

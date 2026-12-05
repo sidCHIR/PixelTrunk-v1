@@ -13,7 +13,9 @@
 #include <QListView>
 #include <QListWidget>
 #include <QPushButton>
+#include <QComboBox>
 #include <QSlider>
+#include <QSpinBox>
 #include <QStringListModel>
 #include <QTimer>
 #include <QTreeWidget>
@@ -101,7 +103,8 @@ public:
         std::vector<std::wstring> source_paths,
         ProjectRootsContext roots_ctx,
         const ThemeTokens& tokens,
-        QWidget* parent = nullptr);
+        QWidget* parent = nullptr,
+        std::vector<RenameTokenValues> file_info = {});
 
     const std::vector<std::pair<std::wstring, std::wstring>>& validatedPlan() const noexcept {
         return current_preview_.plan;
@@ -115,7 +118,13 @@ private:
     std::unordered_map<std::wstring, std::unordered_map<std::wstring, std::wstring>> cached_siblings_;
     BatchRenamePreviewResult current_preview_;
 
+    std::vector<RenameTokenValues> file_info_;
     QLineEdit* prefix_edit_ = nullptr;
+    QLineEdit* find_edit_ = nullptr;
+    QLineEdit* replace_edit_ = nullptr;
+    QComboBox* case_combo_ = nullptr;
+    QSpinBox* start_spin_ = nullptr;
+    QComboBox* template_combo_ = nullptr;
     QLabel* ext_warning_lbl_ = nullptr;
     QStringListModel* preview_model_ = nullptr;
     QListView* preview_view_ = nullptr;
@@ -170,7 +179,10 @@ private:
     QCheckBox* chk_dims_ = nullptr;
     QCheckBox* chk_grid_alpha_ = nullptr;
     QCheckBox* chk_insp_alpha_ = nullptr;
-    QCheckBox* chk_relative_paths_ = nullptr;
+    std::vector<std::pair<std::string, QPushButton*>> path_buttons_;
+    QCheckBox* chk_file_size_ = nullptr;
+    QCheckBox* chk_file_dates_ = nullptr;
+    QCheckBox* chk_file_hash_ = nullptr;
     QCheckBox* chk_reduced_motion_ = nullptr;
 };
 

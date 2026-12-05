@@ -62,11 +62,14 @@ public:
         QWidget* parent = nullptr);
 
     void setThemeTokens(const ThemeTokens& tokens);
+    // Spread the cards evenly across the full width (no empty strip on the right).
+    void justifyGrid();
 
 signals:
     void favoriteStarClicked(iao::AssetId asset_id);
 
 protected:
+    void resizeEvent(QResizeEvent* event) override;
     void startDrag(Qt::DropActions supportedActions) override;
     void mousePressEvent(QMouseEvent* event) override;
     void mouseReleaseEvent(QMouseEvent* event) override;
@@ -98,6 +101,8 @@ public:
     std::vector<AssetId> selectedAssetIds() const;
     std::vector<AssetEntry> selectedAssets() const;
     void restoreSelectedAssetIds(const std::vector<AssetId>& ids);
+    // Labels for the "Send to Engine" submenu; index 0 is the default engine.
+    void setEngineTargets(const QStringList& labels) { engine_targets_ = labels; }
     void restoreSelectedPathsCaseFolded(const std::unordered_set<std::wstring>& paths_cf);
 
 signals:
@@ -125,6 +130,8 @@ signals:
     void packInfoRequested(iao::AssetId asset_id);
     void showOriginRequested(iao::AssetId asset_id);
     void exportCreditsRequested();
+    void sendToEngineRequested(int engine_index);
+    void toolRequested(const QString& tool_id);
     void externalFilesDropped(const std::vector<std::wstring>& local_paths);
 
     // Query callbacks supplied by MainWindow for accurate context menu enablement
@@ -137,6 +144,7 @@ protected:
     void resizeEvent(QResizeEvent* event) override;
 
 private:
+    QStringList engine_targets_;
     void showContextMenu(const QPoint& pos);
     void flushViewportThumbnailRequests();
 

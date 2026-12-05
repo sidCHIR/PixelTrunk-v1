@@ -46,12 +46,12 @@ BreadcrumbBar::BreadcrumbBar(QWidget* parent)
     sw_lay->setContentsMargins(3, 3, 3, 3);
     sw_lay->setSpacing(3);
 
-    btn_current_folder_ = new QPushButton(QStringLiteral("Current Folder"), switch_box);
+    btn_current_folder_ = new QPushButton(QStringLiteral("This folder"), switch_box);
     btn_current_folder_->setProperty("variant", QStringLiteral("segment"));
     btn_current_folder_->setCheckable(true);
     btn_current_folder_->setChecked(true);
 
-    btn_all_assets_ = new QPushButton(QStringLiteral("All Assets"), switch_box);
+    btn_all_assets_ = new QPushButton(QStringLiteral("All assets"), switch_box);
     btn_all_assets_->setProperty("variant", QStringLiteral("segment"));
     btn_all_assets_->setCheckable(true);
 
@@ -68,6 +68,11 @@ BreadcrumbBar::BreadcrumbBar(QWidget* parent)
         emit allAssetsToggled(true);
     });
 
+    // Never clip the labels (v1 bug): reserve the full text width plus padding.
+    for (QPushButton* b : {btn_current_folder_, btn_all_assets_}) {
+        b->setMinimumWidth(b->fontMetrics().horizontalAdvance(b->text()) + 30);
+        b->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+    }
     sw_lay->addWidget(btn_current_folder_);
     sw_lay->addWidget(btn_all_assets_);
     root->addWidget(switch_box, 0);

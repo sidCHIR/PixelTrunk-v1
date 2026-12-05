@@ -31,6 +31,10 @@ QColor formatBadgeColor(ImageFormat fmt) noexcept {
         case ImageFormat::BMP:  return QColor(0x63, 0x66, 0xF1, 220);
         case ImageFormat::GIF:  return QColor(0x8B, 0x5C, 0xF6, 220);
         case ImageFormat::TGA:  return QColor(0x0E, 0x9F, 0x8E, 220);
+        case ImageFormat::GLB:
+        case ImageFormat::GLTF: return QColor(0x84, 0xCC, 0x16, 230);
+        case ImageFormat::FBX:  return QColor(0xEC, 0x48, 0x99, 230);
+        case ImageFormat::OBJ:  return QColor(0x06, 0xB6, 0xD4, 230);
         default:                return QColor(0x47, 0x55, 0x69, 220);
     }
 }
@@ -367,6 +371,29 @@ void AssetListView::setThemeTokens(const ThemeTokens& tokens) {
     tokens_ = tokens;
 }
 
+void AssetListView::justifyGrid() {
+    if (!delegate_) return;
+    // In icon mode Qt advances by gridSize + spacing per cell, and wraps when the next cell would reach
+    // the edge. Size the cells so a whole number of columns fills the width exactly.
+    const QSize card = delegate_->sizeHint(QStyleOptionViewItem(), QModelIndex());
+    const int sp = spacing();
+    const int avail = viewport()->width() - sp - 2;
+    const int base_step = card.width() + 2 * sp + sp;
+    if (avail <= 0 || base_step <= 0) return;
+    const int cols = std::max(1, avail / base_step);
+    const int cell_w = std::max(card.width() + 2 * sp, avail / cols - sp);
+    const QSize grid(cell_w, card.height() + 2 * sp);
+    if (gridSize() != grid) {
+        setGridSize(grid);
+        doItemsLayout();  // lay out now so thumbnail scheduling sees the final item rectangles
+    }
+}
+
+void AssetListView::resizeEvent(QResizeEvent* event) {
+    justifyGrid();
+    QListView::resizeEvent(event);
+}
+
 void AssetListView::mousePressEvent(QMouseEvent* event) {
     pressed_star_id_ = kInvalidAssetId;
     if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier) {
@@ -546,6 +573,7 @@ void AssetGridPanel::setAppearance(const ThemeTokens& tokens, const UserPreferen
     prefs_ = prefs;
     delegate_->setAppearance(tokens, prefs);
     list_view_->setThemeTokens(tokens);
+    list_view_->justifyGrid();
     v_scroll_->setThemeTokens(tokens, isReducedMotionActive(prefs));
     empty_icon_->setPixmap(renderIconPixmap(QStringLiteral("search"), 42, tokens_.icon_muted));
     list_view_->doItemsLayout();
@@ -807,10 +835,36 @@ void AssetGridPanel::showContextMenu(const QPoint& pos) {
                                               QStringLiteral("Find Visually Similar"));
             connect(act_sim, &QAction::triggered, this, [this, rid]() { emit findSimilarRequested(rid); });
         }
+        if (!engine_targets_.isEmpty()) {
+            QMenu* send_menu = menu.addMenu(QStringLiteral("Send to Engine"));
+            for (int k = 0; k < engine_targets_.size(); ++k) {
+                QAction* ea = send_menu->addAction(engine_targets_[k]);
+                if (k == 0) ea->setShortcut(QKeySequence(QStringLiteral("Ctrl+E")));
+                connect(ea, &QAction::triggered, this, [this, k]() { emit sendToEngineRequested(k); });
+            }
+        }
+        {
+            QMenu* tools = menu.addMenu(QStringLiteral("Tools"));
+            auto tool = [this, tools](const QString& label, const QString& id, bool enabled, const QString& shortcut = {}) {
+                QAction* a = tools->addAction(label);
+                a->setEnabled(enabled);
+                if (!shortcut.isEmpty()) a->setShortcut(QKeySequence(shortcut));
+                connect(a, &QAction::triggered, this, [this, id]() { emit toolRequested(id); });
+            };
+            const bool single_image = selected.size() == 1 && !isModelFormat(selected[0].fmt.load());
+            tool(QStringLiteral("Add to Selection Tray"), QStringLiteral("tray_add"), true, QStringLiteral("Ctrl+T"));
+            tool(QStringLiteral("Compare Side by Side"), QStringLiteral("compare"), selected.size() >= 2 && selected.size() <= 4);
+            tool(QStringLiteral("Export Contact Sheet..."), QStringLiteral("contact_sheet"), true);
+            tool(QStringLiteral("Build Atlas..."), QStringLiteral("atlas"), selected.size() >= 2);
+            tool(QStringLiteral("Godot SpriteFrames from Sheet..."), QStringLiteral("sprite_frames"), single_image);
+            tool(QStringLiteral("Nine-slice Tester..."), QStringLiteral("nine_slice"), single_image);
+            tool(QStringLiteral("Validate Against a Rule..."), QStringLiteral("validate"), true);
+        }
         QMenu* ref_menu = menu.addMenu(renderIcon(QStringLiteral("copy"), 14, tokens_.icon_secondary),
                                        QStringLiteral("Copy Reference"));
         const QStringList ref_labels = {QStringLiteral("Full Path"), QStringLiteral("Project-Relative Path"),
-                                        QStringLiteral("Godot res:// Path"), QStringLiteral("Credit Line")};
+                                        QStringLiteral("Godot res:// Path"), QStringLiteral("Credit Line"),
+                                        QStringLiteral("Original Source Path")};
         for (int k = 0; k < ref_labels.size(); ++k) {
             QAction* ra = ref_menu->addAction(ref_labels[k]);
             connect(ra, &QAction::triggered, this, [this, k]() { emit copyReferenceRequested(k); });

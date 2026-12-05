@@ -36,7 +36,16 @@ enum class ImageFormat : std::uint8_t {
     BMP,
     GIF,
     TGA,  // v1.1: Truevision TGA (common for game textures); decoded through the explicit "tga" handler
+    // v2.0: 3D models (thumbnails rendered by core/model_render)
+    GLB,
+    GLTF,
+    FBX,
+    OBJ,
 };
+
+inline bool isModelFormat(ImageFormat fmt) noexcept {
+    return fmt == ImageFormat::GLB || fmt == ImageFormat::GLTF || fmt == ImageFormat::FBX || fmt == ImageFormat::OBJ;
+}
 
 inline const char* imageFormatLabel(ImageFormat fmt) noexcept {
     switch (fmt) {
@@ -46,6 +55,10 @@ inline const char* imageFormatLabel(ImageFormat fmt) noexcept {
         case ImageFormat::BMP:  return "BMP";
         case ImageFormat::GIF:  return "GIF";
         case ImageFormat::TGA:  return "TGA";
+        case ImageFormat::GLB:  return "GLB";
+        case ImageFormat::GLTF: return "GLTF";
+        case ImageFormat::FBX:  return "FBX";
+        case ImageFormat::OBJ:  return "OBJ";
         default:                return "IMG";
     }
 }
@@ -63,6 +76,10 @@ inline ImageFormat parseImageFormat(std::wstring_view ext_or_name) noexcept {
     if (low == L"bmp") return ImageFormat::BMP;
     if (low == L"gif") return ImageFormat::GIF;
     if (low == L"tga") return ImageFormat::TGA;
+    if (low == L"glb") return ImageFormat::GLB;
+    if (low == L"gltf") return ImageFormat::GLTF;
+    if (low == L"fbx") return ImageFormat::FBX;
+    if (low == L"obj") return ImageFormat::OBJ;
     return ImageFormat::Unknown;
 }
 

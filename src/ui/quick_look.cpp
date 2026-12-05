@@ -9,6 +9,9 @@
 #include <QFile>
 #include <QHBoxLayout>
 #include <QImageReader>
+#include <QLocale>
+#include "core/model_render.hpp"
+#include <filesystem>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMetaObject>
@@ -36,6 +39,32 @@ constexpr int kZoomSteps[] = {1, 2, 3, 4, 6, 8, 12, 16};
 
 QuickLookFrames decodeForQuickLook(const std::wstring& path) {
     QuickLookFrames out;
+    // 3D models: a 24-frame turntable played by the same frame player as animated GIFs.
+    if (isModelExtension(std::filesystem::path(path).extension().wstring())) {
+        ModelGeometry g;
+        ModelInfo info;
+        std::string err;
+        if (!loadModel(path, &info, &g, &err, 250000) || g.indices.empty()) {
+            out.error = err.empty() ? "The model has no triangles to draw" : err;
+            return out;
+        }
+        ModelRenderOptions o;
+        o.size_px = 560;
+        for (int f = 0; f < 24; ++f) {
+            o.yaw_deg = -35.0f + 15.0f * static_cast<float>(f);
+            out.frames.push_back(renderModel(g, o));
+            out.delays_ms.push_back(80);
+        }
+        out.orig_width = 0;
+        out.orig_height = 0;
+        out.model_summary = QStringLiteral("%1 · %2 triangles · %3 material(s)%4%5")
+                                .arg(QString::fromStdString(info.format))
+                                .arg(QLocale().toString(info.triangles))
+                                .arg(info.materials)
+                                .arg(info.has_skin ? QStringLiteral(" · rigged (%1 bones)").arg(info.bones) : QString())
+                                .arg(info.animations ? QStringLiteral(" · %1 animation(s)").arg(info.animations) : QString());
+        return out;
+    }
     // Animated GIFs: decode every frame through the explicit "gif" handler (no content sniffing).
     {
         QFile f(QString::fromStdWString(platform::toExtendedPath(path)));
@@ -423,6 +452,7 @@ void QuickLookDialog::loaderLoop() {
 void QuickLookDialog::onFramesLoaded(std::uint64_t epoch, QuickLookFrames frames) {
     if (epoch != requested_epoch_) return;  // superseded by a newer selection
     loading_ = false;
+    model_summary_ = frames.model_summary;
     if (frames.frames.empty()) {
         canvas_->clear(QString::fromStdString(frames.error));
         syncLabels();
@@ -506,7 +536,7 @@ void QuickLookDialog::syncLabels() {
     title_->setText(QString::fromStdWString(a.name));
     const std::uint32_t w = a.width.load();
     const std::uint32_t h = a.height.load();
-    QString dims = (w > 0 && h > 0) ? QStringLiteral("%1 × %2 px").arg(w).arg(h) : QString();
+    QString dims = (w > 0 && h > 0) ? QStringLiteral("%1 × %2 px").arg(w).arg(h) : model_summary_;
     info_->setText(QStringLiteral("%1   %2 of %3").arg(dims).arg(index_ + 1).arg(sequence_.size()));
     btn_play_->setIcon(renderIcon(canvas_->isPlaying() ? QStringLiteral("pause") : QStringLiteral("play"), 14,
                                   tokens_.icon_secondary.isEmpty() ? QStringLiteral("#c8ccd2") : tokens_.icon_secondary));

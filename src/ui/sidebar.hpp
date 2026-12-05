@@ -114,6 +114,16 @@ public:
     void setAppearance(const ThemeTokens& tokens, bool reduced_motion);
 
     void setProjects(const std::vector<ProjectEntry>& projects, const std::string& active_id);
+    // Linked game-engine projects: (label, project_root, ok) where ok = folder still exists.
+    struct EngineRow {
+        QString label;
+        QString badge;  // "G", "U", "UE"
+        QString badge_color;
+        std::wstring project_root;
+        bool ok = true;
+        bool is_default = false;
+    };
+    void setEngines(const std::vector<EngineRow>& rows);
     void setScopeMode(ScopeKind scope);
     ScopeKind scopeMode() const noexcept { return scope_mode_; }
     QTreeWidget* folderTree() const noexcept;  // exposed for tests and accessibility tooling
@@ -148,6 +158,12 @@ signals:
     // Folder tree navigation & actions
     void folderSelected(iao::FolderId folder_id);
     void addSourceFolderRequested();
+    void linkEngineRequested();
+    void recentRequested(int kind);  // 0 viewed, 1 imported, 2 exported
+    void missingCreditsRequested();
+    void engineClicked(const std::wstring& project_root, const QPoint& global_pos);
+    void addCloudSourceRequested();
+    void importFilesRequested(iao::FolderId target_folder_id, bool whole_folder);
     void reconnectSourceRequested(const std::wstring& old_source_path);
     void removeSourceReferenceRequested(const std::wstring& source_path);
     void renameWorkspaceRequested();
@@ -201,6 +217,8 @@ private:
     QWidget* tags_flow_host_ = nullptr;
     FlowLayout* tags_flow_ = nullptr;
     CollapsibleSection* sec_saved_searches_ = nullptr;
+    CollapsibleSection* sec_engines_ = nullptr;
+    std::vector<EngineRow> engine_rows_;
 
     QLabel* explorer_title_ = nullptr;
     QToolButton* explorer_action_btn_ = nullptr;

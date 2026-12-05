@@ -1,8 +1,17 @@
 #include "ui/inspector.hpp"
+#include "core/model_loader.hpp"
+#include <QLocale>
 #include "platform/windows_platform.hpp"
 #include "ui/icons.hpp"
 
+#include <QClipboard>
+#include <QPlainTextEdit>
+#include <QDateTime>
 #include <QEasingCurve>
+#include <QGuiApplication>
+#include <QApplication>
+#include <QPointer>
+#include <QThreadPool>
 #include <QFontMetrics>
 #include <QGridLayout>
 #include <QHBoxLayout>
@@ -214,7 +223,7 @@ InspectorPanel::InspectorPanel(ThumbnailPipeline* pipeline, QWidget* parent)
     auto* hdr = new QHBoxLayout();
     hdr->setContentsMargins(12, 10, 12, 6);
     hdr->setSpacing(6);
-    auto* title = new QLabel(QStringLiteral("INSPECTOR"), this);
+    auto* title = new QLabel(QStringLiteral("Inspector"), this);
     title->setProperty("role", QStringLiteral("section-title"));
     hdr->addWidget(title, 1);
 
@@ -304,22 +313,64 @@ InspectorPanel::InspectorPanel(ThumbnailPipeline* pipeline, QWidget* parent)
     addMetaRow(0, QStringLiteral("Dimensions"), val_dims_);
     addMetaRow(1, QStringLiteral("Format"), val_format_);
     addMetaRow(2, QStringLiteral("File Size"), val_size_);
-    addMetaRow(3, QStringLiteral("Location"), val_location_);
+    key_dims_ = qobject_cast<QLabel*>(mgrid->itemAtPosition(0, 0)->widget());
+    key_format_ = qobject_cast<QLabel*>(mgrid->itemAtPosition(1, 0)->widget());
+    addMetaRow(3, QStringLiteral("Modified"), val_modified_);
+    addMetaRow(4, QStringLiteral("SHA-256"), val_hash_);
+    val_hash_->setProperty("role", QStringLiteral("mono"));
+    key_size_ = qobject_cast<QLabel*>(mgrid->itemAtPosition(2, 0)->widget());
+    key_modified_ = qobject_cast<QLabel*>(mgrid->itemAtPosition(3, 0)->widget());
+    key_hash_ = qobject_cast<QLabel*>(mgrid->itemAtPosition(4, 0)->widget());
 
-    btn_copy_path_ = new QPushButton(QStringLiteral("Copy Path"), meta_card);
-    btn_copy_path_->setProperty("variant", QStringLiteral("ghost"));
-    btn_copy_path_->setEnabled(false);
+    // Path rows: full path and path relative to its Workspace/Source root, each with its own copy button.
+    auto addPathRow = [&](int row, const QString& key, QLabel*& key_out, QLabel*& val_out, QPushButton*& btn_out) {
+        key_out = new QLabel(key, meta_card);
+        key_out->setProperty("role", QStringLiteral("muted"));
+        auto* host = new QWidget(meta_card);
+        auto* hl = new QHBoxLayout(host);
+        hl->setContentsMargins(0, 0, 0, 0);
+        hl->setSpacing(6);
+        val_out = new QLabel(QStringLiteral("—"), host);
+        val_out->setProperty("role", QStringLiteral("mono"));
+        val_out->setWordWrap(true);
+        val_out->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        btn_out = new QPushButton(host);
+        btn_out->setProperty("variant", QStringLiteral("ghost"));
+        btn_out->setFixedSize(26, 26);
+        btn_out->setToolTip(QStringLiteral("Copy %1").arg(key.toLower()));
+        btn_out->setAccessibleName(QStringLiteral("Copy %1").arg(key.toLower()));
+        btn_out->setEnabled(false);
+        hl->addWidget(val_out, 1);
+        hl->addWidget(btn_out, 0, Qt::AlignTop);
+        mgrid->addWidget(key_out, row, 0, Qt::AlignTop);
+        mgrid->addWidget(host, row, 1);
+    };
+    addPathRow(5, QStringLiteral("Full path"), key_location_, val_location_, btn_copy_path_);
+    addPathRow(6, QStringLiteral("Relative"), key_relative_, val_relative_, btn_copy_rel_);
     connect(btn_copy_path_, &QPushButton::clicked, this, [this]() {
         if (!current_copy_path_.empty()) emit copyPathRequested(current_copy_path_);
     });
-    mgrid->addWidget(btn_copy_path_, 4, 1, Qt::AlignLeft);
+    connect(btn_copy_rel_, &QPushButton::clicked, this, [this]() {
+        if (!current_relative_.isEmpty()) {
+            QGuiApplication::clipboard()->setText(current_relative_);
+        }
+    });
     mgrid->setColumnStretch(1, 1);
     body->addWidget(meta_card);
 
     // ACTIONS 2x2 Grid
-    auto* act_hdr = new QLabel(QStringLiteral("ACTIONS"), content);
+    auto* act_hdr = new QLabel(QStringLiteral("Actions"), content);
     act_hdr->setProperty("role", QStringLiteral("section-title"));
     body->addWidget(act_hdr);
+
+    btn_send_engine_ = new QPushButton(content);
+    btn_send_engine_->setProperty("variant", QStringLiteral("primary"));
+    btn_send_engine_->setMinimumHeight(38);
+    btn_send_engine_->setToolTip(QStringLiteral("Copy the selected assets into the linked engine project (Ctrl+E)"));
+    btn_send_engine_->setVisible(false);
+    btn_send_engine_->setEnabled(false);
+    connect(btn_send_engine_, &QPushButton::clicked, this, &InspectorPanel::sendToEngineRequested);
+    body->addWidget(btn_send_engine_);
 
     auto* act_grid = new QGridLayout();
     act_grid->setContentsMargins(0, 0, 0, 0);
@@ -348,7 +399,7 @@ InspectorPanel::InspectorPanel(ThumbnailPipeline* pipeline, QWidget* parent)
     body->addLayout(act_grid);
 
     // TAGS Section
-    auto* tags_hdr = new QLabel(QStringLiteral("TAGS"), content);
+    auto* tags_hdr = new QLabel(QStringLiteral("Tags"), content);
     tags_hdr->setProperty("role", QStringLiteral("section-title"));
     body->addWidget(tags_hdr);
 
@@ -378,7 +429,25 @@ InspectorPanel::InspectorPanel(ThumbnailPipeline* pipeline, QWidget* parent)
     body->addLayout(tag_row);
 
     // COLLECTIONS Section
-    auto* cols_hdr = new QLabel(QStringLiteral("COLLECTIONS"), content);
+    auto* notes_hdr = new QLabel(QStringLiteral("Notes"), content);
+    notes_hdr->setProperty("role", QStringLiteral("section-title"));
+    body->addWidget(notes_hdr);
+    note_edit_ = new QPlainTextEdit(content);
+    note_edit_->setPlaceholderText(QStringLiteral("e.g. outline disappears on snow; use the 32 px version for the inventory"));
+    note_edit_->setAccessibleName(QStringLiteral("Note for this asset (searchable)"));
+    note_edit_->setFixedHeight(64);
+    note_edit_->setEnabled(false);
+    note_timer_.setSingleShot(true);
+    note_timer_.setInterval(700);
+    connect(note_edit_, &QPlainTextEdit::textChanged, this, [this]() {
+        if (!suppress_signals_) note_timer_.start();
+    });
+    connect(&note_timer_, &QTimer::timeout, this, [this]() {
+        if (last_single_asset_) emit noteEdited(last_single_asset_->path, note_edit_->toPlainText().toStdString());
+    });
+    body->addWidget(note_edit_);
+
+    auto* cols_hdr = new QLabel(QStringLiteral("Collections"), content);
     cols_hdr->setProperty("role", QStringLiteral("section-title"));
     body->addWidget(cols_hdr);
 
@@ -417,7 +486,8 @@ void InspectorPanel::setProjectRoots(std::wstring workspace_root, std::vector<st
 }
 
 QString InspectorPanel::displayedLocationText() const {
-    return val_location_ ? val_location_->text().remove(QChar(0x200B)) : QString();
+    QLabel* shown = (prefs_.path_display == "relative") ? val_relative_ : val_location_;
+    return shown ? shown->text().remove(QChar(0x200B)) : QString();
 }
 
 void InspectorPanel::setAppearance(const ThemeTokens& tokens, const UserPreferences& prefs) {
@@ -436,7 +506,8 @@ void InspectorPanel::setAppearance(const ThemeTokens& tokens, const UserPreferen
         15,
         all_selected_favorite_ ? tokens_.star_active : tokens_.icon_secondary));
 
-    btn_copy_path_->setIcon(renderIcon(QStringLiteral("copy"), 11, tokens_.icon_secondary));
+    btn_copy_path_->setIcon(renderIcon(QStringLiteral("copy"), 13, tokens_.icon_secondary));
+    btn_copy_rel_->setIcon(renderIcon(QStringLiteral("copy"), 13, tokens_.icon_secondary));
     btn_copy_->setIcon(renderIcon(QStringLiteral("copy"), 14, tokens_.icon_secondary));
     btn_cut_->setIcon(renderIcon(QStringLiteral("cut"), 14, tokens_.icon_secondary));
     btn_rename_->setIcon(renderIcon(QStringLiteral("rename"), 14, tokens_.icon_secondary));
@@ -446,42 +517,100 @@ void InspectorPanel::setAppearance(const ThemeTokens& tokens, const UserPreferen
     canvas_->setAppearance(tokens, prefs.show_checkerboard_inspector, isReducedMotionActive(prefs));
 
     if (last_single_asset_.has_value()) {
-        const AssetEntry a = *last_single_asset_;
-        if (prefs_.display_relative_paths_in_inspector) {
-            const std::wstring norm_path = platform::normalizeSeparators(a.path);
-            auto tryRoot = [&](const std::wstring& root_path) -> std::optional<std::wstring> {
-                if (root_path.empty() || !platform::isSubpathOrEqual(norm_path, root_path)) return std::nullopt;
-                const std::wstring root_name = std::filesystem::path(root_path).filename().wstring();
-                const std::wstring display_root = root_name.empty() ? root_path : root_name;
-                if (norm_path.size() <= root_path.size()) return display_root;
-                std::wstring rel = norm_path.substr(root_path.size());
-                if (!rel.empty() && (rel.front() == L'\\' || rel.front() == L'/')) {
-                    rel.erase(rel.begin());
-                }
-                return rel.empty() ? display_root : (display_root + L"\\" + rel);
-            };
-            std::wstring rel_disp;
-            if (a.scope == ScopeKind::Workspace) {
-                if (auto r = tryRoot(workspace_root_)) rel_disp = *r;
-            } else {
-                for (const auto& sr : source_roots_) {
-                    if (auto r = tryRoot(sr)) {
-                        rel_disp = *r;
-                        break;
-                    }
-                }
+        showPathRows(*last_single_asset_);
+    } else {
+        applyFileInfoVisibility(false);
+    }
+}
+
+void InspectorPanel::setEngineTarget(const QString& engine_label) {
+    btn_send_engine_->setVisible(!engine_label.isEmpty());
+    btn_send_engine_->setText(QStringLiteral("Send to %1").arg(engine_label));
+}
+
+std::wstring InspectorPanel::relativeDisplayFor(const AssetEntry& a) const {
+    const std::wstring norm_path = platform::normalizeSeparators(a.path);
+    auto tryRoot = [&](const std::wstring& root_path) -> std::optional<std::wstring> {
+        if (root_path.empty() || !platform::isSubpathOrEqual(norm_path, root_path)) return std::nullopt;
+        const std::wstring root_name = std::filesystem::path(root_path).filename().wstring();
+        const std::wstring display_root = root_name.empty() ? root_path : root_name;
+        if (norm_path.size() <= root_path.size()) return display_root;
+        std::wstring rel = norm_path.substr(root_path.size());
+        if (!rel.empty() && (rel.front() == L'\\' || rel.front() == L'/')) {
+            rel.erase(rel.begin());
+        }
+        return rel.empty() ? display_root : (display_root + L"\\" + rel);
+    };
+    std::wstring rel_disp;
+    if (a.scope == ScopeKind::Workspace) {
+        if (auto r = tryRoot(workspace_root_)) rel_disp = *r;
+    } else {
+        for (const auto& sr : source_roots_) {
+            if (auto r = tryRoot(sr)) {
+                rel_disp = *r;
+                break;
             }
-            if (rel_disp.empty()) {
-                rel_disp = std::filesystem::path(norm_path).filename().wstring();
-            }
-            val_location_->setText(insertZeroWidthBreaks(QString::fromStdWString(rel_disp)));
-            filename_lbl_->setToolTip(QString::fromStdWString(rel_disp));
-        } else {
-            const std::wstring parent_p = std::filesystem::path(a.path).parent_path().wstring();
-            val_location_->setText(insertZeroWidthBreaks(QString::fromStdWString(parent_p)));
-            filename_lbl_->setToolTip(QString::fromStdWString(a.path));
         }
     }
+    if (rel_disp.empty()) {
+        rel_disp = std::filesystem::path(norm_path).filename().wstring();
+    }
+    return rel_disp;
+}
+
+void InspectorPanel::applyFileInfoVisibility(bool single) {
+    const bool show_full = prefs_.path_display != "relative";
+    const bool show_rel = single && prefs_.path_display != "full";
+    key_location_->setVisible(show_full);
+    val_location_->parentWidget()->setVisible(show_full);
+    key_relative_->setVisible(show_rel);
+    val_relative_->parentWidget()->setVisible(show_rel);
+    key_size_->setVisible(prefs_.show_file_size);
+    val_size_->setVisible(prefs_.show_file_size);
+    key_modified_->setVisible(single && prefs_.show_file_dates);
+    val_modified_->setVisible(single && prefs_.show_file_dates);
+    key_hash_->setVisible(single && prefs_.show_file_hash);
+    val_hash_->setVisible(single && prefs_.show_file_hash);
+}
+
+void InspectorPanel::showPathRows(const AssetEntry& a) {
+    const QString full = QString::fromStdWString(a.path);
+    current_relative_ = QString::fromStdWString(relativeDisplayFor(a));
+    val_location_->setText(insertZeroWidthBreaks(full));
+    val_relative_->setText(insertZeroWidthBreaks(current_relative_));
+    filename_lbl_->setToolTip(prefs_.path_display == "relative" ? current_relative_ : full);
+    btn_copy_rel_->setEnabled(true);
+    if (a.mtime_100ns > 0) {
+        // FILETIME (100 ns since 1601) -> Unix ms
+        const qint64 unix_ms = (a.mtime_100ns - 116444736000000000LL) / 10000;
+        val_modified_->setText(QDateTime::fromMSecsSinceEpoch(unix_ms).toString(QStringLiteral("dd MMM yyyy, HH:mm")));
+    } else {
+        val_modified_->setText(QStringLiteral("—"));
+    }
+    applyFileInfoVisibility(true);
+    if (prefs_.show_file_hash) requestHash(a);
+}
+
+void InspectorPanel::requestHash(const AssetEntry& a) {
+    const QString key = QString::fromStdWString(a.path) + QLatin1Char('|') + QString::number(a.mtime_100ns);
+    if (auto it = hash_cache_.find(key); it != hash_cache_.end()) {
+        val_hash_->setText(it.value());
+        return;
+    }
+    val_hash_->setText(QStringLiteral("Calculating…"));
+    hash_pending_key_ = key;
+    QPointer<InspectorPanel> self(this);
+    const std::wstring path = a.path;
+    QThreadPool::globalInstance()->start([self, key, path]() {
+        std::string err;
+        const auto hex = platform::sha256FileHex(path, &err);
+        const QString text = hex ? QString::fromStdString(*hex) : QStringLiteral("Unavailable");
+        QMetaObject::invokeMethod(qApp, [self, key, text]() {
+            if (!self) return;
+            self->hash_cache_.insert(key, text);
+            if (self->hash_pending_key_ == key) self->val_hash_->setText(text);
+        }, Qt::QueuedConnection);
+    });
 }
 
 void InspectorPanel::notifyThumbnailsReady() {
@@ -490,6 +619,13 @@ void InspectorPanel::notifyThumbnailsReady() {
 
 void InspectorPanel::showDimsAndFormat(const AssetEntry& a) {
     const QString fmt_label = QString::fromLatin1(imageFormatLabel(a.fmt.load()));
+    const bool model = isModelFormat(a.fmt.load()) || isModelExtension(std::filesystem::path(a.path).extension().wstring());
+    key_dims_->setText(model ? QStringLiteral("Geometry") : QStringLiteral("Dimensions"));
+    key_format_->setText(model ? QStringLiteral("Model") : QStringLiteral("Format"));
+    if (model) {
+        showModelFacts(a);
+        return;
+    }
     if (a.decode_failed) {
         val_dims_->setText(QStringLiteral("Unavailable (invalid image)"));
         val_format_->setText(QStringLiteral("%1 · Unreadable").arg(fmt_label));
@@ -509,6 +645,53 @@ void InspectorPanel::showDimsAndFormat(const AssetEntry& a) {
     val_format_->setText(QStringLiteral("%1 · %2")
                              .arg(fmt_label)
                              .arg(a.has_alpha ? QStringLiteral("RGBA Alpha") : QStringLiteral("RGB Opaque")));
+}
+
+void InspectorPanel::showModelFacts(const AssetEntry& a) {
+    const QString key = QString::fromStdWString(a.path) + QLatin1Char('|') + QString::number(a.mtime_100ns);
+    auto apply = [this](const ModelInfo& m, const QString& err) {
+        if (!err.isEmpty() && m.triangles == 0) {
+            val_dims_->setText(QStringLiteral("Unreadable"));
+            val_format_->setText(err);
+            return;
+        }
+        QString dims = QStringLiteral("%1 triangles · %2 vertices").arg(QLocale().toString(m.triangles), QLocale().toString(m.vertices));
+        if (m.size[0] > 0 || m.size[1] > 0 || m.size[2] > 0) {
+            dims += QStringLiteral("\n%1 × %2 × %3 m").arg(m.size[0], 0, 'g', 3).arg(m.size[1], 0, 'g', 3).arg(m.size[2], 0, 'g', 3);
+        }
+        val_dims_->setText(dims);
+        QStringList parts;
+        parts << QString::fromStdString(m.format);
+        parts << QStringLiteral("%1 mesh(es), %2 material(s)%3").arg(m.meshes).arg(m.materials).arg(m.pbr ? QStringLiteral(" · PBR") : QString());
+        if (m.textures) parts << QStringLiteral("%1 texture(s)").arg(m.textures);
+        if (m.has_skin) parts << QStringLiteral("Rigged · %1 bones").arg(m.bones);
+        if (m.animations) {
+            QStringList names;
+            for (std::size_t i = 0; i < std::min<std::size_t>(6, m.animation_names.size()); ++i) names << QString::fromStdString(m.animation_names[i]);
+            parts << QStringLiteral("%1 animation(s): %2").arg(m.animations).arg(names.join(QStringLiteral(", ")));
+        }
+        val_format_->setText(parts.join(QStringLiteral("\n")));
+    };
+    if (auto it = model_cache_.find(key); it != model_cache_.end()) {
+        apply(it->first, it->second);
+        return;
+    }
+    val_dims_->setText(QStringLiteral("Reading model…"));
+    val_format_->setText(QString::fromLatin1(imageFormatLabel(a.fmt.load())));
+    model_pending_key_ = key;
+    QPointer<InspectorPanel> self(this);
+    const std::wstring path = a.path;
+    QThreadPool::globalInstance()->start([self, key, path, apply]() {
+        ModelInfo info;
+        std::string err;
+        loadModel(path, &info, nullptr, &err);
+        const QString qerr = QString::fromStdString(err);
+        QMetaObject::invokeMethod(qApp, [self, key, info, qerr, apply]() {
+            if (!self) return;
+            self->model_cache_.insert(key, {info, qerr});
+            if (self->model_pending_key_ == key) apply(info, qerr);
+        }, Qt::QueuedConnection);
+    });
 }
 
 void InspectorPanel::refreshMetadataIfShowing(
@@ -543,6 +726,10 @@ void InspectorPanel::setSelection(
         all_selected_favorite_ = false;
         current_copy_path_.clear();
         canvas_->setAsset(nullptr);
+        suppress_signals_ = true;
+        note_edit_->clear();
+        note_edit_->setEnabled(false);
+        suppress_signals_ = false;
         filename_lbl_->setText(QStringLiteral("No asset selected"));
         filename_lbl_->setToolTip({});
         scope_pill_->setVisible(false);
@@ -556,6 +743,7 @@ void InspectorPanel::setSelection(
         fav_btn_->setIcon(renderIcon(QStringLiteral("star"), 15, tokens_.icon_secondary));
         btn_copy_path_->setEnabled(false);
         btn_copy_->setEnabled(false);
+        btn_send_engine_->setEnabled(false);
         btn_cut_->setEnabled(false);
         btn_rename_->setEnabled(false);
         btn_delete_->setEnabled(false);
@@ -609,40 +797,12 @@ void InspectorPanel::setSelection(
 
         showDimsAndFormat(a);
         val_size_->setText(QString::fromStdString(formatByteSize(a.size_bytes)));
-        if (prefs_.display_relative_paths_in_inspector) {
-            const std::wstring norm_path = platform::normalizeSeparators(a.path);
-            auto tryRoot = [&](const std::wstring& root_path) -> std::optional<std::wstring> {
-                if (root_path.empty() || !platform::isSubpathOrEqual(norm_path, root_path)) return std::nullopt;
-                const std::wstring root_name = std::filesystem::path(root_path).filename().wstring();
-                const std::wstring display_root = root_name.empty() ? root_path : root_name;
-                if (norm_path.size() <= root_path.size()) return display_root;
-                std::wstring rel = norm_path.substr(root_path.size());
-                if (!rel.empty() && (rel.front() == L'\\' || rel.front() == L'/')) {
-                    rel.erase(rel.begin());
-                }
-                return rel.empty() ? display_root : (display_root + L"\\" + rel);
-            };
-            std::wstring rel_disp;
-            if (a.scope == ScopeKind::Workspace) {
-                if (auto r = tryRoot(workspace_root_)) rel_disp = *r;
-            } else {
-                for (const auto& sr : source_roots_) {
-                    if (auto r = tryRoot(sr)) {
-                        rel_disp = *r;
-                        break;
-                    }
-                }
-            }
-            if (rel_disp.empty()) {
-                rel_disp = std::filesystem::path(norm_path).filename().wstring();
-            }
-            val_location_->setText(insertZeroWidthBreaks(QString::fromStdWString(rel_disp)));
-            filename_lbl_->setToolTip(QString::fromStdWString(rel_disp));
-        } else {
-            const std::wstring parent_p = std::filesystem::path(a.path).parent_path().wstring();
-            val_location_->setText(insertZeroWidthBreaks(QString::fromStdWString(parent_p)));
-            filename_lbl_->setToolTip(QString::fromStdWString(a.path));
-        }
+        showPathRows(a);
+        if (note_timer_.isActive()) note_timer_.stop();
+        suppress_signals_ = true;
+        note_edit_->setPlainText(QString::fromStdString(a.note));
+        note_edit_->setEnabled(true);
+        suppress_signals_ = false;
         current_copy_path_ = a.path;
         btn_copy_path_->setEnabled(true);
         btn_rename_->setEnabled(true);
@@ -677,9 +837,17 @@ void InspectorPanel::setSelection(
             btn_copy_path_->setEnabled(false);
         }
         btn_rename_->setEnabled(false);
+        current_relative_.clear();
+        btn_copy_rel_->setEnabled(false);
+        suppress_signals_ = true;
+        note_edit_->clear();
+        note_edit_->setEnabled(false);
+        suppress_signals_ = false;
+        applyFileInfoVisibility(false);
     }
 
     btn_copy_->setEnabled(true);
+    btn_send_engine_->setEnabled(true);
     btn_cut_->setEnabled(true);
     btn_delete_->setEnabled(true);
     btn_delete_->setText(all_ws ? QStringLiteral("Delete") : QStringLiteral("Recycle"));

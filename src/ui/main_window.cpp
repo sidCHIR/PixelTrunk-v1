@@ -1,4 +1,10 @@
 #include "ui/main_window.hpp"
+#include "core/project_backup.hpp"
+#include "ui/selection_bar.hpp"
+#include "ui/feature_dialogs.hpp"
+#include "ui/tool_dialogs.hpp"
+#include "core/asset_tools.hpp"
+#include "platform/cloud_folders.hpp"
 
 #include "core/credits.hpp"
 #include "core/search_query.hpp"
@@ -18,6 +24,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QDesktopServices>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QHBoxLayout>
@@ -46,6 +53,7 @@ MainWindow::MainWindow(const AppStartupOptions& opts, QWidget* parent)
                                            : platform::normalizeSeparators(opts.prefs_file)),
       registry_(opts.projects_file.empty() ? (data_dir_ + L"\\projects.json")
                                            : platform::normalizeSeparators(opts.projects_file)),
+      engine_links_(data_dir_ + L"\\engine_links.json"),
       metadata_repo_(data_dir_ + L"\\metadata"),
       library_cache_(data_dir_ + L"\\cache\\library_cache.db"),
       thumbnails_(ThumbnailPipeline::kDefaultMaxCacheBytes, 0, nullptr),
@@ -206,6 +214,7 @@ MainWindow::MainWindow(const AppStartupOptions& opts, QWidget* parent)
 
     // Load active project if any
     sidebar_->setProjects(registry_.projects(), registry_.activeId());
+    syncProjectButton();
     if (const auto* act = registry_.active()) {
         activateProjectById(act->id, true);
     } else {
@@ -233,6 +242,7 @@ MainWindow::MainWindow(const AppStartupOptions& opts, QWidget* parent)
                             applyPreferences(prefs_, false);
                             registry_.load();
                             sidebar_->setProjects(registry_.projects(), registry_.activeId());
+    syncProjectButton();
                             if (const auto* a = registry_.active()) {
                                 activateProjectById(a->id, true);
                             }
@@ -305,6 +315,14 @@ void MainWindow::buildUi() {
     tlay->addWidget(btn_actions_);
 
     tlay->addStretch(1);
+
+    // Project switcher: always shows which game project you are in; menu lists every project.
+    project_btn_ = new QPushButton(top_bar);
+    project_btn_->setObjectName(QStringLiteral("ProjectSwitchButton"));
+    project_btn_->setAccessibleName(QStringLiteral("Switch project"));
+    project_btn_->setMinimumHeight(34);
+    connect(project_btn_, &QPushButton::clicked, this, &MainWindow::showProjectSwitcher);
+    tlay->addWidget(project_btn_);
 
     btn_theme_cycle_ = new QPushButton(top_bar);
     btn_theme_cycle_->setProperty("variant", QStringLiteral("toggle"));
@@ -385,6 +403,12 @@ void MainWindow::buildUi() {
     op_progress_bar_->setTextVisible(false);
     op_progress_bar_->setVisible(false);
     slay->addWidget(op_progress_bar_, 0);
+
+    tray_btn_ = new QPushButton(QStringLiteral("Tray (0)"), status_bar);
+    tray_btn_->setProperty("variant", QStringLiteral("ghost"));
+    tray_btn_->setToolTip(QStringLiteral("Selection tray: collect candidates across folders (Ctrl+T adds the selection)"));
+    connect(tray_btn_, &QPushButton::clicked, this, &MainWindow::showTrayMenu);
+    slay->addWidget(tray_btn_, 0);
 
     count_label_ = new QLabel(QStringLiteral("0 of 0 assets · 0 B"), status_bar);
     count_label_->setProperty("role", QStringLiteral("muted"));
@@ -512,6 +536,22 @@ void MainWindow::buildUi() {
         syncAllPresentations();
     });
     connect(sidebar_, &ExplorerSidebar::addSourceFolderRequested, this, &MainWindow::actionAddSourceFolder);
+    connect(sidebar_, &ExplorerSidebar::addCloudSourceRequested, this, &MainWindow::actionAddCloudSource);
+    connect(sidebar_, &ExplorerSidebar::linkEngineRequested, this, &MainWindow::actionLinkEngine);
+    connect(sidebar_, &ExplorerSidebar::recentRequested, this, [this](int kind) { showRecent(static_cast<RecentKind>(kind)); });
+    connect(sidebar_, &ExplorerSidebar::missingCreditsRequested, this, &MainWindow::showMissingCredits);
+    connect(sidebar_, &ExplorerSidebar::engineClicked, this, &MainWindow::showEngineMenu);
+    connect(sidebar_, &ExplorerSidebar::importFilesRequested, this, [this](FolderId target, bool whole_folder) {
+        std::vector<std::wstring> paths;
+        if (whole_folder) {
+            const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Import a folder into the workspace"));
+            if (!dir.isEmpty()) paths.push_back(platform::normalizeSeparators(QDir::toNativeSeparators(dir).toStdWString()));
+        } else {
+            const QStringList files = QFileDialog::getOpenFileNames(this, QStringLiteral("Import files into the workspace"));
+            for (const QString& f : files) paths.push_back(platform::normalizeSeparators(QDir::toNativeSeparators(f).toStdWString()));
+        }
+        if (!paths.empty()) actionDropExternalFiles(target, paths);
+    });
     connect(sidebar_, &ExplorerSidebar::reconnectSourceRequested, this, &MainWindow::actionReconnectSource);
     connect(sidebar_, &ExplorerSidebar::removeSourceReferenceRequested, this, &MainWindow::actionRemoveSourceReference);
     connect(sidebar_, &ExplorerSidebar::renameWorkspaceRequested, this, &MainWindow::actionRenameWorkspace);
@@ -585,7 +625,21 @@ void MainWindow::buildUi() {
     });
 
     // Wire AssetGridPanel
+    selection_bar_ = new SelectionBar(grid_panel_);
+    selection_bar_->setThemeTokens(tokens_);
+    connect(selection_bar_, &SelectionBar::batchRenameClicked, this, &MainWindow::actionBatchRenameSelected);
+    connect(selection_bar_, &SelectionBar::moveClicked, this, [this]() {
+        actionCutSelected();
+        setStatusMessage(QStringLiteral("Cut %1 assets. Open the destination folder and press Ctrl+V to move them.")
+                             .arg(grid_panel_->selectedAssetIds().size()));
+    });
+    connect(selection_bar_, &SelectionBar::tagClicked, this, [this]() {
+        emit grid_panel_->addTagDialogRequested(grid_panel_->selectedAssetIds());
+    });
+    connect(selection_bar_, &SelectionBar::sendToEngineClicked, this, [this]() { actionSendToEngine({}); });
+    connect(selection_bar_, &SelectionBar::clearClicked, this, [this]() { grid_panel_->restoreSelectedAssetIds({}); });
     connect(grid_panel_, &AssetGridPanel::selectionChangedSignal, this, [this]() {
+        selection_bar_->setSelectionCount(grid_panel_->selectedAssetIds().size());
         const auto snap = asset_index_.snapshot();
         inspector_->setSelection(
             grid_panel_->selectedAssets(),
@@ -595,6 +649,25 @@ void MainWindow::buildUi() {
     // Double-click opens Quick Look (pixel-perfect preview); "Show in Explorer" stays in the context menu.
     connect(grid_panel_, &AssetGridPanel::assetActivated, this, [this](AssetId) { actionQuickLook(); });
     connect(grid_panel_, &AssetGridPanel::quickLookRequested, this, &MainWindow::actionQuickLook);
+    connect(inspector_, &InspectorPanel::sendToEngineRequested, this, [this]() { actionSendToEngine({}); });
+    connect(inspector_, &InspectorPanel::noteEdited, this, [this](const std::wstring& path, const std::string& note) {
+        const ProjectEntry* p = registry_.active();
+        if (!p) return;
+        std::string err;
+        if (!metadata_repo_.setNote(p->id, path, note, &err)) {
+            setStatusMessage(QStringLiteral("Couldn't save the note: %1").arg(QString::fromStdString(err)));
+            return;
+        }
+        refreshMetadataOnly();
+    });
+    connect(grid_panel_, &AssetGridPanel::toolRequested, this, &MainWindow::runTool);
+    connect(grid_panel_, &AssetGridPanel::sendToEngineRequested, this, [this](int idx) {
+        const ProjectEntry* p = registry_.active();
+        if (!p) return;
+        auto links = engine_links_.linksFor(p->id);
+        std::stable_sort(links.begin(), links.end(), [](const EngineLink& a, const EngineLink& b) { return a.is_default > b.is_default; });
+        if (idx >= 0 && static_cast<std::size_t>(idx) < links.size()) actionSendToEngine(links[static_cast<std::size_t>(idx)].project_root);
+    });
     connect(grid_panel_, &AssetGridPanel::openExternallyRequested, this, &MainWindow::actionOpenExternally);
     connect(grid_panel_, &AssetGridPanel::revealRequested, this, [this](AssetId id) {
         if (const AssetEntry* a = grid_model_->assetById(id)) platform::revealInExplorer(a->path);
@@ -770,7 +843,56 @@ void MainWindow::buildUi() {
     connect(inspector_, &InspectorPanel::deleteAssetsRequested, this, &MainWindow::actionDeleteSelected);
 }
 
+void MainWindow::showProjectSwitcher() {
+    QMenu menu(this);
+    const auto& projects = registry_.projects();
+    int n = 0;
+    for (const auto& p : projects) {
+        ++n;
+        QString label = QString::fromStdString(p.name);
+        QAction* a = menu.addAction(label);
+        a->setCheckable(true);
+        a->setChecked(p.id == registry_.activeId());
+        a->setToolTip(QString::fromStdWString(p.workspace));
+        if (n <= 9) a->setShortcut(QKeySequence(QStringLiteral("Ctrl+%1").arg(n)));
+        const std::string pid = p.id;
+        connect(a, &QAction::triggered, this, [this, pid]() { activateProjectById(pid, true); });
+    }
+    if (!projects.empty()) menu.addSeparator();
+    menu.addAction(QStringLiteral("New project…"), this, &MainWindow::actionNewProject);
+    if (registry_.active()) {
+        menu.addAction(QStringLiteral("Rename project…"), this, &MainWindow::actionRenameProject);
+        menu.addAction(QStringLiteral("Remove project from list…"), this, &MainWindow::actionRemoveProject);
+    }
+    menu.exec(project_btn_->mapToGlobal(QPoint(project_btn_->width() - menu.sizeHint().width(), project_btn_->height() + 4)));
+}
+
+void MainWindow::syncProjectButton() {
+    refreshEngines();
+    if (!project_btn_) return;
+    if (const auto* act = registry_.active()) {
+        const QString name = QString::fromStdString(act->name);
+        project_btn_->setText(QStringLiteral("%1  ▾").arg(name));
+        project_btn_->setToolTip(QStringLiteral("%1\n%2\nClick to switch project (Ctrl+1…9)")
+                                     .arg(name, QString::fromStdWString(act->workspace)));
+    } else {
+        project_btn_->setText(QStringLiteral("No project  ▾"));
+        project_btn_->setToolTip(QStringLiteral("Create or open a project"));
+    }
+}
+
 void MainWindow::bindShortcuts() {
+    auto* tray_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+T")), this);
+    connect(tray_sc, &QShortcut::activated, this, [this]() { runTool(QStringLiteral("tray_add")); });
+    auto* send_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+E")), this);
+    connect(send_sc, &QShortcut::activated, this, [this]() { actionSendToEngine({}); });
+    for (int i = 1; i <= 9; ++i) {
+        auto* sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+%1").arg(i)), this);
+        connect(sc, &QShortcut::activated, this, [this, i]() {
+            const auto& projects = registry_.projects();
+            if (static_cast<std::size_t>(i) <= projects.size()) activateProjectById(projects[static_cast<std::size_t>(i - 1)].id, true);
+        });
+    }
     auto bind = [this](const QKeySequence& seq, auto handler) {
         auto* sc = new QShortcut(seq, this);
         connect(sc, &QShortcut::activated, this, handler);
@@ -823,6 +945,7 @@ void MainWindow::applyPreferences(const UserPreferences& prefs, bool persist) {
     btn_theme_cycle_->setIcon(renderIcon(t_icon, 14, tokens_.icon_secondary));
     btn_theme_cycle_->setText(t_label);
     btn_appearance_->setIcon(renderIcon(QStringLiteral("settings"), 14, tokens_.icon_secondary));
+    if (selection_bar_) selection_bar_->setThemeTokens(tokens_);
 
     updating_thumb_slider_ = true;
     status_thumb_slider_->setValue(prefs_.thumbnail_size);
@@ -851,6 +974,7 @@ bool MainWindow::createAndActivateProject(
         return false;
     }
     sidebar_->setProjects(registry_.projects(), registry_.activeId());
+    syncProjectButton();
     activateProjectById(created->id, false);
     return true;
 }
@@ -859,6 +983,7 @@ void MainWindow::activateProjectById(const std::string& project_id, bool async_s
     if (coordinator_.isBusy()) {
         setStatusMessage(QStringLiteral("Wait for the active filesystem operation to finish before switching projects."));
         sidebar_->setProjects(registry_.projects(), registry_.activeId());
+    syncProjectButton();
         return;
     }
 
@@ -894,6 +1019,7 @@ void MainWindow::activateProjectById(const std::string& project_id, bool async_s
 
     active_scope_ = (p->last_mode == "source") ? ScopeKind::Source : ScopeKind::Workspace;
     sidebar_->setProjects(registry_.projects(), registry_.activeId());
+    syncProjectButton();
     sidebar_->setScopeMode(active_scope_);
     virtual_view_ = {};
     all_assets_mode_ = false;
@@ -1411,6 +1537,7 @@ void MainWindow::actionRenameProject() {
         return;
     }
     sidebar_->setProjects(registry_.projects(), registry_.activeId());
+    syncProjectButton();
     setStatusMessage(QStringLiteral("Renamed project to '%1'.").arg(next_name.trimmed()));
 }
 
@@ -1430,6 +1557,7 @@ void MainWindow::actionImportFromRc62() {
     applyPreferences(prefs_, false);
     registry_.load();
     sidebar_->setProjects(registry_.projects(), registry_.activeId());
+    syncProjectButton();
     if (const auto* act = registry_.active()) {
         activateProjectById(act->id, true);
     }
@@ -1469,6 +1597,7 @@ void MainWindow::actionRemoveProject() {
     undo_manager_.clearProject(pid);
     workspace_lock_.release();
     sidebar_->setProjects(registry_.projects(), registry_.activeId());
+    syncProjectButton();
     if (const auto* next = registry_.active()) {
         activateProjectById(next->id, true);
     } else {
@@ -1484,9 +1613,14 @@ void MainWindow::actionAddSourceFolder() {
     if (!p) return;
     const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Add Protected Source Pack Folder"));
     if (dir.isEmpty()) return;
+    addSourceFolderAt(platform::normalizeSeparators(dir.toStdWString()));
+}
 
+void MainWindow::addSourceFolderAt(const std::wstring& path) {
+    const ProjectEntry* p = registry_.active();
+    if (!p) return;
     std::string err;
-    auto added = registry_.addSource(p->id, platform::normalizeSeparators(dir.toStdWString()), &err);
+    auto added = registry_.addSource(p->id, path, &err);
     if (!added.has_value()) {
         NoticeDialog::showNotice(this, QStringLiteral("Cannot Link Source"), QString::fromStdString(err), tokens_);
         return;
@@ -1496,6 +1630,421 @@ void MainWindow::actionAddSourceFolder() {
     requestAsyncProjectScan();
     setStatusMessage(QStringLiteral("Linked Source folder '%1'.").arg(
         QString::fromStdWString(std::filesystem::path(*added).filename().wstring())));
+}
+
+void MainWindow::refreshEngines() {
+    const ProjectEntry* p = registry_.active();
+    std::vector<ExplorerSidebar::EngineRow> rows;
+    QStringList targets;
+    QString default_name;
+    if (p) {
+        auto links = engine_links_.linksFor(p->id);
+        std::stable_sort(links.begin(), links.end(), [](const EngineLink& a, const EngineLink& b) { return a.is_default > b.is_default; });
+        for (const auto& l : links) {
+            ExplorerSidebar::EngineRow r;
+            const QString engine = QString::fromLatin1(engineKindName(l.kind));
+            r.label = QStringLiteral("%1 (%2)").arg(QString::fromStdString(l.name), engine);
+            r.badge = l.kind == EngineKind::Godot ? QStringLiteral("G") : l.kind == EngineKind::Unity ? QStringLiteral("U") : QStringLiteral("UE");
+            r.badge_color = l.kind == EngineKind::Godot ? QStringLiteral("#478CBF") : l.kind == EngineKind::Unity ? QStringLiteral("#3A3A3A") : QStringLiteral("#0E1128");
+            r.project_root = l.project_root;
+            std::error_code ec;
+            r.ok = std::filesystem::is_directory(l.project_root, ec);
+            r.is_default = l.is_default;
+            rows.push_back(r);
+            targets.push_back(QStringLiteral("%1 · %2").arg(QString::fromStdString(l.name), engine));
+            if (default_name.isEmpty()) default_name = engine == QStringLiteral("Unreal Engine") ? QStringLiteral("Unreal") : engine;
+        }
+    }
+    sidebar_->setEngines(rows);
+    grid_panel_->setEngineTargets(targets);
+    if (selection_bar_) selection_bar_->setEngineTarget(default_name);
+    inspector_->setEngineTarget(targets.isEmpty() ? QString() : targets.front());
+}
+
+void MainWindow::actionLinkEngine() {
+    const ProjectEntry* p = registry_.active();
+    if (!p) {
+        NoticeDialog::showNotice(this, QStringLiteral("Link engine"), QStringLiteral("Create or open a project first."), tokens_);
+        return;
+    }
+    const QString dir = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Choose your Godot, Unity or Unreal project folder"));
+    if (dir.isEmpty()) return;
+    auto found = detectEngineProject(platform::normalizeSeparators(QDir::toNativeSeparators(dir).toStdWString()));
+    if (!found) {
+        NoticeDialog::showNotice(this, QStringLiteral("No engine project found"),
+                                 QStringLiteral("That folder isn't a Godot, Unity or Unreal project.\n\n"
+                                                "PixelTrunk looks for project.godot (Godot), a .uproject file (Unreal), "
+                                                "or Assets and ProjectSettings folders (Unity)."),
+                                 tokens_);
+        return;
+    }
+    for (const auto& existing : engine_links_.linksFor(p->id)) {
+        if (platform::equalsOrdinalIgnoreCase(existing.project_root, found->project_root)) {
+            found = existing;  // edit the existing link instead of adding a duplicate
+            break;
+        }
+    }
+    EngineLinkDialog dlg(*found, true, tokens_, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+    std::string err;
+    if (!engine_links_.addOrUpdate(p->id, dlg.result(), &err)) {
+        NoticeDialog::showNotice(this, QStringLiteral("Link engine"), QString::fromStdString(err), tokens_);
+        return;
+    }
+    refreshEngines();
+    setStatusMessage(QStringLiteral("Linked %1 (%2). Select assets and press Ctrl+E to send them.")
+                         .arg(QString::fromStdString(found->name), QString::fromLatin1(engineKindName(found->kind))));
+}
+
+void MainWindow::showEngineMenu(const std::wstring& engine_root, const QPoint& global_pos) {
+    const ProjectEntry* p = registry_.active();
+    if (!p) return;
+    std::optional<EngineLink> link;
+    for (const auto& l : engine_links_.linksFor(p->id)) {
+        if (platform::equalsOrdinalIgnoreCase(l.project_root, engine_root)) link = l;
+    }
+    if (!link) return;
+    const std::string pid = p->id;
+    QMenu m(this);
+    const auto n_sel = grid_panel_->selectedAssetIds().size();
+    QAction* send = m.addAction(QStringLiteral("Send %1 selected asset(s) here").arg(n_sel));
+    send->setEnabled(n_sel > 0);
+    connect(send, &QAction::triggered, this, [this, engine_root]() { actionSendToEngine(engine_root); });
+    m.addAction(QStringLiteral("Open import folder"), this, [l = *link]() {
+        const std::wstring dir = (std::filesystem::path(l.project_root) / l.import_subdir).wstring();
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdWString(dir)));
+    });
+    m.addAction(QStringLiteral("Settings…"), this, [this, pid, l = *link]() {
+        EngineLinkDialog dlg(l, false, tokens_, this);
+        if (dlg.exec() != QDialog::Accepted) return;
+        engine_links_.addOrUpdate(pid, dlg.result());
+        refreshEngines();
+    });
+    if (!link->is_default) {
+        m.addAction(QStringLiteral("Make default"), this, [this, pid, l = *link]() mutable {
+            l.is_default = true;
+            engine_links_.addOrUpdate(pid, l);
+            refreshEngines();
+        });
+    }
+    m.addSeparator();
+    m.addAction(QStringLiteral("Unlink (keeps all files)"), this, [this, pid, engine_root]() {
+        engine_links_.remove(pid, engine_root);
+        refreshEngines();
+    });
+    m.exec(global_pos);
+}
+
+void MainWindow::actionSendToEngine(const std::wstring& engine_root) {
+    const ProjectEntry* p = registry_.active();
+    if (!p) return;
+    std::optional<EngineLink> link;
+    if (engine_root.empty()) {
+        link = engine_links_.defaultFor(p->id);
+    } else {
+        for (const auto& l : engine_links_.linksFor(p->id)) {
+            if (platform::equalsOrdinalIgnoreCase(l.project_root, engine_root)) link = l;
+        }
+    }
+    if (!link) {
+        actionLinkEngine();
+        return;
+    }
+    const auto selected = grid_panel_->selectedAssets();
+    if (selected.empty()) {
+        setStatusMessage(QStringLiteral("Select one or more assets to send to %1.").arg(QString::fromStdString(link->name)));
+        return;
+    }
+    const auto snap = asset_index_.snapshot();
+    const std::wstring ws_root = snap && snap->findFolder(snap->workspace_root_id) ? snap->findFolder(snap->workspace_root_id)->path : std::wstring{};
+    std::vector<EngineSendItem> items;
+    items.reserve(selected.size());
+    for (const auto& a : selected) {
+        EngineSendItem it;
+        it.source_path = a.path;
+        const std::wstring root = a.scope == ScopeKind::Source ? sourceRootOf(a.path) : ws_root;
+        const std::wstring parent = std::filesystem::path(a.path).parent_path().wstring();
+        if (!root.empty() && platform::isSubpathOrEqual(parent, root) && parent.size() > root.size()) {
+            it.relative_folder = parent.substr(root.size());
+            while (!it.relative_folder.empty() && it.relative_folder.front() == L'\\') it.relative_folder.erase(it.relative_folder.begin());
+        }
+        items.push_back(std::move(it));
+    }
+    OperationCoordinator::TaskSpec spec;
+    spec.operation_type = "send_to_engine";
+    spec.project_id = p->id;
+    spec.initial_total_files = static_cast<std::int64_t>(items.size());
+    auto refs = std::make_shared<std::vector<std::string>>();
+    spec.work_fn = [l = *link, items, refs](const EngineProgressSink& sink) {
+        auto r = sendToEngine(l, items, &sink);
+        *refs = r.references;
+        return r.outcome;
+    };
+    spec.on_complete_gui = [this, refs, pid = p->id](const OperationOutcome& out) {
+        {
+            std::vector<std::wstring> sent;
+            for (const auto& c : out.completed) sent.push_back(c.source);
+            metadata_repo_.recordRecent(pid, RecentKind::Exported, sent);
+        }
+        QString msg = QString::fromStdString(out.message);
+        if (!refs->empty()) {
+            QStringList lines;
+            for (const auto& r : *refs) lines.push_back(QString::fromStdString(r));
+            ignore_clipboard_signal_ = true;
+            QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
+            ignore_clipboard_signal_ = false;
+            msg += refs->size() == 1 ? QStringLiteral(" Its engine path is on the clipboard.")
+                                     : QStringLiteral(" Their engine paths are on the clipboard.");
+        }
+        if (!out.failed.empty()) NoticeDialog::showNotice(this, QStringLiteral("Send to engine"), msg, tokens_);
+        setStatusMessage(msg);
+    };
+    coordinator_.submit(std::move(spec), true);
+}
+
+void MainWindow::showPathSet(const std::vector<std::wstring>& paths, const std::string& label) {
+    auto set = std::make_shared<std::unordered_set<std::wstring>>();
+    for (const auto& pth : paths) set->insert(platform::caseFold(platform::normalizeSeparators(pth)));
+    virtual_view_ = {VirtualViewKind::PathSet, {}, label, set};
+    all_assets_mode_ = true;
+    syncAllPresentations();
+    setStatusMessage(QStringLiteral("%1: %2 asset(s).").arg(QString::fromStdString(label)).arg(set->size()));
+}
+
+void MainWindow::showRecent(RecentKind kind) {
+    const ProjectEntry* p = registry_.active();
+    if (!p) return;
+    std::vector<std::wstring> paths;
+    for (const auto& r : metadata_repo_.listRecent(p->id, kind, 300)) paths.push_back(r.path);
+    const char* label = kind == RecentKind::Viewed ? "Recently viewed" : kind == RecentKind::Imported ? "Recently imported" : "Recently exported";
+    showPathSet(paths, label);
+}
+
+void MainWindow::showMissingCredits() {
+    const ProjectEntry* p = registry_.active();
+    const auto snap = asset_index_.snapshot();
+    if (!p || !snap) return;
+    std::vector<std::wstring> roots;
+    for (const auto& s : p->sources) roots.push_back(platform::canonicalPath(s, false).value_or(s));
+    const auto origins = metadata_repo_.getAssetOriginsMap(p->id);
+    const auto packs = metadata_repo_.listSourcePacks(p->id);
+    std::vector<std::wstring> missing;
+    for (const auto& a : snap->assets) {
+        if (a.scope != ScopeKind::Workspace) continue;
+        if (CreditsBuilder::creditLineFor(a, roots, origins, packs).empty()) missing.push_back(a.path);
+    }
+    showPathSet(missing, "Missing credits");
+}
+
+void MainWindow::syncTrayButton() {
+    if (tray_btn_) tray_btn_->setText(QStringLiteral("Tray (%1)").arg(tray_paths_.size()));
+}
+
+void MainWindow::showTrayMenu() {
+    QMenu m(this);
+    const bool any = !tray_paths_.empty();
+    m.addAction(QStringLiteral("Show tray (%1)").arg(tray_paths_.size()), this, [this]() { showPathSet(tray_paths_, "Selection tray"); })->setEnabled(any);
+    m.addAction(QStringLiteral("Add selection (Ctrl+T)"), this, [this]() { runTool(QStringLiteral("tray_add")); });
+    m.addAction(QStringLiteral("Remove selection from tray"), this, [this]() {
+        std::unordered_set<std::wstring> sel;
+        for (const auto& a : grid_panel_->selectedAssets()) sel.insert(a.path_cf);
+        std::erase_if(tray_paths_, [&](const std::wstring& pth) { return sel.contains(platform::caseFold(pth)); });
+        syncTrayButton();
+    });
+    m.addSeparator();
+    m.addAction(QStringLiteral("Save tray as collection…"), this, [this]() {
+        const ProjectEntry* p = registry_.active();
+        if (!p || tray_paths_.empty()) return;
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, QStringLiteral("Save tray"), QStringLiteral("Collection name:"), QLineEdit::Normal,
+                                                   QStringLiteral("Candidates"), &ok);
+        if (!ok || name.trimmed().isEmpty()) return;
+        std::string err;
+        auto col = metadata_repo_.createCollection(p->id, name.trimmed().toStdString(), "#C6F432", &err);
+        if (!col) {
+            NoticeDialog::showNotice(this, QStringLiteral("Collection"), QString::fromStdString(err), tokens_);
+            return;
+        }
+        metadata_repo_.addToCollectionBulk(p->id, tray_paths_, col->id);
+        refreshMetadataOnly();
+        setStatusMessage(QStringLiteral("Saved %1 tray item(s) as '%2'.").arg(tray_paths_.size()).arg(name.trimmed()));
+    })->setEnabled(any);
+    m.addAction(QStringLiteral("Clear tray"), this, [this]() {
+        tray_paths_.clear();
+        syncTrayButton();
+    })->setEnabled(any);
+    m.exec(tray_btn_->mapToGlobal(QPoint(0, -m.sizeHint().height())));
+}
+
+void MainWindow::runTool(const QString& id) {
+    const ProjectEntry* p = registry_.active();
+    const auto selected = grid_panel_->selectedAssets();
+    auto load = [](const AssetEntry& a) {
+        ThumbnailRequest req;
+        req.path = a.path;
+        req.bucket_px = 4096;
+        if (auto ident = platform::queryFileIdentity(a.path)) {
+            req.identity = *ident;
+            req.size_bytes = ident->size_bytes;
+        }
+        auto item = ThumbnailPipeline::decodeThumbnailSafe(req);
+        return item.decode_failed ? QImage() : item.image;
+    };
+    const QString default_dir = p ? QString::fromStdWString(p->workspace) : QString();
+
+    if (id == QStringLiteral("tray_add")) {
+        std::unordered_set<std::wstring> have;
+        for (const auto& t : tray_paths_) have.insert(platform::caseFold(t));
+        int added = 0;
+        for (const auto& a : selected) {
+            if (have.insert(a.path_cf).second) {
+                tray_paths_.push_back(a.path);
+                ++added;
+            }
+        }
+        syncTrayButton();
+        setStatusMessage(QStringLiteral("Added %1 asset(s) to the tray (%2 in total).").arg(added).arg(tray_paths_.size()));
+    } else if (id == QStringLiteral("compare")) {
+        if (selected.size() < 2) return;
+        std::vector<std::pair<QString, QImage>> imgs;
+        for (std::size_t i = 0; i < std::min<std::size_t>(4, selected.size()); ++i) imgs.emplace_back(QString::fromStdWString(selected[i].name), load(selected[i]));
+        CompareDialog dlg(imgs, tokens_, this);
+        dlg.exec();
+    } else if (id == QStringLiteral("contact_sheet")) {
+        std::vector<ContactSheetItem> items;
+        const auto& source = selected.size() >= 2 ? selected : grid_model_->visibleAssetsCopy();
+        for (const auto& a : source) items.push_back({a.path, QString::fromStdWString(a.name)});
+        if (items.empty()) return;
+        const QString out = QFileDialog::getSaveFileName(this, QStringLiteral("Save contact sheet"),
+                                                         QDir(default_dir).filePath(QStringLiteral("contact_sheet.png")), QStringLiteral("PNG (*.png)"));
+        if (out.isEmpty()) return;
+        ContactSheetOptions o;
+        o.title = p ? QString::fromStdString(p->name) : QStringLiteral("PixelTrunk");
+        o.dark_background = tokens_.mode != "light";
+        QApplication::setOverrideCursor(Qt::WaitCursor);
+        const QImage sheet = buildContactSheet(items, o);
+        QApplication::restoreOverrideCursor();
+        if (sheet.isNull() || !sheet.save(out, "PNG")) {
+            NoticeDialog::showNotice(this, QStringLiteral("Contact sheet"), QStringLiteral("Couldn't write %1").arg(out), tokens_);
+            return;
+        }
+        setStatusMessage(QStringLiteral("Contact sheet with %1 asset(s) saved to %2").arg(items.size()).arg(out));
+        if (p) {
+            std::vector<std::wstring> ex;
+            for (const auto& it : items) ex.push_back(it.path);
+            metadata_repo_.recordRecent(p->id, RecentKind::Exported, ex);
+        }
+    } else if (id == QStringLiteral("atlas")) {
+        std::vector<AtlasInput> inputs;
+        for (const auto& a : selected) {
+            if (isModelFormat(a.fmt.load())) continue;
+            inputs.push_back({platform::wideToUtf8(std::filesystem::path(a.name).stem().wstring()), load(a)});
+        }
+        if (inputs.size() < 2) return;
+        AtlasDialog dlg(std::move(inputs), default_dir, tokens_, this);
+        if (dlg.exec() == QDialog::Accepted) {
+            setStatusMessage(QStringLiteral("Atlas saved: %1 (+ .json)").arg(dlg.writtenPng()));
+            requestAsyncProjectScan();
+        }
+    } else if (id == QStringLiteral("nine_slice") || id == QStringLiteral("sprite_frames")) {
+        if (selected.size() != 1) return;
+        const AssetEntry& a = selected[0];
+        const QImage img = load(a);
+        if (img.isNull()) return;
+        // Texture reference inside the engine: the asset's own res:// path, or where "Send to Godot" would put it.
+        QString res_path = referenceTextFor(a, 2);
+        if (p) {
+            for (const auto& l : engine_links_.linksFor(p->id)) {
+                if (l.kind == EngineKind::Godot && platform::isSubpathOrEqual(a.path, l.project_root)) {
+                    res_path = QString::fromStdString(engineReferencePath(l, a.path));
+                }
+            }
+        }
+        if (id == QStringLiteral("nine_slice")) {
+            NineSliceDialog dlg(img, res_path, tokens_, this);
+            dlg.exec();
+        } else {
+            const QSize guess(std::min(img.width(), img.height()), std::min(img.width(), img.height()));
+            const QString out = QString::fromStdWString(std::filesystem::path(a.path).replace_extension(L".tres").wstring());
+            SpriteFramesDialog dlg(img.size(), guess, res_path, out, tokens_, this);
+            if (dlg.exec() == QDialog::Accepted) setStatusMessage(QStringLiteral("SpriteFrames written: %1").arg(dlg.writtenPath()));
+        }
+    } else if (id == QStringLiteral("validate")) {
+        const auto snap = asset_index_.snapshot();
+        if (!snap) return;
+        std::vector<const AssetEntry*> assets;
+        if (!selected.empty()) {
+            for (const auto& a : selected) {
+                if (const AssetEntry* e = snap->findAsset(a.id)) assets.push_back(e);
+            }
+        } else {
+            for (const auto& a : grid_model_->visibleAssetsCopy()) {
+                if (const AssetEntry* e = snap->findAsset(a.id)) assets.push_back(e);
+            }
+        }
+        ValidationDialog dlg(std::move(assets), tokens_, this);
+        dlg.exec();
+    } else if (id == QStringLiteral("clean_tags")) {
+        if (!p) return;
+        const std::string pid = p->id;
+        TagCleanupDialog dlg(metadata_repo_.listTagUsage(pid),
+                             [this, pid](const std::string& from, const std::string& to) {
+                                 std::string err;
+                                 const int n = metadata_repo_.renameOrMergeTag(pid, from, to, &err);
+                                 if (n < 0) NoticeDialog::showNotice(this, QStringLiteral("Tags"), QString::fromStdString(err), tokens_);
+                                 return n;
+                             },
+                             tokens_, this);
+        dlg.exec();
+        if (dlg.changes() > 0) refreshMetadataOnly();
+    }
+}
+
+void MainWindow::actionAddCloudSource() {
+    if (!registry_.active()) return;
+    CloudFolderDialog dlg(CloudFolderDialog::Purpose::AddSource, platform::detectCloudFolders(), tokens_, this);
+    if (dlg.exec() != QDialog::Accepted || dlg.chosenPath().empty()) return;
+    addSourceFolderAt(platform::normalizeSeparators(dlg.chosenPath()));
+}
+
+void MainWindow::actionBackupToCloud() {
+    const ProjectEntry* p = registry_.active();
+    if (!p) return;
+    CloudFolderDialog dlg(CloudFolderDialog::Purpose::Backup, platform::detectCloudFolders(), tokens_, this);
+    if (dlg.exec() != QDialog::Accepted || dlg.chosenPath().empty()) return;
+
+    ProjectBackupOptions opts;
+    opts.destination_root = dlg.chosenPath();
+    opts.project_name = p->name;
+    opts.project_id = p->id;
+    opts.workspace_root = p->workspace;
+    opts.source_roots = p->sources;
+    opts.include_workspace_files = dlg.includeWorkspaceFiles();
+
+    OperationCoordinator::TaskSpec spec;
+    spec.operation_type = "backup";
+    spec.project_id = p->id;
+    spec.work_fn = [this, opts](const EngineProgressSink& sink) {
+        std::wstring dir;
+        auto out = writeProjectBackup(
+            opts,
+            [this, pid = opts.project_id](const std::wstring& db, std::string* err) {
+                return metadata_repo_.backupProjectDb(pid, db, err);
+            },
+            &sink, &dir);
+        if (out.ok) out.message += " Saved to " + platform::wideToUtf8(dir);
+        return out;
+    };
+    spec.on_complete_gui = [this](const OperationOutcome& out) {
+        if (!out.ok && !out.cancelled) {
+            NoticeDialog::showNotice(this, QStringLiteral("Backup"), QString::fromStdString(out.message), tokens_);
+        }
+        setStatusMessage(QString::fromStdString(out.message));
+    };
+    coordinator_.submit(std::move(spec), true);
 }
 
 void MainWindow::actionReconnectSource(const std::wstring& old_source) {
@@ -1885,7 +2434,16 @@ void MainWindow::actionBatchRenameSelected() {
     paths.reserve(selected.size());
     for (const auto& a : selected) paths.push_back(a.path);
 
-    BatchRenameDialog dlg(paths, *ctx, tokens_, this);
+    std::vector<RenameTokenValues> info;
+    info.reserve(selected.size());
+    for (const auto& a : selected) {
+        RenameTokenValues tv;
+        tv.width = a.width;
+        tv.height = a.height;
+        tv.mtime_100ns = a.mtime_100ns;
+        info.push_back(tv);
+    }
+    BatchRenameDialog dlg(paths, *ctx, tokens_, this, std::move(info));
     if (dlg.exec() != QDialog::Accepted) return;
     const auto plan = dlg.validatedPlan();
     if (plan.empty()) return;
@@ -2187,6 +2745,13 @@ void MainWindow::actionDropExternalFiles(FolderId explicit_dest_id, const std::v
             origins.push_back(std::move(o));
         }
         metadata_repo_.recordAssetOrigins(pid, origins);
+        {
+            std::vector<std::wstring> imported;
+            for (const auto& c : out.completed) {
+                if (!c.is_dir && !c.target.empty()) imported.push_back(c.target);
+            }
+            metadata_repo_.recordRecent(pid, RecentKind::Imported, imported);
+        }
         requestAsyncProjectScan(created);
         setStatusMessage(QString::fromStdString(out.message));
     };
@@ -2655,6 +3220,21 @@ void MainWindow::showActionsDropdown() {
     a_bak->setEnabled(p != nullptr);
     connect(a_bak, &QAction::triggered, this, &MainWindow::actionBackupMetadata);
 
+    QAction* a_tags = m.addAction(QStringLiteral("Clean Up Tags..."));
+    a_tags->setEnabled(p != nullptr);
+    connect(a_tags, &QAction::triggered, this, [this]() { runTool(QStringLiteral("clean_tags")); });
+    QAction* a_val = m.addAction(QStringLiteral("Validate Assets..."));
+    a_val->setEnabled(p != nullptr);
+    connect(a_val, &QAction::triggered, this, [this]() { runTool(QStringLiteral("validate")); });
+
+    QAction* a_cloud = m.addAction(QStringLiteral("Back up Project to Cloud or Folder..."));
+    a_cloud->setEnabled(p != nullptr);
+    connect(a_cloud, &QAction::triggered, this, &MainWindow::actionBackupToCloud);
+
+    QAction* a_cloud_src = m.addAction(QStringLiteral("Add Cloud Folder as Source..."));
+    a_cloud_src->setEnabled(p != nullptr);
+    connect(a_cloud_src, &QAction::triggered, this, &MainWindow::actionAddCloudSource);
+
     QAction* a_hid = m.addAction(QStringLiteral("Manage Hidden Library Items (%1)...").arg(hidden_cnt));
     a_hid->setEnabled(p != nullptr);
     connect(a_hid, &QAction::triggered, this, &MainWindow::actionManageHiddenItems);
@@ -2784,6 +3364,11 @@ void MainWindow::actionQuickLook() {
     }
     quick_look_->setTokens(tokens_);
     quick_look_->showSequence(std::move(sequence), index);
+    if (const ProjectEntry* p = registry_.active()) {
+        std::vector<std::wstring> viewed;
+        for (const auto& a : grid_panel_->selectedAssets()) viewed.push_back(a.path);
+        metadata_repo_.recordRecent(p->id, RecentKind::Viewed, viewed);
+    }
 }
 
 void MainWindow::actionOpenExternally() {
@@ -2792,6 +3377,11 @@ void MainWindow::actionOpenExternally() {
     for (const auto& a : selected) {
         if (opened >= 12) break;  // guard against accidentally launching hundreds of editor windows
         if (QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdWString(a.path)))) ++opened;
+    }
+    if (const ProjectEntry* p = registry_.active()) {
+        std::vector<std::wstring> viewed;
+        for (const auto& a : selected) viewed.push_back(a.path);
+        metadata_repo_.recordRecent(p->id, RecentKind::Viewed, viewed);
     }
     if (selected.size() > 12) {
         setStatusMessage(QStringLiteral("Opened the first 12 of %1 selected files.").arg(selected.size()));
@@ -2879,6 +3469,15 @@ QString MainWindow::referenceTextFor(const AssetEntry& a, int kind) const {
             auto& repo = const_cast<MetadataRepository&>(metadata_repo_);
             return QString::fromStdString(CreditsBuilder::creditLineFor(a, roots, repo.getAssetOriginsMap(p->id),
                                                                         repo.listSourcePacks(p->id)));
+        }
+        case 4: {
+            // Original Source file a Workspace copy came from (B6); Source assets are their own original.
+            if (a.scope == ScopeKind::Source) return QString::fromStdWString(a.path);
+            const ProjectEntry* p = registry_.active();
+            if (!p) return {};
+            auto& repo = const_cast<MetadataRepository&>(metadata_repo_);
+            if (auto o = repo.getAssetOrigin(p->id, a.path)) return QString::fromStdWString(o->source_path);
+            return {};
         }
         default:
             return {};

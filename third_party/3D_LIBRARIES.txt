@@ -1,0 +1,2 @@
+cgltf 85cd623 (MIT) https://github.com/jkuhlmann/cgltf
+ufbx 3578c14 (MIT or Public Domain) https://github.com/ufbx/ufbx

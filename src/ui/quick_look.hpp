@@ -30,6 +30,7 @@ struct QuickLookFrames {
     std::uint32_t orig_width = 0;
     std::uint32_t orig_height = 0;
     std::string error;
+    QString model_summary;  // 3D models: format, triangles, materials, rig, animations
 };
 QuickLookFrames decodeForQuickLook(const std::wstring& path);
 
@@ -112,6 +113,7 @@ protected:
     void closeEvent(QCloseEvent* e) override;
 
 private:
+    QString model_summary_;
     void loadCurrent();
     void loaderLoop();
     void onFramesLoaded(std::uint64_t epoch, QuickLookFrames frames);

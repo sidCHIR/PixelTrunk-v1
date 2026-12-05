@@ -204,6 +204,11 @@ bool MetadataRepository::ensureMigrated(sqlite3* db, std::string* error_out) {
             return false;
         }
     }
+    if (ver < 4) {
+        if (!migrateToV4(db, error_out) || !execSql(db, "PRAGMA user_version = 4;", error_out)) {
+            return false;
+        }
+    }
     return tx.commit(error_out);
 }
 
@@ -243,6 +248,180 @@ bool MetadataRepository::migrateToV3(sqlite3* db, std::string* error_out) {
     }
     st.bindText(1, now);
     return sqlite3_step(st.stmt) == SQLITE_DONE;
+}
+
+// v4 (PixelTrunk 2.0): asset notes and the recently-used log. Additive, like v3.
+bool MetadataRepository::migrateToV4(sqlite3* db, std::string* error_out) {
+    static constexpr const char* kSchemaV4 = R"SQL(
+        CREATE TABLE IF NOT EXISTS asset_notes (
+            asset_path TEXT PRIMARY KEY,
+            asset_path_cf TEXT NOT NULL,
+            note TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_asset_notes_cf ON asset_notes(asset_path_cf);
+        CREATE TABLE IF NOT EXISTS recent_items (
+            kind INTEGER NOT NULL,
+            asset_path_cf TEXT NOT NULL,
+            asset_path TEXT NOT NULL,
+            at TEXT NOT NULL,
+            PRIMARY KEY (kind, asset_path_cf)
+        );
+        CREATE INDEX IF NOT EXISTS idx_recent_at ON recent_items(kind, at DESC);
+    )SQL";
+    if (!execSql(db, kSchemaV4, error_out)) return false;
+    ScopedStmt st;
+    if (!st.prepare(db, "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (4, ?);", error_out)) return false;
+    st.bindText(1, platform::currentUtcIso8601());
+    return sqlite3_step(st.stmt) == SQLITE_DONE;
+}
+
+bool MetadataRepository::setNote(std::string_view project_id, std::wstring_view asset_path, std::string_view note, std::string* error_out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3* db = openOrGetConnectionLocked(project_id, error_out);
+    if (db == nullptr) return false;
+    const std::string path = platform::wideToUtf8(normalizeDbAssetPath(asset_path));
+    std::string text(note);
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\n')) text.pop_back();
+    if (text.size() > 2000) text.resize(2000);
+    ScopedStmt st;
+    if (text.empty()) {
+        if (!st.prepare(db, "DELETE FROM asset_notes WHERE asset_path_cf = ?;", error_out)) return false;
+        st.bindText(1, platform::caseFoldUtf8(path));
+    } else {
+        if (!st.prepare(db,
+                        "INSERT INTO asset_notes (asset_path, asset_path_cf, note, updated_at) VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT(asset_path) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at;",
+                        error_out)) {
+            return false;
+        }
+        st.bindText(1, path);
+        st.bindText(2, platform::caseFoldUtf8(path));
+        st.bindText(3, text);
+        st.bindText(4, platform::currentUtcIso8601());
+    }
+    if (sqlite3_step(st.stmt) != SQLITE_DONE) {
+        if (error_out) *error_out = sqlite3_errmsg(db);
+        return false;
+    }
+    return true;
+}
+
+std::vector<TagUsage> MetadataRepository::listTagUsage(std::string_view project_id, std::string* error_out) {
+    std::vector<TagUsage> out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3* db = openOrGetConnectionLocked(project_id, error_out);
+    if (db == nullptr) return out;
+    ScopedStmt st;
+    if (!st.prepare(db,
+                    "SELECT t.name, COUNT(at.asset_path) FROM tags t LEFT JOIN asset_tags at ON at.tag_id = t.id "
+                    "GROUP BY t.id ORDER BY t.name ASC;",
+                    error_out)) {
+        return out;
+    }
+    while (sqlite3_step(st.stmt) == SQLITE_ROW) out.push_back({st.colText(0), sqlite3_column_int(st.stmt, 1)});
+    return out;
+}
+
+int MetadataRepository::renameOrMergeTag(std::string_view project_id, std::string_view from, std::string_view to, std::string* error_out) {
+    const std::string src = normalizeTag(from);
+    const std::string dst = normalizeTag(to);
+    if (src.empty() || dst.empty()) {
+        if (error_out) *error_out = "Both tag names are required.";
+        return -1;
+    }
+    if (src == dst) return 0;
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3* db = openOrGetConnectionLocked(project_id, error_out);
+    if (db == nullptr) return -1;
+    TxGuard tx(db);
+    if (!tx.begin(error_out)) return -1;
+    auto run = [&](const char* sql, std::initializer_list<std::string> args) -> bool {
+        ScopedStmt st;
+        if (!st.prepare(db, sql, error_out)) return false;
+        int i = 1;
+        for (const auto& a : args) st.bindText(i++, a);
+        if (sqlite3_step(st.stmt) != SQLITE_DONE) {
+            if (error_out) *error_out = sqlite3_errmsg(db);
+            return false;
+        }
+        return true;
+    };
+    int affected = 0;
+    {
+        ScopedStmt c;
+        if (!c.prepare(db, "SELECT COUNT(*) FROM asset_tags WHERE tag_id = (SELECT id FROM tags WHERE name = ?);", error_out)) return -1;
+        c.bindText(1, src);
+        if (sqlite3_step(c.stmt) == SQLITE_ROW) affected = sqlite3_column_int(c.stmt, 0);
+    }
+    if (!run("INSERT OR IGNORE INTO tags (name) VALUES (?);", {dst}) ||
+        !run("INSERT OR IGNORE INTO asset_tags (asset_path, tag_id) SELECT asset_path, (SELECT id FROM tags WHERE name = ?) "
+             "FROM asset_tags WHERE tag_id = (SELECT id FROM tags WHERE name = ?);",
+             {dst, src}) ||
+        !run("DELETE FROM tags WHERE name = ?;", {src}) ||
+        // Saved searches that filtered on the old tag keep working.
+        !run("UPDATE saved_searches SET tag = ? WHERE tag = ?;", {dst, src}) ||
+        !run("UPDATE saved_searches SET query = REPLACE(query, ?, ?) WHERE query LIKE ?;", {"#" + src, "#" + dst, "%#" + src + "%"})) {
+        return -1;
+    }
+    if (!tx.commit(error_out)) return -1;
+    return affected;
+}
+
+bool MetadataRepository::recordRecent(std::string_view project_id, RecentKind kind, const std::vector<std::wstring>& paths, std::string* error_out) {
+    if (paths.empty()) return true;
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3* db = openOrGetConnectionLocked(project_id, error_out);
+    if (db == nullptr) return false;
+    TxGuard tx(db);
+    if (!tx.begin(error_out)) return false;
+    const std::string now = platform::currentUtcIso8601();
+    for (const auto& p : paths) {
+        ScopedStmt st;
+        if (!st.prepare(db,
+                        "INSERT INTO recent_items (kind, asset_path_cf, asset_path, at) VALUES (?, ?, ?, ?) "
+                        "ON CONFLICT(kind, asset_path_cf) DO UPDATE SET at = excluded.at, asset_path = excluded.asset_path;",
+                        error_out)) {
+            return false;
+        }
+        const std::string path = platform::wideToUtf8(normalizeDbAssetPath(p));
+        sqlite3_bind_int(st.stmt, 1, static_cast<int>(kind));
+        st.bindText(2, platform::caseFoldUtf8(path));
+        st.bindText(3, path);
+        st.bindText(4, now);
+        if (sqlite3_step(st.stmt) != SQLITE_DONE) {
+            if (error_out) *error_out = sqlite3_errmsg(db);
+            return false;
+        }
+    }
+    // Keep the log small: 500 newest per kind.
+    {
+        ScopedStmt prune;
+        if (prune.prepare(db,
+                          "DELETE FROM recent_items WHERE kind = ? AND asset_path_cf NOT IN "
+                          "(SELECT asset_path_cf FROM recent_items WHERE kind = ? ORDER BY at DESC LIMIT 500);",
+                          error_out)) {
+            sqlite3_bind_int(prune.stmt, 1, static_cast<int>(kind));
+            sqlite3_bind_int(prune.stmt, 2, static_cast<int>(kind));
+            sqlite3_step(prune.stmt);
+        }
+    }
+    return tx.commit(error_out);
+}
+
+std::vector<RecentItem> MetadataRepository::listRecent(std::string_view project_id, RecentKind kind, int limit, std::string* error_out) {
+    std::vector<RecentItem> out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3* db = openOrGetConnectionLocked(project_id, error_out);
+    if (db == nullptr) return out;
+    ScopedStmt st;
+    if (!st.prepare(db, "SELECT asset_path, at FROM recent_items WHERE kind = ? ORDER BY at DESC LIMIT ?;", error_out)) return out;
+    sqlite3_bind_int(st.stmt, 1, static_cast<int>(kind));
+    sqlite3_bind_int(st.stmt, 2, limit);
+    while (sqlite3_step(st.stmt) == SQLITE_ROW) {
+        out.push_back({platform::normalizeSeparators(platform::utf8ToWide(st.colText(0))), kind, st.colText(1)});
+    }
+    return out;
 }
 
 bool MetadataRepository::migrateToV1(sqlite3* db, std::string* error_out) {
@@ -367,6 +546,15 @@ std::unordered_map<std::wstring, AssetMetadataBundle> MetadataRepository::getPro
             while (sqlite3_step(st.stmt) == SQLITE_ROW) {
                 const std::wstring key = platform::caseFold(platform::normalizeSeparators(platform::utf8ToWide(st.colText(0))));
                 out[key].collection_ids.push_back(st.colText(1));
+            }
+        }
+    }
+    {
+        ScopedStmt st;
+        if (st.prepare(db, "SELECT asset_path, note FROM asset_notes;", error_out)) {
+            while (sqlite3_step(st.stmt) == SQLITE_ROW) {
+                const std::wstring key = platform::caseFold(platform::normalizeSeparators(platform::utf8ToWide(st.colText(0))));
+                out[key].note = st.colText(1);
             }
         }
     }
@@ -946,6 +1134,10 @@ bool MetadataRepository::rekeyAssetPathInTx(
            runUpdate("UPDATE OR IGNORE collection_assets SET asset_path = ? WHERE asset_path = ?;",
                      {new_utf8, temp_p}) &&
            runUpdate("UPDATE OR IGNORE hidden_items SET path = ?, path_cf = ? WHERE path_cf = ?;",
+                     {new_utf8, new_cf, old_cf}) &&
+           runUpdate("UPDATE OR REPLACE asset_notes SET asset_path = ?, asset_path_cf = ? WHERE asset_path_cf = ?;",
+                     {new_utf8, new_cf, old_cf}) &&
+           runUpdate("UPDATE OR REPLACE recent_items SET asset_path = ?, asset_path_cf = ? WHERE asset_path_cf = ?;",
                      {new_utf8, new_cf, old_cf}) &&
            // v3 provenance follows the Workspace file, and its reference follows a renamed Source file.
            runUpdate("UPDATE OR REPLACE asset_origins SET asset_path = ?, asset_path_cf = ? WHERE asset_path_cf = ?;",

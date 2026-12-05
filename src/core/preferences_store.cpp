@@ -17,7 +17,8 @@ bool isValidThemeMode(std::string_view m) noexcept {
 }
 
 bool isValidAccentKey(std::string_view a) noexcept {
-    return a == "cobalt" || a == "teal" || a == "violet" ||
+    return a == "lime" || a == "signal" || a == "sky" || a == "pink" ||
+           a == "cobalt" || a == "teal" || a == "violet" ||
            a == "emerald" || a == "amber" || a == "rose";
 }
 
@@ -29,7 +30,16 @@ UserPreferences UserPreferences::normalized() const {
         out.theme_mode = "dark";
     }
     if (!isValidAccentKey(out.accent_key)) {
-        out.accent_key = "cobalt";
+        out.accent_key = "lime";
+    }
+    if (out.path_display != "full" && out.path_display != "relative" && out.path_display != "both") {
+        out.path_display = "both";
+    }
+    // The v1.x switch and the v2 three-way setting stay consistent; the old switch wins when on.
+    if (out.display_relative_paths_in_inspector) {
+        out.path_display = "relative";
+    } else if (out.path_display == "relative") {
+        out.display_relative_paths_in_inspector = true;
     }
     out.thumbnail_size = std::clamp(out.thumbnail_size, 96, 232);
     if (out.splitter_sizes.has_value()) {
@@ -76,6 +86,15 @@ UserPreferences PreferencesStore::load() {
     merged.display_relative_paths_in_inspector =
         obj.value(QStringLiteral("display_relative_paths_in_inspector")).toBool(false);
     merged.reduced_motion = obj.value(QStringLiteral("reduced_motion")).toBool(false);
+    if (obj.contains(QStringLiteral("path_display"))) {
+        merged.path_display = obj.value(QStringLiteral("path_display")).toString().toStdString();
+    } else {
+        // v1.x files only had the relative-path switch.
+        merged.path_display = merged.display_relative_paths_in_inspector ? "relative" : "full";
+    }
+    merged.show_file_size = obj.value(QStringLiteral("show_file_size")).toBool(true);
+    merged.show_file_dates = obj.value(QStringLiteral("show_file_dates")).toBool(true);
+    merged.show_file_hash = obj.value(QStringLiteral("show_file_hash")).toBool(false);
 
     const QJsonValue sp_val = obj.value(QStringLiteral("splitter_sizes"));
     if (sp_val.isArray()) {
@@ -112,6 +131,10 @@ bool PreferencesStore::save(std::string* error_out) {
     obj.insert(QStringLiteral("show_checkerboard_inspector"), prefs_.show_checkerboard_inspector);
     obj.insert(QStringLiteral("display_relative_paths_in_inspector"), prefs_.display_relative_paths_in_inspector);
     obj.insert(QStringLiteral("reduced_motion"), prefs_.reduced_motion);
+    obj.insert(QStringLiteral("path_display"), QString::fromStdString(prefs_.path_display));
+    obj.insert(QStringLiteral("show_file_size"), prefs_.show_file_size);
+    obj.insert(QStringLiteral("show_file_dates"), prefs_.show_file_dates);
+    obj.insert(QStringLiteral("show_file_hash"), prefs_.show_file_hash);
     if (prefs_.splitter_sizes.has_value()) {
         QJsonArray arr;
         for (int v : *prefs_.splitter_sizes) arr.append(v);

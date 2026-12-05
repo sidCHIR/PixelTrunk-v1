@@ -8,6 +8,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMenu>
+#include <QPainter>
 #include <QMimeData>
 #include <QResizeEvent>
 #include <QScrollBar>
@@ -263,7 +264,7 @@ ExplorerSidebar::ExplorerSidebar(QWidget* parent)
     root->setSpacing(8);
 
     // 1. PROJECT Section
-    auto* proj_lbl = new QLabel(QStringLiteral("PROJECT"), this);
+    auto* proj_lbl = new QLabel(QStringLiteral("Project"), this);
     proj_lbl->setProperty("role", QStringLiteral("section-title"));
     root->addWidget(proj_lbl);
 
@@ -298,7 +299,7 @@ ExplorerSidebar::ExplorerSidebar(QWidget* parent)
     mlay->setContentsMargins(3, 3, 3, 3);
     mlay->setSpacing(3);
 
-    btn_mode_source_ = new QPushButton(QStringLiteral("Source"), mode_box);
+    btn_mode_source_ = new QPushButton(QStringLiteral("Sources"), mode_box);
     btn_mode_source_->setProperty("variant", QStringLiteral("segment"));
     btn_mode_source_->setCheckable(true);
     btn_mode_source_->setMinimumWidth(0);
@@ -324,8 +325,8 @@ ExplorerSidebar::ExplorerSidebar(QWidget* parent)
         emit scopeModeChanged(ScopeKind::Workspace);
     });
 
-    mlay->addWidget(btn_mode_source_, 1);
     mlay->addWidget(btn_mode_workspace_, 1);
+    mlay->addWidget(btn_mode_source_, 1);
     root->addWidget(mode_box);
 
     // 3. Mode Safety Banner
@@ -353,7 +354,7 @@ ExplorerSidebar::ExplorerSidebar(QWidget* parent)
     lib_lay->setContentsMargins(0, 2, 0, 2);
     lib_lay->setSpacing(4);
 
-    auto* lib_hdr = new QLabel(QStringLiteral("LIBRARY"), lib_pane);
+    auto* lib_hdr = new QLabel(QStringLiteral("Library"), lib_pane);
     lib_hdr->setProperty("role", QStringLiteral("section-title"));
     lib_lay->addWidget(lib_hdr);
 
@@ -388,6 +389,28 @@ ExplorerSidebar::ExplorerSidebar(QWidget* parent)
     });
     lc_lay->addWidget(nav_favorites_);
 
+    // v2.0 smart lists: recently used and assets whose credits are unknown.
+    auto* nav_recent = new ElidedNavButton(QStringLiteral("Recently used"), lib_content);
+    nav_recent->setProperty("variant", QStringLiteral("nav"));
+    connect(nav_recent, &QPushButton::clicked, this, [this, nav_recent]() {
+        QMenu m(this);
+        m.addAction(QStringLiteral("Viewed"), this, [this]() { emit recentRequested(0); });
+        m.addAction(QStringLiteral("Imported"), this, [this]() { emit recentRequested(1); });
+        m.addAction(QStringLiteral("Exported / sent to engine"), this, [this]() { emit recentRequested(2); });
+        m.exec(nav_recent->mapToGlobal(QPoint(0, nav_recent->height())));
+    });
+    lc_lay->addWidget(nav_recent);
+    auto* nav_missing = new ElidedNavButton(QStringLiteral("Missing credits"), lib_content);
+    nav_missing->setProperty("variant", QStringLiteral("nav"));
+    nav_missing->setToolTip(QStringLiteral("Workspace assets whose creator or licence is unknown"));
+    connect(nav_missing, &QPushButton::clicked, this, &ExplorerSidebar::missingCreditsRequested);
+    lc_lay->addWidget(nav_missing);
+
+    sec_engines_ = new CollapsibleSection(
+        QStringLiteral("Engines  (0)"), true, true, QStringLiteral("Link a Godot, Unity or Unreal project"), lib_content);
+    connect(sec_engines_, &CollapsibleSection::addClicked, this, &ExplorerSidebar::linkEngineRequested);
+    lc_lay->addWidget(sec_engines_);
+
     sec_collections_ = new CollapsibleSection(
         QStringLiteral("Collections  (0)"), false, true, QStringLiteral("New Collection"), lib_content);
     connect(sec_collections_, &CollapsibleSection::addClicked, this, &ExplorerSidebar::newCollectionRequested);
@@ -418,25 +441,30 @@ ExplorerSidebar::ExplorerSidebar(QWidget* parent)
 
     auto* exp_hdr = new QHBoxLayout();
     exp_hdr->setContentsMargins(0, 0, 0, 0);
-    explorer_title_ = new QLabel(QStringLiteral("WORKSPACE EXPLORER"), exp_pane);
+    explorer_title_ = new QLabel(QStringLiteral("Project folders"), exp_pane);
     explorer_title_->setProperty("role", QStringLiteral("section-title"));
     exp_hdr->addWidget(explorer_title_, 1);
 
     explorer_action_btn_ = new QToolButton(exp_pane);
-    explorer_action_btn_->setProperty("variant", QStringLiteral("ghost"));
     explorer_action_btn_->setProperty("iconOnly", QStringLiteral("true"));
-    explorer_action_btn_->setFixedSize(24, 24);
+    explorer_action_btn_->setFixedSize(26, 26);
     explorer_action_btn_->setIconSize(QSize(14, 14));
     connect(explorer_action_btn_, &QToolButton::clicked, this, [this]() {
-        if (scope_mode_ == ScopeKind::Source) {
-            emit addSourceFolderRequested();
-        } else {
-            FolderId target = kInvalidFolderId;
-            if (QTreeWidgetItem* sel = folder_tree_->currentItem()) {
-                target = static_cast<FolderId>(sel->data(0, kRoleFolderId).toUInt());
-            }
-            emit newFolderInRequested(target);
+        FolderId target = kInvalidFolderId;
+        if (QTreeWidgetItem* sel = folder_tree_->currentItem()) {
+            target = static_cast<FolderId>(sel->data(0, kRoleFolderId).toUInt());
         }
+        QMenu menu(this);
+        if (scope_mode_ == ScopeKind::Source) {
+            menu.addAction(QStringLiteral("Add source folder…"), this, [this]() { emit addSourceFolderRequested(); });
+            menu.addAction(QStringLiteral("Add cloud folder (Dropbox, Google Drive, OneDrive)…"), this,
+                           [this]() { emit addCloudSourceRequested(); });
+        } else {
+            menu.addAction(QStringLiteral("New folder"), this, [this, target]() { emit newFolderInRequested(target); });
+            menu.addAction(QStringLiteral("Import files…"), this, [this, target]() { emit importFilesRequested(target, false); });
+            menu.addAction(QStringLiteral("Import a folder…"), this, [this, target]() { emit importFilesRequested(target, true); });
+        }
+        menu.exec(explorer_action_btn_->mapToGlobal(QPoint(0, explorer_action_btn_->height() + 2)));
     });
     exp_hdr->addWidget(explorer_action_btn_, 0);
     exp_lay->addLayout(exp_hdr);
@@ -478,7 +506,53 @@ void ExplorerSidebar::setAppearance(const ThemeTokens& tokens, bool reduced_moti
     sec_collections_->setThemeTokens(tokens);
     sec_tags_->setThemeTokens(tokens);
     sec_saved_searches_->setThemeTokens(tokens);
+    sec_engines_->setThemeTokens(tokens);
+    setEngines(engine_rows_);
     syncModeBannerAndButtons();
+}
+
+void ExplorerSidebar::setEngines(const std::vector<EngineRow>& rows) {
+    engine_rows_ = rows;
+    clearLayoutWidgets(sec_engines_->bodyLayout());
+    sec_engines_->setTitle(QStringLiteral("Engines  (%1)").arg(rows.size()));
+    if (rows.empty()) {
+        auto* hint = new QPushButton(QStringLiteral("+ Link Godot, Unity or Unreal"), sec_engines_->bodyWidget());
+        hint->setProperty("variant", QStringLiteral("nav"));
+        connect(hint, &QPushButton::clicked, this, &ExplorerSidebar::linkEngineRequested);
+        sec_engines_->bodyLayout()->addWidget(hint);
+        return;
+    }
+    for (const auto& r : rows) {
+        const QString status = r.ok ? (r.is_default ? QStringLiteral("Default") : QStringLiteral("Linked")) : QStringLiteral("Missing");
+        auto* btn = new ElidedNavButton(QStringLiteral("%1  ·  %2").arg(r.label, status), sec_engines_->bodyWidget());
+        btn->setProperty("variant", QStringLiteral("nav"));
+        btn->setToolTip(QString::fromStdWString(r.project_root) +
+                        (r.ok ? QString() : QStringLiteral("\nFolder not found: click to re-link or remove.")));
+        // Small coloured badge with the engine's initial, so engines are recognisable at a glance.
+        QPixmap pm(18 * 2, 18 * 2);
+        pm.setDevicePixelRatio(2.0);
+        pm.fill(Qt::transparent);
+        {
+            QPainter p(&pm);
+            p.setRenderHint(QPainter::Antialiasing, true);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(r.ok ? r.badge_color : tokens_.danger));
+            p.drawRoundedRect(QRectF(0.5, 0.5, 17, 17), 4, 4);
+            p.setPen(QColor(QStringLiteral("#FFFFFF")));
+            QFont f = font();
+            f.setPixelSize(r.badge.size() > 1 ? 8 : 10);
+            f.setBold(true);
+            p.setFont(f);
+            p.drawText(QRectF(0, 0, 18, 18), Qt::AlignCenter, r.badge);
+        }
+        btn->setIcon(QIcon(pm));
+        btn->setIconSize(QSize(18, 18));
+        const std::wstring root = r.project_root;
+        connect(btn, &QPushButton::clicked, this, [this, btn, root]() {
+            emit engineClicked(root, btn->mapToGlobal(QPoint(0, btn->height())));
+        });
+        sec_engines_->bodyLayout()->addWidget(btn);
+    }
 }
 
 void ExplorerSidebar::setProjects(const std::vector<ProjectEntry>& projects, const std::string& active_id) {
@@ -526,15 +600,17 @@ void ExplorerSidebar::syncModeBannerAndButtons() {
     if (is_src) {
         scope_icon_->setPixmap(renderIconPixmap(QStringLiteral("shield"), 14, tokens_.source_fg));
         scope_label_->setFullText(QStringLiteral("Source · Editable (Protected Roots)"));
-        explorer_title_->setText(QStringLiteral("SOURCE EXPLORER"));
+        explorer_title_->setText(QStringLiteral("Source packs"));
         explorer_action_btn_->setIcon(renderIcon(QStringLiteral("plus"), 14, tokens_.icon_secondary));
-        explorer_action_btn_->setToolTip(QStringLiteral("Add Source Folder"));
+        explorer_action_btn_->setToolTip(QStringLiteral("Add source folder, pack or cloud folder"));
+        explorer_action_btn_->setAccessibleName(explorer_action_btn_->toolTip());
     } else {
         scope_icon_->setPixmap(renderIconPixmap(QStringLiteral("workspace"), 14, tokens_.workspace_fg));
         scope_label_->setFullText(QStringLiteral("Workspace · Organize, move & rename"));
-        explorer_title_->setText(QStringLiteral("WORKSPACE EXPLORER"));
-        explorer_action_btn_->setIcon(renderIcon(QStringLiteral("new_folder"), 14, tokens_.icon_secondary));
-        explorer_action_btn_->setToolTip(QStringLiteral("New Workspace Folder"));
+        explorer_title_->setText(QStringLiteral("Project folders"));
+        explorer_action_btn_->setIcon(renderIcon(QStringLiteral("plus"), 14, tokens_.icon_secondary));
+        explorer_action_btn_->setToolTip(QStringLiteral("Add to workspace: new folder or import files"));
+        explorer_action_btn_->setAccessibleName(explorer_action_btn_->toolTip());
     }
     scope_pill_->style()->unpolish(scope_pill_);
     scope_pill_->style()->polish(scope_pill_);
@@ -830,7 +906,7 @@ void ExplorerSidebar::refreshFolderTree(
         if (scope_mode_ == ScopeKind::Source) {
             QTreeWidgetItem* heading = nullptr;
             if (rebuild) {
-                heading = new QTreeWidgetItem(folder_tree_, {QStringLiteral("SOURCES")});
+                heading = new QTreeWidgetItem(folder_tree_, {QStringLiteral("Source packs")});
                 heading->setFlags(Qt::ItemIsEnabled);
                 heading->setData(0, kRoleNodeKind, QStringLiteral("sources_heading"));
                 heading->setData(0, kRoleFolderId, static_cast<uint>(kInvalidFolderId));

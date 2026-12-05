@@ -8,6 +8,14 @@ A fast, native C++20 / Qt 6 desktop asset organizer for indie game developers.
 
 PixelTrunk is a native Windows desktop application built with C++20, Qt 6 Widgets, and SQLite 3 for browsing, organizing, tagging, and managing game development assets.
 
+## New in v2.0
+
+- **Godot, Unity and Unreal integration:** link an engine project and send assets to it with `Ctrl+E`; engine paths (`res://`, `Assets/`, `/Game/`) land on the clipboard.
+- **3D models:** GLB, glTF, FBX and OBJ with rendered thumbnails, a Quick Look turntable and triangle/material/rig/animation facts.
+- **Dropbox, Google Drive and OneDrive:** add their synced folders as Sources and back projects up into them (no sign-in inside PixelTrunk).
+- **Workbench interface:** Geist fonts, System/Dark/OLED/Light themes with new accents, a project switcher, a multi-select action bar and a full-width grid.
+- **Pattern batch rename** (`{name}_{n:03}`, `{w}x{h}`, find & replace, case) and full + relative paths with copy buttons in the Inspector.
+
 ## Highlights (v1.1)
 
 - Fast, incremental indexing of large libraries (parallel scan, background header probing, persistent thumbnail cache, incremental change reconciliation), including OneDrive and other cloud-synced folders.

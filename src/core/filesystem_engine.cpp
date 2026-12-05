@@ -949,6 +949,22 @@ BatchRenamePreviewResult FilesystemEngine::buildAndValidateBatchRename(
     if (!platform::validateBatchPrefix(prefix, &res.error_message)) {
         return res;
     }
+    RenamePatternOptions opts;
+    opts.pattern = std::wstring(prefix);  // no '{' -> prefix_{n:03}
+    return buildAndValidateBatchRenamePattern(source_paths, opts, ctx, cached_dir_entries, nullptr);
+}
+
+BatchRenamePreviewResult FilesystemEngine::buildAndValidateBatchRenamePattern(
+    const std::vector<std::wstring>& source_paths,
+    const RenamePatternOptions& opts,
+    const ProjectRootsContext& ctx,
+    const std::unordered_map<std::wstring, std::unordered_map<std::wstring, std::wstring>>* cached_dir_entries,
+    const std::vector<RenameTokenValues>* file_info) {
+    BatchRenamePreviewResult res;
+    if (opts.pattern.empty()) {
+        res.error_message = "Enter a pattern to preview new names.";
+        return res;
+    }
     if (source_paths.empty()) {
         res.error_message = "Select one or more assets to rename.";
         return res;
@@ -989,9 +1005,14 @@ BatchRenamePreviewResult FilesystemEngine::buildAndValidateBatchRename(
         const std::wstring src_name = sp.filename().wstring();
         const std::wstring suffix = sp.extension().wstring();
 
-        wchar_t idx_buf[16];
-        std::swprintf(idx_buf, 16, L"_%03zu", i + 1);
-        const std::wstring new_name = std::wstring(prefix) + idx_buf + suffix;
+        RenameTokenValues tv;
+        if (file_info != nullptr && i < file_info->size()) tv = (*file_info)[i];
+        tv.stem = sp.stem().wstring();
+        tv.folder = sp.parent_path().filename().wstring();
+        tv.index = i + 1;
+        const auto stem = expandRenamePattern(opts, tv, &res.error_message);
+        if (!stem) return res;
+        const std::wstring new_name = *stem + suffix;
         if (!platform::validateWindowsLeafName(new_name, &res.error_message)) {
             return res;
         }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/engine_link.hpp"
+
 #include "core/asset_index.hpp"
 #include "core/data_migrator.hpp"
 #include "core/directory_scanner.hpp"
@@ -43,6 +45,8 @@
 #include <vector>
 
 namespace iao::ui {
+
+class SelectionBar;
 
 struct AppStartupOptions {
     std::wstring data_dir;
@@ -109,6 +113,23 @@ public:
     void actionImportFromRc62();
     void actionRemoveProject();
     void actionAddSourceFolder();
+    void actionAddCloudSource();
+    void actionBackupToCloud();
+    void actionLinkEngine();
+    void actionSendToEngine(const std::wstring& engine_root);  // empty = default engine
+    void showEngineMenu(const std::wstring& engine_root, const QPoint& global_pos);
+    void refreshEngines();
+    void runTool(const QString& id);
+    void showRecent(RecentKind kind);
+    void showMissingCredits();
+    void showPathSet(const std::vector<std::wstring>& paths, const std::string& label);
+    void showTrayMenu();
+    void syncTrayButton();
+    const std::vector<std::wstring>& trayPaths() const noexcept { return tray_paths_; }
+    const EngineLinkStore& engineLinks() const noexcept { return engine_links_; }
+    void addSourceFolderAt(const std::wstring& path);
+    void showProjectSwitcher();
+    void syncProjectButton();
     void actionReconnectSource(const std::wstring& old_source);
     void actionRemoveSourceReference(const std::wstring& source_path);
     void actionRenameWorkspace();
@@ -201,6 +222,7 @@ private:
     std::wstring data_dir_;
     PreferencesStore prefs_store_;
     ProjectRegistry registry_;
+    EngineLinkStore engine_links_;
     MetadataRepository metadata_repo_;
     AssetIndex asset_index_;
     LibraryCache library_cache_;
@@ -252,6 +274,10 @@ private:
     QPushButton* btn_actions_ = nullptr;
     QPushButton* btn_theme_cycle_ = nullptr;
     QPushButton* btn_appearance_ = nullptr;
+    QPushButton* project_btn_ = nullptr;
+    QPushButton* tray_btn_ = nullptr;
+    std::vector<std::wstring> tray_paths_;
+    SelectionBar* selection_bar_ = nullptr;
 
     // Body 3-panel splitter & views
     QSplitter* main_splitter_ = nullptr;

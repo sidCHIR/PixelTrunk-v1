@@ -1,6 +1,7 @@
 #include "ui/theme.hpp"
 #include "platform/windows_platform.hpp"
 
+#include <QFontDatabase>
 #include <QGuiApplication>
 #include <QStyleHints>
 
@@ -34,6 +35,28 @@ QString rgbaCss(const QString& hex_color, double alpha) {
 }
 
 }  // namespace
+
+namespace {
+bool g_geist_loaded = false;
+bool g_geist_mono_loaded = false;
+}
+
+void registerBundledFonts() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    const char* sans[] = {":/fonts/Geist-Regular.ttf", ":/fonts/Geist-Medium.ttf", ":/fonts/Geist-SemiBold.ttf"};
+    for (const char* f : sans) {
+        if (QFontDatabase::addApplicationFont(QString::fromLatin1(f)) >= 0) g_geist_loaded = true;
+    }
+    const char* mono[] = {":/fonts/GeistMono-Regular.ttf", ":/fonts/GeistMono-Medium.ttf"};
+    for (const char* f : mono) {
+        if (QFontDatabase::addApplicationFont(QString::fromLatin1(f)) >= 0) g_geist_mono_loaded = true;
+    }
+}
+
+QString uiFontFamily() { return g_geist_loaded ? QStringLiteral("Geist") : QStringLiteral("Segoe UI"); }
+QString monoFontFamily() { return g_geist_mono_loaded ? QStringLiteral("Geist Mono") : QStringLiteral("Consolas"); }
 
 std::string resolveConcreteThemeMode(std::string_view theme_mode) {
     if (theme_mode == "black") return "black";
@@ -181,29 +204,29 @@ ThemeTokens buildThemeTokens(std::string_view theme_mode, std::string_view accen
         t.accent_border = rgbaCss(t.accent, 0.50);
         t.accent_text = QStringLiteral("#FFFFFF");
 
-        t.bg_app = QStringLiteral("#111214");
-        t.bg_header = QStringLiteral("#16171A");
-        t.bg_panel = QStringLiteral("#18191D");
-        t.bg_surface = QStringLiteral("#1B1D21");
-        t.bg_surface_alt = QStringLiteral("#22242A");
-        t.bg_card = QStringLiteral("#202227");
-        t.bg_card_hover = QStringLiteral("#282B31");
-        t.bg_card_selected = mixHex(t.accent, QStringLiteral("#202227"), 0.17);
-        t.bg_input = QStringLiteral("#131418");
-        t.bg_button = QStringLiteral("#25272D");
-        t.bg_button_hover = QStringLiteral("#2F3239");
-        t.bg_button_pressed = QStringLiteral("#1E2025");
-        t.bg_menu = QStringLiteral("#1E2025");
-        t.bg_chip = QStringLiteral("#26282F");
-        t.bg_chip_hover = QStringLiteral("#31343D");
+        t.bg_app = QStringLiteral("#0F0F0F");
+        t.bg_header = QStringLiteral("#0F0F0F");
+        t.bg_panel = QStringLiteral("#121212");
+        t.bg_surface = QStringLiteral("#141414");
+        t.bg_surface_alt = QStringLiteral("#1A1A1A");
+        t.bg_card = QStringLiteral("#171717");
+        t.bg_card_hover = QStringLiteral("#1F1F1F");
+        t.bg_card_selected = mixHex(t.accent, QStringLiteral("#171717"), 0.14);
+        t.bg_input = QStringLiteral("#1A1A1A");
+        t.bg_button = QStringLiteral("#222222");
+        t.bg_button_hover = QStringLiteral("#2C2C2C");
+        t.bg_button_pressed = QStringLiteral("#1A1A1A");
+        t.bg_menu = QStringLiteral("#171717");
+        t.bg_chip = QStringLiteral("#242424");
+        t.bg_chip_hover = QStringLiteral("#2E2E2E");
 
-        t.border = QStringLiteral("#30333B");
-        t.border_subtle = QStringLiteral("#24272E");
-        t.border_strong = QStringLiteral("#454954");
+        t.border = QStringLiteral("#2A2A2A");
+        t.border_subtle = QStringLiteral("#222222");
+        t.border_strong = QStringLiteral("#3D3D3D");
 
-        t.text_primary = QStringLiteral("#F5F5F5");
+        t.text_primary = QStringLiteral("#EDEDED");
         t.text_secondary = QStringLiteral("#D4D4D8");
-        t.text_muted = QStringLiteral("#A2A2AA");
+        t.text_muted = QStringLiteral("#9A9A9A");
         t.text_disabled = QStringLiteral("#5E5E66");
 
         t.icon_primary = QStringLiteral("#ECECEF");
@@ -223,10 +246,19 @@ ThemeTokens buildThemeTokens(std::string_view theme_mode, std::string_view accen
         t.warning = QStringLiteral("#F4B34C");
         t.star_active = QStringLiteral("#FBBF24");
         t.star_inactive = QStringLiteral("#787882");
-        t.checker_a = QStringLiteral("#202228");
-        t.checker_b = QStringLiteral("#2B2E36");
+        t.checker_a = QStringLiteral("#181818");
+        t.checker_b = QStringLiteral("#212121");
         t.scrollbar_thumb = QStringLiteral("#3E414A");
         t.scrollbar_hover = QStringLiteral("#585C68");
+    }
+    // Bright accents (lime, sky, pink…) need dark text on them to stay readable (WCAG 4.5:1).
+    {
+        const QColor ac(t.accent);
+        const auto lin = [](double c) { c /= 255.0; return c <= 0.03928 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4); };
+        const double lum = 0.2126 * lin(ac.red()) + 0.7152 * lin(ac.green()) + 0.0722 * lin(ac.blue());
+        const double contrast_white = 1.05 / (lum + 0.05);
+        const double contrast_black = (lum + 0.05) / 0.05;
+        t.accent_text = contrast_black > contrast_white ? QStringLiteral("#101010") : QStringLiteral("#FFFFFF");
     }
     return t;
 }
@@ -257,7 +289,8 @@ QString buildStylesheet(const ThemeTokens& t) {
     const QString chevron_svg = (t.mode == "light")
                                     ? QStringLiteral(":/assets/chevron_down_light.svg")
                                     : QStringLiteral(":/assets/chevron_down_dark.svg");
-    const QString font_stack = QStringLiteral("\"Segoe UI Variable Text\", \"Segoe UI\", system-ui, sans-serif");
+    const QString font_stack = QStringLiteral("\"Geist\", \"Segoe UI Variable Text\", \"Segoe UI\", sans-serif");
+    const QString mono_stack = QStringLiteral("\"Geist Mono\", Consolas, monospace");
 
     QString qss = QStringLiteral(R"QSS(
     QMainWindow, QDialog {
@@ -278,15 +311,18 @@ QString buildStylesheet(const ThemeTokens& t) {
         color: {{text_muted}};
         font-weight: 400;
     }
+    QLabel[role="mono"] {
+        font-family: {{mono_stack}};
+        color: {{text_secondary}};
+    }
     QLabel[role="secondary"] {
         color: {{text_secondary}};
         font-weight: 400;
     }
     QLabel[role="section-title"] {
         color: {{text_muted}};
-        font-size: 10.5px;
+        font-size: 12px;
         font-weight: 600;
-        letter-spacing: 0.9px;
     }
     QFrame#TopBar {
         background-color: {{bg_header}};
@@ -757,6 +793,7 @@ QString buildStylesheet(const ThemeTokens& t) {
     )QSS");
 
     qss.replace(QStringLiteral("{{font_stack}}"), font_stack);
+    qss.replace(QStringLiteral("{{mono_stack}}"), mono_stack);
     qss.replace(QStringLiteral("{{check_svg}}"), check_svg);
     qss.replace(QStringLiteral("{{chevron_svg}}"), chevron_svg);
     qss.replace(QStringLiteral("{{accent}}"), t.accent);

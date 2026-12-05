@@ -92,6 +92,8 @@ struct AssetEntry {
     std::string natural_key;      // makeNaturalSortKey(name_folded_utf8)
     std::vector<std::string> tags;
     std::vector<std::string> collection_ids;
+    std::string note;             // v2.0 asset note (searchable)
+    std::string note_folded;      // case-folded note for search
 };
 
 struct ScannedFolderRaw {
