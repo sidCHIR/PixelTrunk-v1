@@ -73,7 +73,7 @@ void collectRestoredIdentitiesRecursive(
     do {
         const std::wstring_view name(fd.cFileName);
         if (name == L"." || name == L"..") continue;
-        if (platform::hasReparseAttribute(fd.dwFileAttributes)) continue;
+        if (platform::isLinkReparse(fd.dwFileAttributes, fd.dwReserved0)) continue;
         collectRestoredIdentitiesRecursive(norm + L"\\" + std::wstring(name), out);
     } while (FindNextFileW(h, &fd));
     FindClose(h);

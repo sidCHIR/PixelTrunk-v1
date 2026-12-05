@@ -67,7 +67,7 @@ bool isTerminalBatchStatus(std::string_view st) noexcept {
 
 bool pathExistsLinkFree(const std::wstring& path) noexcept {
     const DWORD attrs = GetFileAttributesW(platform::toExtendedPath(path).c_str());
-    return attrs != INVALID_FILE_ATTRIBUTES && !platform::hasReparseAttribute(attrs);
+    return attrs != INVALID_FILE_ATTRIBUTES && !platform::pathIsLinkReparse(path, attrs);
 }
 
 }  // namespace
@@ -90,7 +90,7 @@ bool DurableRecoveryJournal::rewriteRecordedRoots(
     if (attrs == INVALID_FILE_ATTRIBUTES) {
         return true;  // nothing recorded yet
     }
-    if (platform::hasReparseAttribute(attrs) || !platform::verifyNoReparseAncestors(db_path, error_out)) {
+    if (platform::pathIsLinkReparse(db_path, attrs) || !platform::verifyNoReparseAncestors(db_path, error_out)) {
         if (error_out && error_out->empty()) *error_out = "Recovery journal is a reparse point.";
         return false;
     }

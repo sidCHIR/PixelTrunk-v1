@@ -19,6 +19,7 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 #include <cwctype>
 #include <filesystem>
 #include <random>
@@ -74,6 +75,31 @@ struct ScopedHandle {
     ScopedHandle& operator=(const ScopedHandle&) = delete;
     bool valid() const noexcept { return h != INVALID_HANDLE_VALUE && h != nullptr; }
 };
+
+#ifndef IO_REPARSE_TAG_APPEXECLINK
+#define IO_REPARSE_TAG_APPEXECLINK (0x8000001BL)
+#endif
+#ifndef FILE_ATTRIBUTE_RECALL_ON_OPEN
+#define FILE_ATTRIBUTE_RECALL_ON_OPEN 0x00040000
+#endif
+#ifndef FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+#define FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS 0x00400000
+#endif
+
+// Reads the reparse tag of an already-open handle. Fails closed: an unreadable tag reports a link tag.
+DWORD reparseTagOfHandle(HANDLE h, DWORD attrs) noexcept {
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return 0;
+    FILE_ATTRIBUTE_TAG_INFO tag_info{};
+    if (GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag_info, sizeof(tag_info))) {
+        return tag_info.ReparseTag;
+    }
+    return IO_REPARSE_TAG_SYMLINK;
+}
+
+bool handleIsLinkReparse(HANDLE h, DWORD attrs) noexcept {
+    if ((attrs & FILE_ATTRIBUTE_REPARSE_POINT) == 0) return false;
+    return isLinkReparseTag(reparseTagOfHandle(h, attrs));
+}
 
 bool isReservedDeviceStem(std::wstring_view stem_raw) noexcept {
     while (!stem_raw.empty() && stem_raw.back() == L' ') {
@@ -213,6 +239,52 @@ bool hasReparseAttribute(std::uint32_t win32_attrs) noexcept {
            (win32_attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
 }
 
+bool isLinkReparseTag(std::uint32_t reparse_tag) noexcept {
+    // Name surrogates (bit 29) redirect name resolution: IO_REPARSE_TAG_SYMLINK, IO_REPARSE_TAG_MOUNT_POINT
+    // (junctions and volume mount points), IO_REPARSE_TAG_NFS, LX symlinks, etc.
+    if (IsReparseTagNameSurrogate(reparse_tag)) return true;
+    return reparse_tag == static_cast<std::uint32_t>(IO_REPARSE_TAG_APPEXECLINK);
+}
+
+bool isLinkReparse(std::uint32_t win32_attrs, std::uint32_t reparse_tag) noexcept {
+    return hasReparseAttribute(win32_attrs) && isLinkReparseTag(reparse_tag);
+}
+
+bool pathIsLinkReparse(std::wstring_view path, std::uint32_t win32_attrs) {
+    if (!hasReparseAttribute(win32_attrs)) return false;
+    const std::wstring ext = toExtendedPath(path);
+    ScopedHandle h(CreateFileW(
+        ext.c_str(),
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr));
+    if (h.valid()) {
+        return handleIsLinkReparse(h.h, win32_attrs);
+    }
+    // Could not open: try the directory-entry tag (dwReserved0) before failing closed.
+    WIN32_FIND_DATAW fd{};
+    HANDLE fh = FindFirstFileExW(ext.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+    if (fh != INVALID_HANDLE_VALUE) {
+        FindClose(fh);
+        return isLinkReparse(fd.dwFileAttributes, fd.dwReserved0);
+    }
+    return true;
+}
+
+bool pathIsLink(std::wstring_view path) {
+    const DWORD attrs = GetFileAttributesW(toExtendedPath(path).c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) return false;
+    return pathIsLinkReparse(path, attrs);
+}
+
+bool isOnlineOnlyPlaceholder(std::uint32_t win32_attrs) noexcept {
+    if (win32_attrs == INVALID_FILE_ATTRIBUTES) return false;
+    return (win32_attrs & (FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_OFFLINE)) != 0;
+}
+
 bool verifyNoReparseAncestors(std::wstring_view raw_path, std::string* error_out) {
     if (raw_path.empty()) {
         if (error_out) *error_out = "Empty filesystem path.";
@@ -255,7 +327,7 @@ bool verifyNoReparseAncestors(std::wstring_view raw_path, std::string* error_out
             }
             return true;
         }
-        if (hasReparseAttribute(fad.dwFileAttributes)) {
+        if (pathIsLinkReparse(prefix, fad.dwFileAttributes)) {
             if (error_out) {
                 *error_out = "Links/reparse points are not allowed for this operation: " + wideToUtf8(prefix);
             }
@@ -299,7 +371,7 @@ std::optional<std::wstring> canonicalPath(
 
     if (h.valid()) {
         BY_HANDLE_FILE_INFORMATION bhfi{};
-        if (GetFileInformationByHandle(h.h, &bhfi) && hasReparseAttribute(bhfi.dwFileAttributes)) {
+        if (GetFileInformationByHandle(h.h, &bhfi) && handleIsLinkReparse(h.h, bhfi.dwFileAttributes)) {
             if (error_out) {
                 *error_out = "Links/reparse points are not allowed for this operation: " + wideToUtf8(raw_path);
             }
@@ -445,7 +517,7 @@ std::optional<FileIdentity> queryFileIdentity(std::wstring_view path, std::strin
         if (error_out) *error_out = formatWin32Error(GetLastError(), "Cannot query FileBasicInfo");
         return std::nullopt;
     }
-    if (hasReparseAttribute(basic.FileAttributes)) {
+    if (handleIsLinkReparse(h.h, basic.FileAttributes)) {
         if (error_out) *error_out = "Links/reparse points are not allowed: " + wideToUtf8(path);
         return std::nullopt;
     }
@@ -484,8 +556,80 @@ std::optional<FileIdentity> queryFileIdentity(std::wstring_view path, std::strin
     return out;
 }
 
-std::unordered_map<std::wstring, DirEntryIdentity> enumerateDirectoryIdentities(std::wstring_view dir_path) {
-    std::unordered_map<std::wstring, DirEntryIdentity> out;
+namespace {
+
+std::int64_t fileTimeToInt64(const FILETIME& ft) noexcept {
+    return static_cast<std::int64_t>((static_cast<std::uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime);
+}
+
+DirEntryIdentity makeDirEntry(
+    std::wstring name,
+    DWORD attrs,
+    DWORD reparse_tag,
+    std::uint64_t size,
+    std::int64_t mtime,
+    std::int64_t ctime,
+    std::uint64_t vol_serial,
+    std::uint64_t fid_lo,
+    std::uint64_t fid_hi,
+    bool have_file_id) {
+    DirEntryIdentity entry;
+    entry.name = std::move(name);
+    entry.attributes = attrs;
+    entry.reparse_tag = hasReparseAttribute(attrs) ? reparse_tag : 0;
+    entry.is_reparse = isLinkReparse(attrs, entry.reparse_tag);
+    entry.online_only = isOnlineOnlyPlaceholder(attrs);
+    entry.identity.is_directory = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    entry.identity.size_bytes = entry.identity.is_directory ? 0 : size;
+    entry.identity.mtime_100ns = mtime;
+    entry.identity.ctime_100ns = ctime;
+    entry.identity.volume_serial = vol_serial;
+    entry.identity.file_id_low = fid_lo;
+    entry.identity.file_id_high = fid_hi;
+    // Without a real file id an identity could falsely match another object, so it stays invalid and
+    // consumers fall back to path-keyed behaviour (and lazily query the id when they need it).
+    entry.identity.valid = !entry.is_reparse && have_file_id;
+    return entry;
+}
+
+// Portable fallback for filesystems / redirectors that reject the FileId*DirectoryInfo classes.
+std::optional<std::vector<DirEntryIdentity>> enumerateWithFindFirstFile(
+    std::wstring_view dir_path,
+    std::uint64_t vol_serial) {
+    std::wstring pattern = toExtendedPath(dir_path);
+    if (!pattern.empty() && pattern.back() != L'\\') pattern.push_back(L'\\');
+    pattern.push_back(L'*');
+    WIN32_FIND_DATAW fd{};
+    HANDLE fh = FindFirstFileExW(
+        pattern.c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+    if (fh == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_NO_MORE_FILES) {
+            return std::vector<DirEntryIdentity>{};
+        }
+        return std::nullopt;
+    }
+    std::vector<DirEntryIdentity> out;
+    do {
+        const std::wstring_view nm(fd.cFileName);
+        if (nm == L"." || nm == L"..") continue;
+        const std::uint64_t size = (static_cast<std::uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+        out.push_back(makeDirEntry(
+            std::wstring(nm), fd.dwFileAttributes, fd.dwReserved0, size,
+            fileTimeToInt64(fd.ftLastWriteTime), fileTimeToInt64(fd.ftLastWriteTime),
+            vol_serial, 0, 0, false));
+    } while (FindNextFileW(fh, &fd));
+    const DWORD last = GetLastError();
+    FindClose(fh);
+    if (last != ERROR_NO_MORE_FILES) {
+        return std::nullopt;  // listing was cut short; never report a partial directory as complete
+    }
+    return out;
+}
+
+}  // namespace
+
+std::optional<std::vector<DirEntryIdentity>> enumerateDirectoryEntries(std::wstring_view dir_path) {
     const std::wstring ext = toExtendedPath(dir_path);
     ScopedHandle h(CreateFileW(
         ext.c_str(),
@@ -496,7 +640,7 @@ std::unordered_map<std::wstring, DirEntryIdentity> enumerateDirectoryIdentities(
         FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
         nullptr));
     if (!h.valid()) {
-        return out;
+        return std::nullopt;
     }
 
     std::uint64_t vol_serial = 0;
@@ -510,7 +654,9 @@ std::unordered_map<std::wstring, DirEntryIdentity> enumerateDirectoryIdentities(
         }
     }
 
-    alignas(8) std::vector<unsigned char> buf(65536);
+    // FILE_ID_*_DIR_INFO records must be 8-byte aligned; operator new guarantees >= 16 on x64.
+    std::vector<unsigned char> buf(64 * 1024);
+    std::vector<DirEntryIdentity> out;
     bool first = true;
     bool use_extd = true;
 
@@ -520,65 +666,66 @@ std::unordered_map<std::wstring, DirEntryIdentity> enumerateDirectoryIdentities(
                      : (first ? FileIdBothDirectoryRestartInfo : FileIdBothDirectoryInfo);
 
         if (!GetFileInformationByHandleEx(h.h, cls, buf.data(), static_cast<DWORD>(buf.size()))) {
+            const DWORD err = GetLastError();
+            if (err == ERROR_NO_MORE_FILES) {
+                break;  // normal end of listing (or an empty volume root)
+            }
             if (first && use_extd) {
                 use_extd = false;
                 continue;
             }
-            break;
+            // Neither info class is usable, or the listing failed part-way: re-list portably so a
+            // failing redirector can never silently hide a subtree.
+            return enumerateWithFindFirstFile(dir_path, vol_serial);
         }
         first = false;
 
         const unsigned char* ptr = buf.data();
         while (true) {
-            ULONG next_offset = 0;
-            std::wstring name;
-            DWORD attrs = 0;
-            std::uint64_t sz = 0;
-            std::int64_t mtime = 0;
-            std::int64_t ctime = 0;
-            std::uint64_t fid_lo = 0;
-            std::uint64_t fid_hi = 0;
-
             if (use_extd) {
                 const auto* info = reinterpret_cast<const FILE_ID_EXTD_DIR_INFO*>(ptr);
-                next_offset = info->NextEntryOffset;
-                name.assign(info->FileName, info->FileNameLength / sizeof(wchar_t));
-                attrs = info->FileAttributes;
-                sz = static_cast<std::uint64_t>(info->EndOfFile.QuadPart);
-                mtime = info->LastWriteTime.QuadPart;
-                ctime = info->ChangeTime.QuadPart;
-                std::memcpy(&fid_lo, info->FileId.Identifier, 8);
-                std::memcpy(&fid_hi, info->FileId.Identifier + 8, 8);
+                std::wstring name(info->FileName, info->FileNameLength / sizeof(wchar_t));
+                if (name != L"." && name != L"..") {
+                    std::uint64_t fid_lo = 0;
+                    std::uint64_t fid_hi = 0;
+                    std::memcpy(&fid_lo, info->FileId.Identifier, 8);
+                    std::memcpy(&fid_hi, info->FileId.Identifier + 8, 8);
+                    out.push_back(makeDirEntry(
+                        std::move(name), info->FileAttributes, info->ReparsePointTag,
+                        static_cast<std::uint64_t>(info->EndOfFile.QuadPart),
+                        info->LastWriteTime.QuadPart, info->ChangeTime.QuadPart,
+                        vol_serial, fid_lo, fid_hi, (fid_lo | fid_hi) != 0));
+                }
+                if (info->NextEntryOffset == 0) break;
+                ptr += info->NextEntryOffset;
             } else {
                 const auto* info = reinterpret_cast<const FILE_ID_BOTH_DIR_INFO*>(ptr);
-                next_offset = info->NextEntryOffset;
-                name.assign(info->FileName, info->FileNameLength / sizeof(wchar_t));
-                attrs = info->FileAttributes;
-                sz = static_cast<std::uint64_t>(info->EndOfFile.QuadPart);
-                mtime = info->LastWriteTime.QuadPart;
-                ctime = info->ChangeTime.QuadPart;
-                fid_lo = static_cast<std::uint64_t>(info->FileId.QuadPart);
-                fid_hi = 0;
+                std::wstring name(info->FileName, info->FileNameLength / sizeof(wchar_t));
+                if (name != L"." && name != L"..") {
+                    const auto fid = static_cast<std::uint64_t>(info->FileId.QuadPart);
+                    // For reparse points EaSize carries the reparse tag (MS-FSCC 2.4.17).
+                    out.push_back(makeDirEntry(
+                        std::move(name), info->FileAttributes, info->EaSize,
+                        static_cast<std::uint64_t>(info->EndOfFile.QuadPart),
+                        info->LastWriteTime.QuadPart, info->ChangeTime.QuadPart,
+                        vol_serial, fid, 0, fid != 0));
+                }
+                if (info->NextEntryOffset == 0) break;
+                ptr += info->NextEntryOffset;
             }
-
-            if (name != L"." && name != L"..") {
-                DirEntryIdentity entry;
-                entry.name = name;
-                entry.is_reparse = hasReparseAttribute(attrs);
-                entry.identity.is_directory = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
-                entry.identity.size_bytes = entry.identity.is_directory ? 0 : sz;
-                entry.identity.mtime_100ns = mtime;
-                entry.identity.ctime_100ns = ctime;
-                entry.identity.volume_serial = vol_serial;
-                entry.identity.file_id_low = fid_lo;
-                entry.identity.file_id_high = fid_hi;
-                entry.identity.valid = !entry.is_reparse;
-                out.emplace(caseFold(name), std::move(entry));
-            }
-
-            if (next_offset == 0) break;
-            ptr += next_offset;
         }
+    }
+    return out;
+}
+
+std::unordered_map<std::wstring, DirEntryIdentity> enumerateDirectoryIdentities(std::wstring_view dir_path) {
+    std::unordered_map<std::wstring, DirEntryIdentity> out;
+    auto entries = enumerateDirectoryEntries(dir_path);
+    if (!entries.has_value()) return out;
+    out.reserve(entries->size());
+    for (auto& e : *entries) {
+        std::wstring key = caseFold(e.name);
+        out.emplace(std::move(key), std::move(e));
     }
     return out;
 }
@@ -627,7 +774,7 @@ std::optional<std::string> sha256FileHex(std::wstring_view path, std::string* er
         if (error_out) *error_out = formatWin32Error(GetLastError(), "Cannot inspect open file");
         return std::nullopt;
     }
-    if (hasReparseAttribute(bhfi.dwFileAttributes) || (bhfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    if (handleIsLinkReparse(h.h, bhfi.dwFileAttributes) || (bhfi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
         if (error_out) *error_out = "Only regular link-free files can be hashed: " + wideToUtf8(path);
         return std::nullopt;
     }
@@ -761,7 +908,7 @@ bool renameNoOverwritePreverifiedParents(
         if (error_out) *error_out = formatWin32Error(GetLastError(), "Source missing before rename: " + wideToUtf8(source_path));
         return false;
     }
-    if (hasReparseAttribute(src_attrs)) {
+    if (pathIsLinkReparse(source_path, src_attrs)) {
         if (error_out) *error_out = "Links/reparse points are not allowed: " + wideToUtf8(source_path);
         return false;
     }
@@ -805,6 +952,30 @@ COPYFILE2_MESSAGE_ACTION CALLBACK copyFile2ProgressRoutine(
 
 }  // namespace
 
+// CopyFile2 is resolved at run time: it is missing from some stripped Windows images and compatibility
+// layers. CopyFileExW provides the same no-overwrite + progress semantics as a fallback.
+using CopyFile2Fn = HRESULT(WINAPI*)(PCWSTR, PCWSTR, COPYFILE2_EXTENDED_PARAMETERS*);
+
+CopyFile2Fn resolveCopyFile2() noexcept {
+    static const CopyFile2Fn fn = []() -> CopyFile2Fn {
+        HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+        return k32 ? reinterpret_cast<CopyFile2Fn>(reinterpret_cast<void*>(GetProcAddress(k32, "CopyFile2"))) : nullptr;
+    }();
+    return fn;
+}
+
+DWORD CALLBACK copyFileExProgressRoutine(
+    LARGE_INTEGER, LARGE_INTEGER total_transferred, LARGE_INTEGER, LARGE_INTEGER, DWORD, DWORD, HANDLE, HANDLE,
+    LPVOID context) noexcept {
+    auto* ctx = static_cast<CopyCallbackCtx*>(context);
+    if (ctx == nullptr || ctx->cb == nullptr || !*ctx->cb) return PROGRESS_CONTINUE;
+    const auto cur = static_cast<std::uint64_t>(total_transferred.QuadPart);
+    const std::uint64_t delta = (cur >= ctx->last_transferred) ? (cur - ctx->last_transferred) : 0;
+    ctx->last_transferred = cur;
+    if (delta > 0 && !(*ctx->cb)(delta)) return PROGRESS_CANCEL;
+    return PROGRESS_CONTINUE;
+}
+
 bool copyFileNoOverwrite(
     std::wstring_view source_path,
     std::wstring_view target_path,
@@ -826,12 +997,21 @@ bool copyFileNoOverwrite(
     params.pProgressRoutine = progress_cb ? &copyFile2ProgressRoutine : nullptr;
     params.pvCallbackContext = progress_cb ? &ctx : nullptr;
 
-    HRESULT hr = CopyFile2(src_ext.c_str(), dst_ext.c_str(), &params);
-    if (FAILED(hr) && hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
-        // Source may be read-only (e.g. Source folder asset): retry without OPEN_SOURCE_FOR_WRITE
-        params.dwCopyFlags = COPY_FILE_FAIL_IF_EXISTS;
-        ctx.last_transferred = 0;
-        hr = CopyFile2(src_ext.c_str(), dst_ext.c_str(), &params);
+    HRESULT hr = E_NOTIMPL;
+    if (const CopyFile2Fn copy2 = resolveCopyFile2()) {
+        hr = copy2(src_ext.c_str(), dst_ext.c_str(), &params);
+        if (FAILED(hr) && hr == HRESULT_FROM_WIN32(ERROR_ACCESS_DENIED)) {
+            // Source may be read-only (e.g. Source folder asset): retry without OPEN_SOURCE_FOR_WRITE
+            params.dwCopyFlags = COPY_FILE_FAIL_IF_EXISTS;
+            ctx.last_transferred = 0;
+            hr = copy2(src_ext.c_str(), dst_ext.c_str(), &params);
+        }
+    } else {
+        BOOL cancel = FALSE;
+        const BOOL ok = CopyFileExW(src_ext.c_str(), dst_ext.c_str(),
+                                    progress_cb ? &copyFileExProgressRoutine : nullptr,
+                                    progress_cb ? &ctx : nullptr, &cancel, COPY_FILE_FAIL_IF_EXISTS);
+        hr = ok ? S_OK : HRESULT_FROM_WIN32(GetLastError());
     }
     if (FAILED(hr)) {
         if (error_out) {

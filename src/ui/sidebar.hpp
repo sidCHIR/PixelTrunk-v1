@@ -17,6 +17,7 @@
 #include <QVBoxLayout>
 
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace iao::ui {
@@ -115,6 +116,7 @@ public:
     void setProjects(const std::vector<ProjectEntry>& projects, const std::string& active_id);
     void setScopeMode(ScopeKind scope);
     ScopeKind scopeMode() const noexcept { return scope_mode_; }
+    QTreeWidget* folderTree() const noexcept;  // exposed for tests and accessibility tooling
 
     void refreshFromSnapshot(
         const IndexSnapshot* snapshot,
@@ -167,6 +169,13 @@ private:
     void syncModeBannerAndButtons();
     void showProjectMenu();
     void showTreeContextMenu(const QPoint& pos);
+    void refreshFolderTree(
+        const IndexSnapshot* snapshot,
+        bool recursive_counts,
+        bool all_assets_mode,
+        FolderId current_folder_id,
+        const VirtualViewState& virtual_view,
+        const std::wstring& cut_folder_path_cf);
 
     ThemeTokens tokens_;
     bool reduced_motion_ = false;
@@ -197,6 +206,14 @@ private:
     QToolButton* explorer_action_btn_ = nullptr;
     ExplorerTreeWidget* folder_tree_ = nullptr;
     FluidScrollBar* tree_scroll_bar_ = nullptr;
+
+    // Incremental refresh state. The tree is only rebuilt when the folder structure changes; otherwise
+    // counts, icons and selection are updated in place (keeping expansion and scroll position).
+    std::size_t tree_structure_sig_ = 0;
+    std::unordered_map<std::wstring, QTreeWidgetItem*> tree_items_by_path_cf_;
+    QString collections_sig_;
+    QString tags_sig_;
+    QString saved_searches_sig_;
 };
 
 }  // namespace iao::ui

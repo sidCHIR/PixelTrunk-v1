@@ -76,3 +76,23 @@
 2. **WAL SQLite Recovery Journal (`journal_v2.db`)**: Replaces RC6.2's $O(N^2)$ full-JSON manifest rewrite (`1,002` full-file serializations + `os.fsync`s during Undo Move) with 2–3 transactional WAL commits while preserving full crash-evidence integrity.
 3. **Zero-SHA-256 Same-Volume MFT Moves & Renames**: Same-volume operations validate 128-bit `FileIdentity` + timestamps and execute kernel no-overwrite `MoveFileExW(..., 0)` without reading file bytes 5–6 times, reserving full CNG `BCrypt` SHA-256 + ADS verification for cross-volume moves, Copy undo, and duplicate detection.
 4. **96 MB Byte-Bounded `FileIdentity` Thumbnail LRU Cache**: Eliminates RC6.2's `2.69 GB` unbounded `AssetItem` `QImage` retention at 10,000 assets while preserving decoded thumbnails across pure renames and same-volume moves.
+
+---
+
+## v1.1 vs v1.0 (head-to-head)
+
+Same machine, same 20,000-asset library (421 folders), median of 3 runs. Both builds were compiled from source with the
+same toolchain (MinGW-w64 13, Qt 6.8.3) and run under Wine 9 on a 2-vCPU Linux VM, so absolute numbers are not
+representative of native Windows. The relative differences are what matter.
+
+| Measure | v1.0.0 | v1.1.0 | Notes |
+|---|---:|---:|---|
+| Apply one thumbnail batch (6 results) on the GUI thread | 7.6 ms | < 0.01 ms | v1.0 deep-copied the whole index per batch |
+| Folder click (logic only, excluding paint) | 9.9 ms | 5.3 ms | in-place tree update, deferred `projects.json` write |
+| Directory scan only (20,000 files) | ~260 ms | ~170 ms | parallel walk (2 cores) |
+| Full synchronous rescan incl. header probing | 367 ms | 286 ms | |
+| Folders re-listed for a one-file change | 421 (full rescan) | 1 | incremental reconciliation |
+| Thumbnails decoded again on second launch | all visible | 0 | persistent library cache |
+| Cold open to fully indexed | ~690 ms | ~720 ms | equal within run-to-run noise; window construction dominates |
+
+The comparison harness lives outside the product tree; the in-repo `iao_bench` remains the canonical benchmark.

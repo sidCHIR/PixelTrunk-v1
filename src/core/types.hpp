@@ -35,6 +35,7 @@ enum class ImageFormat : std::uint8_t {
     WEBP,
     BMP,
     GIF,
+    TGA,  // v1.1: Truevision TGA (common for game textures); decoded through the explicit "tga" handler
 };
 
 inline const char* imageFormatLabel(ImageFormat fmt) noexcept {
@@ -44,7 +45,8 @@ inline const char* imageFormatLabel(ImageFormat fmt) noexcept {
         case ImageFormat::WEBP: return "WEBP";
         case ImageFormat::BMP:  return "BMP";
         case ImageFormat::GIF:  return "GIF";
-        default:                return "PNG";
+        case ImageFormat::TGA:  return "TGA";
+        default:                return "IMG";
     }
 }
 
@@ -60,6 +62,7 @@ inline ImageFormat parseImageFormat(std::wstring_view ext_or_name) noexcept {
     if (low == L"webp") return ImageFormat::WEBP;
     if (low == L"bmp") return ImageFormat::BMP;
     if (low == L"gif") return ImageFormat::GIF;
+    if (low == L"tga") return ImageFormat::TGA;
     return ImageFormat::Unknown;
 }
 
@@ -69,6 +72,31 @@ inline bool isSupportedImageExtension(std::wstring_view filename_or_ext) noexcep
                                 ? filename_or_ext
                                 : filename_or_ext.substr(dot + 1);
     return parseImageFormat(ext) != ImageFormat::Unknown;
+}
+
+// TGA has no magic number: accept a header only when every field is in its valid range
+// (image types 1/2/3/9/10/11, sane colour-map and pixel depths, non-zero bounded size).
+inline bool plausibleTgaHeader(const unsigned char* h, std::size_t n, std::uint32_t* w_out = nullptr,
+                               std::uint32_t* h_out = nullptr, bool* alpha_out = nullptr) noexcept {
+    if (n < 18) return false;
+    const unsigned cmap_type = h[1];
+    const unsigned image_type = h[2];
+    const unsigned w = static_cast<unsigned>(h[12]) | (static_cast<unsigned>(h[13]) << 8);
+    const unsigned ht = static_cast<unsigned>(h[14]) | (static_cast<unsigned>(h[15]) << 8);
+    const unsigned bpp = h[16];
+    const unsigned alpha_bits = h[17] & 0x0F;
+    if (cmap_type > 1) return false;
+    if (image_type != 1 && image_type != 2 && image_type != 3 && image_type != 9 && image_type != 10 &&
+        image_type != 11) {
+        return false;
+    }
+    if (bpp != 8 && bpp != 15 && bpp != 16 && bpp != 24 && bpp != 32) return false;
+    if (w == 0 || ht == 0 || w > 16384 || ht > 16384) return false;
+    if ((h[17] & 0xC0) != 0) return false;  // reserved interleave bits
+    if (w_out) *w_out = w;
+    if (h_out) *h_out = ht;
+    if (alpha_out) *alpha_out = (bpp == 32 && alpha_bits > 0) || (bpp == 16 && alpha_bits > 0);
+    return true;
 }
 
 // 128-bit Windows NTFS/ReFS File Identity + Volume Serial + Size + Timestamps

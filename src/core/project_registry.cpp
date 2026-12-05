@@ -46,7 +46,7 @@ bool isDirectoryAccessible(const std::wstring& canonical_dir, std::string* error
 bool isExistingDirectory(const std::wstring& path) {
     const DWORD attrs = GetFileAttributesW(platform::toExtendedPath(path).c_str());
     return attrs != INVALID_FILE_ATTRIBUTES &&
-           !platform::hasReparseAttribute(attrs) &&
+           !platform::pathIsLinkReparse(path, attrs) &&
            (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
 }
 
@@ -247,10 +247,12 @@ bool ProjectRegistry::save(std::string* error_out) {
     root.insert(QStringLiteral("projects"), arr);
 
     const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
-    return platform::atomicWriteFile(
+    const bool ok = platform::atomicWriteFile(
         path_,
         std::string_view(payload.constData(), static_cast<std::size_t>(payload.size())),
         error_out);
+    if (ok) view_dirty_ = false;
+    return ok;
 }
 
 const ProjectEntry* ProjectRegistry::get(std::string_view project_id) const noexcept {
@@ -691,6 +693,31 @@ bool ProjectRegistry::updateView(
     proj->last_source = source.has_value()
                             ? std::optional<std::wstring>(platform::normalizeSeparators(*source))
                             : std::nullopt;
+    return save(error_out);
+}
+
+void ProjectRegistry::updateViewDeferred(
+    std::string_view project_id,
+    std::string_view mode,
+    std::wstring_view folder,
+    const std::optional<std::wstring>& source) {
+    ProjectEntry* proj = getMutable(project_id);
+    if (proj == nullptr) return;
+    const std::string new_mode = (mode == "source") ? "source" : "workspace";
+    const std::wstring new_folder = platform::normalizeSeparators(folder);
+    std::optional<std::wstring> new_source;
+    if (source.has_value()) new_source = platform::normalizeSeparators(*source);
+    if (proj->last_mode == new_mode && proj->last_folder == new_folder && proj->last_source == new_source) {
+        return;
+    }
+    proj->last_mode = new_mode;
+    proj->last_folder = new_folder;
+    proj->last_source = std::move(new_source);
+    view_dirty_ = true;
+}
+
+bool ProjectRegistry::flushPendingView(std::string* error_out) {
+    if (!view_dirty_) return true;
     return save(error_out);
 }
 

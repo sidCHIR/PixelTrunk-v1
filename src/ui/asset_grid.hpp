@@ -116,6 +116,15 @@ signals:
     void newFolderRequested();
     void undoRequested();
     void emptyStateActionTriggered(iao::ui::EmptyStateKind kind);
+    void quickLookRequested();
+    void openExternallyRequested();
+    void revealRequested(iao::AssetId asset_id);
+    void findSimilarRequested(iao::AssetId asset_id);
+    // kind: 0 full path, 1 project-relative path, 2 Godot res:// path, 3 credit line
+    void copyReferenceRequested(int kind);
+    void packInfoRequested(iao::AssetId asset_id);
+    void showOriginRequested(iao::AssetId asset_id);
+    void exportCreditsRequested();
     void externalFilesDropped(const std::vector<std::wstring>& local_paths);
 
     // Query callbacks supplied by MainWindow for accurate context menu enablement

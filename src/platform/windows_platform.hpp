@@ -29,8 +29,23 @@ std::wstring toExtendedPath(std::wstring_view path);
 std::wstring stripExtendedPrefix(std::wstring_view path);
 std::wstring normalizeSeparators(std::wstring_view path);
 
-// Link/reparse-free canonical path resolution & boundary guards
+// Link/reparse-free canonical path resolution & boundary guards.
+//
+// hasReparseAttribute() reports the raw FILE_ATTRIBUTE_REPARSE_POINT bit. That bit is ALSO set on
+// ordinary files and folders that are not links at all: OneDrive / Cloud Files placeholders (including
+// redirected Documents/Desktop folders), Data Deduplication and WOF-compressed files. Safety checks must
+// therefore use the link-aware helpers below, which only refuse name-surrogate reparse points
+// (symlinks, junctions, mount points) and AppExecLinks — the reparse kinds that can redirect a path.
 bool hasReparseAttribute(std::uint32_t win32_attrs) noexcept;
+bool isLinkReparseTag(std::uint32_t reparse_tag) noexcept;
+bool isLinkReparse(std::uint32_t win32_attrs, std::uint32_t reparse_tag) noexcept;
+// Queries the reparse tag only when the reparse bit is set. Fails closed (returns true) when the tag
+// cannot be read, so an unreadable reparse point is still treated as a link.
+bool pathIsLinkReparse(std::wstring_view path, std::uint32_t win32_attrs);
+// Convenience: GetFileAttributesW + pathIsLinkReparse. Returns false for missing paths.
+bool pathIsLink(std::wstring_view path);
+// Cloud placeholder whose bytes are not on this machine (reading it would trigger a download).
+bool isOnlineOnlyPlaceholder(std::uint32_t win32_attrs) noexcept;
 bool verifyNoReparseAncestors(std::wstring_view raw_path, std::string* error_out = nullptr);
 std::optional<std::wstring> canonicalPath(
     std::wstring_view raw_path,
@@ -54,10 +69,19 @@ std::optional<FileIdentity> queryFileIdentity(
 struct DirEntryIdentity {
     std::wstring name;
     FileIdentity identity;
-    bool is_reparse = false;
+    bool is_reparse = false;        // link reparse point (symlink / junction / mount point / AppExecLink)
+    bool online_only = false;       // cloud placeholder whose content is not stored locally
+    std::uint32_t attributes = 0;
+    std::uint32_t reparse_tag = 0;
 };
 
-// Bulk Win32 FileIdExtdDirectoryInfo enumeration (captures 128-bit FileIdentity for all entries in 1 handle open!)
+// Bulk directory enumeration. Uses FileIdExtdDirectoryInfo (128-bit ids) and falls back to
+// FileIdBothDirectoryInfo, then to FindFirstFileExW for filesystems/redirectors that support neither
+// (FAT/exFAT on some drivers, several network and virtual drives). Returns std::nullopt only when the
+// directory itself cannot be opened or listed. Entries whose names differ only by case are all kept.
+std::optional<std::vector<DirEntryIdentity>> enumerateDirectoryEntries(std::wstring_view dir_path);
+
+// Case-folded name -> entry view over enumerateDirectoryEntries (empty map when the directory is unreadable).
 std::unordered_map<std::wstring, DirEntryIdentity> enumerateDirectoryIdentities(std::wstring_view dir_path);
 
 std::optional<std::string> sha256FileHex(

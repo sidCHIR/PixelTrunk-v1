@@ -199,7 +199,50 @@ bool MetadataRepository::ensureMigrated(sqlite3* db, std::string* error_out) {
             return false;
         }
     }
+    if (ver < 3) {
+        if (!migrateToV3(db, error_out) || !execSql(db, "PRAGMA user_version = 3;", error_out)) {
+            return false;
+        }
+    }
     return tx.commit(error_out);
+}
+
+// v3 (PixelTrunk 1.1): Source pack licensing records and Workspace provenance. Purely additive, so v1.0
+// builds keep working on a v3 database (they only check user_version >= 2) and v3 backups restore there.
+bool MetadataRepository::migrateToV3(sqlite3* db, std::string* error_out) {
+    static constexpr const char* kSchemaV3 = R"SQL(
+        CREATE TABLE IF NOT EXISTS source_packs (
+            root_cf TEXT PRIMARY KEY,
+            root TEXT NOT NULL,
+            pack_name TEXT NOT NULL DEFAULT '',
+            creator TEXT NOT NULL DEFAULT '',
+            version TEXT NOT NULL DEFAULT '',
+            url TEXT NOT NULL DEFAULT '',
+            license TEXT NOT NULL DEFAULT '',
+            credit_line TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS asset_origins (
+            asset_path TEXT PRIMARY KEY,
+            asset_path_cf TEXT NOT NULL,
+            source_path TEXT NOT NULL,
+            source_path_cf TEXT NOT NULL DEFAULT '',
+            source_root TEXT NOT NULL DEFAULT '',
+            source_root_cf TEXT NOT NULL DEFAULT '',
+            imported_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_asset_origins_src ON asset_origins(source_path_cf);
+        CREATE INDEX IF NOT EXISTS idx_asset_origins_cf ON asset_origins(asset_path_cf);
+    )SQL";
+    if (!execSql(db, kSchemaV3, error_out)) return false;
+    const std::string now = platform::currentUtcIso8601();
+    ScopedStmt st;
+    if (!st.prepare(db, "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (3, ?);", error_out)) {
+        return false;
+    }
+    st.bindText(1, now);
+    return sqlite3_step(st.stmt) == SQLITE_DONE;
 }
 
 bool MetadataRepository::migrateToV1(sqlite3* db, std::string* error_out) {
@@ -903,6 +946,17 @@ bool MetadataRepository::rekeyAssetPathInTx(
            runUpdate("UPDATE OR IGNORE collection_assets SET asset_path = ? WHERE asset_path = ?;",
                      {new_utf8, temp_p}) &&
            runUpdate("UPDATE OR IGNORE hidden_items SET path = ?, path_cf = ? WHERE path_cf = ?;",
+                     {new_utf8, new_cf, old_cf}) &&
+           // v3 provenance follows the Workspace file, and its reference follows a renamed Source file.
+           runUpdate("UPDATE OR REPLACE asset_origins SET asset_path = ?, asset_path_cf = ? WHERE asset_path_cf = ?;",
+                     {temp_p, temp_p, old_cf}) &&
+           runUpdate("UPDATE OR REPLACE asset_origins SET asset_path = ?, asset_path_cf = ? WHERE asset_path = ?;",
+                     {new_utf8, new_cf, temp_p}) &&
+           runUpdate("UPDATE asset_origins SET source_path = ?, source_path_cf = ? WHERE source_path_cf = ?;",
+                     {new_utf8, new_cf, old_cf}) &&
+           runUpdate("UPDATE asset_origins SET source_root = ?, source_root_cf = ? WHERE source_root_cf = ?;",
+                     {new_utf8, new_cf, old_cf}) &&
+           runUpdate("UPDATE OR REPLACE source_packs SET root = ?, root_cf = ? WHERE root_cf = ?;",
                      {new_utf8, new_cf, old_cf});
 }
 
@@ -973,16 +1027,37 @@ bool MetadataRepository::applyPathUpdates(
                            "SELECT path FROM assets_meta WHERE path_cf LIKE ? "
                            "UNION SELECT asset_path FROM asset_tags WHERE lower(asset_path) LIKE ? "
                            "UNION SELECT asset_path FROM collection_assets WHERE lower(asset_path) LIKE ? "
-                           "UNION SELECT path FROM hidden_items WHERE path_cf LIKE ?;",
+                           "UNION SELECT path FROM hidden_items WHERE path_cf LIKE ? "
+                           "UNION SELECT asset_path FROM asset_origins WHERE asset_path_cf LIKE ? "
+                           "UNION SELECT source_path FROM asset_origins WHERE source_path_cf LIKE ?;",
                            error_out)) {
                 return false;
             }
-            q.bindText(1, pattern);
-            q.bindText(2, pattern);
-            q.bindText(3, pattern);
-            q.bindText(4, pattern);
+            for (int bi = 1; bi <= 6; ++bi) q.bindText(bi, pattern);
             while (sqlite3_step(q.stmt) == SQLITE_ROW) {
                 matched_paths.push_back(q.colText(0));
+            }
+        }
+        // The prefix itself is a key for v3 rows (a pack's Source root, an origin's source_root).
+        {
+            const std::string old_root_utf8 = platform::wideToUtf8(old_pref_w);
+            const std::string new_root_utf8 = platform::wideToUtf8(new_pref_w);
+            ScopedStmt up1;
+            ScopedStmt up2;
+            if (!up1.prepare(db, "UPDATE OR REPLACE source_packs SET root = ?, root_cf = ? WHERE root_cf = ?;", error_out) ||
+                !up2.prepare(db, "UPDATE asset_origins SET source_root = ?, source_root_cf = ? WHERE source_root_cf = ?;",
+                             error_out)) {
+                return false;
+            }
+            up1.bindText(1, new_root_utf8);
+            up1.bindText(2, platform::caseFoldUtf8(new_root_utf8));
+            up1.bindText(3, platform::caseFoldUtf8(old_root_utf8));
+            up2.bindText(1, new_root_utf8);
+            up2.bindText(2, platform::caseFoldUtf8(new_root_utf8));
+            up2.bindText(3, platform::caseFoldUtf8(old_root_utf8));
+            if (sqlite3_step(up1.stmt) != SQLITE_DONE || sqlite3_step(up2.stmt) != SQLITE_DONE) {
+                if (error_out) *error_out = sqlite3_errmsg(db);
+                return false;
             }
         }
         for (const auto& cur_utf8 : matched_paths) {
@@ -1000,6 +1075,146 @@ bool MetadataRepository::applyPathUpdates(
     }
 
     return tx.commit(error_out);
+}
+
+std::vector<SourcePackInfo> MetadataRepository::listSourcePacks(std::string_view project_id, std::string* error_out) {
+    std::vector<SourcePackInfo> out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3* db = openOrGetConnectionLocked(project_id, error_out);
+    if (db == nullptr) return out;
+    ScopedStmt st;
+    if (!st.prepare(db,
+                    "SELECT root, pack_name, creator, version, url, license, credit_line, notes, updated_at "
+                    "FROM source_packs ORDER BY root_cf;",
+                    error_out)) {
+        return out;
+    }
+    while (sqlite3_step(st.stmt) == SQLITE_ROW) {
+        SourcePackInfo p;
+        p.root = platform::utf8ToWide(st.colText(0));
+        p.pack_name = st.colText(1);
+        p.creator = st.colText(2);
+        p.version = st.colText(3);
+        p.url = st.colText(4);
+        p.license = st.colText(5);
+        p.credit_line = st.colText(6);
+        p.notes = st.colText(7);
+        p.updated_at = st.colText(8);
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
+std::optional<SourcePackInfo> MetadataRepository::getSourcePack(
+    std::string_view project_id, std::wstring_view root, std::string* error_out) {
+    const std::wstring root_cf = platform::caseFold(normalizeDbAssetPath(root));
+    for (auto& p : listSourcePacks(project_id, error_out)) {
+        if (platform::caseFold(p.root) == root_cf) return p;
+    }
+    return std::nullopt;
+}
+
+bool MetadataRepository::upsertSourcePack(std::string_view project_id, const SourcePackInfo& info, std::string* error_out) {
+    if (info.root.empty()) {
+        if (error_out) *error_out = "A Source root is required.";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3* db = openOrGetConnectionLocked(project_id, error_out);
+    if (db == nullptr) return false;
+    const std::string root = platform::wideToUtf8(normalizeDbAssetPath(info.root));
+    ScopedStmt st;
+    if (!st.prepare(db,
+                    "INSERT INTO source_packs (root_cf, root, pack_name, creator, version, url, license, credit_line, "
+                    "notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(root_cf) DO UPDATE SET root = excluded.root, pack_name = excluded.pack_name, "
+                    "creator = excluded.creator, version = excluded.version, url = excluded.url, "
+                    "license = excluded.license, credit_line = excluded.credit_line, notes = excluded.notes, "
+                    "updated_at = excluded.updated_at;",
+                    error_out)) {
+        return false;
+    }
+    st.bindText(1, platform::caseFoldUtf8(root));
+    st.bindText(2, root);
+    st.bindText(3, info.pack_name);
+    st.bindText(4, info.creator);
+    st.bindText(5, info.version);
+    st.bindText(6, info.url);
+    st.bindText(7, info.license);
+    st.bindText(8, info.credit_line);
+    st.bindText(9, info.notes);
+    st.bindText(10, platform::currentUtcIso8601());
+    if (sqlite3_step(st.stmt) != SQLITE_DONE) {
+        if (error_out) *error_out = sqlite3_errmsg(db);
+        return false;
+    }
+    return true;
+}
+
+bool MetadataRepository::recordAssetOrigins(
+    std::string_view project_id, const std::vector<AssetOrigin>& origins, std::string* error_out) {
+    if (origins.empty()) return true;
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3* db = openOrGetConnectionLocked(project_id, error_out);
+    if (db == nullptr) return false;
+    TxGuard tx(db);
+    if (!tx.begin(error_out)) return false;
+    ScopedStmt st;
+    if (!st.prepare(db,
+                    "INSERT OR REPLACE INTO asset_origins (asset_path, asset_path_cf, source_path, source_path_cf, "
+                    "source_root, source_root_cf, imported_at) VALUES (?, ?, ?, ?, ?, ?, ?);",
+                    error_out)) {
+        return false;
+    }
+    const std::string now = platform::currentUtcIso8601();
+    for (const auto& o : origins) {
+        const std::string ap = platform::wideToUtf8(normalizeDbAssetPath(o.asset_path));
+        sqlite3_reset(st.stmt);
+        st.bindText(1, ap);
+        st.bindText(2, platform::caseFoldUtf8(ap));
+        const std::string sp = platform::wideToUtf8(normalizeDbAssetPath(o.source_path));
+        const std::string sr = o.source_root.empty() ? std::string{} : platform::wideToUtf8(normalizeDbAssetPath(o.source_root));
+        st.bindText(3, sp);
+        st.bindText(4, platform::caseFoldUtf8(sp));
+        st.bindText(5, sr);
+        st.bindText(6, platform::caseFoldUtf8(sr));
+        st.bindText(7, o.imported_at.empty() ? now : o.imported_at);
+        if (sqlite3_step(st.stmt) != SQLITE_DONE) {
+            if (error_out) *error_out = sqlite3_errmsg(db);
+            return false;
+        }
+    }
+    return tx.commit(error_out);
+}
+
+std::unordered_map<std::wstring, AssetOrigin> MetadataRepository::getAssetOriginsMap(
+    std::string_view project_id, std::string* error_out) {
+    std::unordered_map<std::wstring, AssetOrigin> out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3* db = openOrGetConnectionLocked(project_id, error_out);
+    if (db == nullptr) return out;
+    ScopedStmt st;
+    if (!st.prepare(db, "SELECT asset_path, asset_path_cf, source_path, source_root, imported_at FROM asset_origins;",
+                    error_out)) {
+        return out;
+    }
+    while (sqlite3_step(st.stmt) == SQLITE_ROW) {
+        AssetOrigin o;
+        o.asset_path = platform::utf8ToWide(st.colText(0));
+        o.source_path = platform::utf8ToWide(st.colText(2));
+        o.source_root = platform::utf8ToWide(st.colText(3));
+        o.imported_at = st.colText(4);
+        out.emplace(platform::utf8ToWide(st.colText(1)), std::move(o));
+    }
+    return out;
+}
+
+std::optional<AssetOrigin> MetadataRepository::getAssetOrigin(
+    std::string_view project_id, std::wstring_view asset_path, std::string* error_out) {
+    const std::wstring key = platform::caseFold(normalizeDbAssetPath(asset_path));
+    auto all = getAssetOriginsMap(project_id, error_out);
+    if (auto it = all.find(key); it != all.end()) return it->second;
+    return std::nullopt;
 }
 
 bool MetadataRepository::backupProjectDb(

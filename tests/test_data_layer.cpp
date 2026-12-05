@@ -132,7 +132,7 @@ private slots:
 
         const std::string pid = "proj-123";
         std::string err;
-        QCOMPARE(repo.schemaVersion(pid, &err), 2);
+        QCOMPARE(repo.schemaVersion(pid, &err), MetadataRepository::kCurrentSchemaVersion);
 
         const std::wstring a1 = (base / L"ws" / L"hero.png").wstring();
         const std::wstring a2 = (base / L"ws" / L"boss.png").wstring();
@@ -200,7 +200,7 @@ private slots:
         }
 
         QVERIFY2(repo.restoreProjectDb(pid, v1_bak, &err), err.c_str());
-        QCOMPARE(repo.schemaVersion(pid, &err), 2);  // Auto-upgraded to v2!
+        QCOMPARE(repo.schemaVersion(pid, &err), MetadataRepository::kCurrentSchemaVersion);  // v1 backup auto-upgraded to current
         QCOMPARE(repo.listCollections(pid, &err).size(), std::size_t(1));
     }
 

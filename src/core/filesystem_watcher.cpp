@@ -12,6 +12,7 @@
 
 #include <QMetaObject>
 
+#include <algorithm>
 #include <memory>
 
 namespace iao {
@@ -70,8 +71,15 @@ void FilesystemWatcher::setWatchRoots(const std::vector<std::wstring>& roots) {
     std::vector<std::wstring> clean;
     clean.reserve(roots.size());
     for (const auto& r : roots) {
-        auto c = platform::canonicalPath(r, true);
-        if (!c.has_value()) continue;
+        std::string canon_err;
+        auto c = platform::canonicalPath(r, true, &canon_err);
+        if (!c.has_value()) {
+            // Keep currently-missing roots (unplugged drive, offline share) so the worker can re-arm them
+            // when they return; never watch through a link.
+            if (canon_err.find("reparse") != std::string::npos) continue;
+            c = platform::normalizeSeparators(r);
+            if (c->empty()) continue;
+        }
         const bool dup = std::any_of(clean.begin(), clean.end(), [&](const std::wstring& ex) {
             return platform::equalsOrdinalIgnoreCase(ex, *c);
         });
@@ -205,44 +213,106 @@ void FilesystemWatcher::workerLoop() {
     };
 
     std::vector<std::unique_ptr<RootWatch>> watches;
+    // Roots that are desired but could not be opened (unplugged drive, deleted folder, offline share).
+    std::vector<std::wstring> missing_roots;
 
-    auto rebuildWatches = [&]() {
-        watches.clear();
-        std::vector<std::wstring> roots_snapshot;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            roots_snapshot = desired_roots_;
+    auto openWatch = [&](const std::wstring& root) -> std::unique_ptr<RootWatch> {
+        const std::wstring ext = platform::toExtendedPath(root);
+        HANDLE dh = CreateFileW(
+            ext.c_str(),
+            FILE_LIST_DIRECTORY,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED | FILE_FLAG_OPEN_REPARSE_POINT,
+            nullptr);
+        if (dh == INVALID_HANDLE_VALUE) return nullptr;
+
+        BY_HANDLE_FILE_INFORMATION bhfi{};
+        if (GetFileInformationByHandle(dh, &bhfi) && platform::pathIsLinkReparse(root, bhfi.dwFileAttributes)) {
+            CloseHandle(dh);
+            return nullptr;
         }
-        for (const auto& root : roots_snapshot) {
-            const std::wstring ext = platform::toExtendedPath(root);
-            HANDLE dh = CreateFileW(
-                ext.c_str(),
-                FILE_LIST_DIRECTORY,
-                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                nullptr,
-                OPEN_EXISTING,
-                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED | FILE_FLAG_OPEN_REPARSE_POINT,
-                nullptr);
-            if (dh == INVALID_HANDLE_VALUE) continue;
-
-            BY_HANDLE_FILE_INFORMATION bhfi{};
-            if (GetFileInformationByHandle(dh, &bhfi) && platform::hasReparseAttribute(bhfi.dwFileAttributes)) {
-                CloseHandle(dh);
-                continue;
-            }
-
-            auto rw = std::make_unique<RootWatch>();
-            rw->root_path = root;
-            rw->dir_handle = dh;
-            rw->io_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-            if (rw->io_event != nullptr && rw->arm()) {
-                watches.push_back(std::move(rw));
-            }
-        }
+        auto rw = std::make_unique<RootWatch>();
+        rw->root_path = root;
+        rw->dir_handle = dh;
+        rw->io_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (rw->io_event == nullptr || !rw->arm()) return nullptr;
+        return rw;
     };
 
-    rebuildWatches();
+    auto postBatch = [&](QStringList batch, bool overflow) {
+        if (batch.isEmpty() && !overflow) return;
+        QMetaObject::invokeMethod(
+            this,
+            [this, batch = std::move(batch), overflow]() { onRawBatchFromWorker(batch, overflow); },
+            Qt::QueuedConnection);
+    };
 
+    // Incremental: keeps healthy watches (no event gap), opens new/missing roots, drops removed ones.
+    // Returns roots that became watchable again so the UI can rescan them.
+    auto syncWatches = [&]() -> QStringList {
+        std::vector<std::wstring> desired;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            desired = desired_roots_;
+        }
+        watches.erase(std::remove_if(watches.begin(), watches.end(),
+                                     [&](const std::unique_ptr<RootWatch>& w) {
+                                         return std::none_of(desired.begin(), desired.end(), [&](const std::wstring& d) {
+                                             return platform::equalsOrdinalIgnoreCase(d, w->root_path);
+                                         });
+                                     }),
+                      watches.end());
+        QStringList recovered;
+        std::vector<std::wstring> still_missing;
+        for (const auto& root : desired) {
+            const bool have = std::any_of(watches.begin(), watches.end(), [&](const std::unique_ptr<RootWatch>& w) {
+                return platform::equalsOrdinalIgnoreCase(w->root_path, root);
+            });
+            if (have) continue;
+            if (auto rw = openWatch(root)) {
+                const bool was_missing = std::any_of(missing_roots.begin(), missing_roots.end(), [&](const std::wstring& m) {
+                    return platform::equalsOrdinalIgnoreCase(m, root);
+                });
+                if (was_missing) recovered.append(QString::fromStdWString(root));
+                watches.push_back(std::move(rw));
+            } else {
+                still_missing.push_back(root);
+            }
+        }
+        missing_roots = std::move(still_missing);
+        return recovered;
+    };
+
+    syncWatches();
+
+    // Missing roots are retried with exponential backoff (4 s .. 60 s): opening an offline network path
+    // can block for many seconds, and a permanently deleted Source should not cost anything.
+    constexpr DWORD kRetryMinMs = 4000;
+    constexpr DWORD kRetryMaxMs = 60000;
+    // Watched roots are also health-checked: a deleted folder, an offline share or some redirectors never
+    // complete the pending ReadDirectoryChangesW, which would otherwise leave a dead watch forever.
+    constexpr DWORD kHealthCheckMs = 5000;
+    DWORD retry_ms = kRetryMinMs;
+    ULONGLONG last_retry_tick = GetTickCount64();
+    auto healthCheck = [&]() {
+        QStringList gone;
+        for (auto it = watches.begin(); it != watches.end();) {
+            const DWORD attrs = GetFileAttributesW(platform::toExtendedPath((*it)->root_path).c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                gone.append(QString::fromStdWString((*it)->root_path));
+                missing_roots.push_back((*it)->root_path);
+                it = watches.erase(it);  // closes the handle, letting a delete-pending folder go away
+            } else {
+                ++it;
+            }
+        }
+        if (!gone.isEmpty()) {
+            retry_ms = kRetryMinMs;
+            postBatch(std::move(gone), true);
+        }
+    };
     while (!stopping_.load(std::memory_order_acquire)) {
         std::vector<HANDLE> wait_handles;
         wait_handles.reserve(2 + watches.size());
@@ -256,13 +326,32 @@ void FilesystemWatcher::workerLoop() {
             static_cast<DWORD>(wait_handles.size()),
             wait_handles.data(),
             FALSE,
-            INFINITE);
+            kHealthCheckMs);
 
         if (res == WAIT_OBJECT_0 || stopping_.load(std::memory_order_acquire)) {
             break;
         }
-        if (res == WAIT_OBJECT_0 + 1) {
-            rebuildWatches();
+        if (res == WAIT_OBJECT_0 + 1 || res == WAIT_TIMEOUT) {
+            if (res == WAIT_TIMEOUT) {
+                healthCheck();
+                // Missing roots are retried on their own (backed-off) schedule.
+                if (!missing_roots.empty() && GetTickCount64() - last_retry_tick < retry_ms) continue;
+            }
+            last_retry_tick = GetTickCount64();
+            QStringList recovered = syncWatches();
+            if (res == WAIT_OBJECT_0 + 1 || !recovered.isEmpty()) {
+                retry_ms = kRetryMinMs;
+            } else {
+                retry_ms = std::min(retry_ms * 2, kRetryMaxMs);
+            }
+            if (!recovered.isEmpty()) postBatch(std::move(recovered), true);
+            continue;
+        }
+        if (res == WAIT_FAILED) {
+            // Never let the watcher thread die silently: rebuild from scratch after a short pause.
+            Sleep(250);
+            watches.clear();
+            syncWatches();
             continue;
         }
         if (res >= WAIT_OBJECT_0 + 2 && res < WAIT_OBJECT_0 + 2 + watches.size()) {
@@ -274,11 +363,10 @@ void FilesystemWatcher::workerLoop() {
             bool overflow = false;
 
             if (!ok) {
-                const DWORD err = GetLastError();
-                if (err == ERROR_NOTIFY_ENUM_DIR) {
-                    overflow = true;
-                    batch.append(QString::fromStdWString(rw.root_path));
-                }
+                // ERROR_NOTIFY_ENUM_DIR (buffer overflow), ERROR_ACCESS_DENIED (root deleted),
+                // ERROR_NETNAME_DELETED (share/drive gone): all require a rescan of this root.
+                overflow = true;
+                batch.append(QString::fromStdWString(rw.root_path));
             } else if (bytes_transferred == 0) {
                 overflow = true;
                 batch.append(QString::fromStdWString(rw.root_path));
@@ -300,19 +388,15 @@ void FilesystemWatcher::workerLoop() {
             }
 
             if (!rw.arm()) {
+                // The root vanished or its volume went away. Track it as missing so it is re-armed as soon
+                // as it comes back, instead of being unwatched for the rest of the session.
+                missing_roots.push_back(rw.root_path);
+                retry_ms = kRetryMinMs;
+                if (batch.isEmpty()) batch.append(QString::fromStdWString(rw.root_path));
+                overflow = true;
                 watches.erase(watches.begin() + static_cast<std::ptrdiff_t>(idx));
             }
-
-            if (!batch.isEmpty() || overflow) {
-                QMetaObject::invokeMethod(
-                    this,
-                    [this, batch = std::move(batch), overflow]() {
-                        onRawBatchFromWorker(batch, overflow);
-                    },
-                    Qt::QueuedConnection);
-            }
-        } else {
-            break;
+            postBatch(std::move(batch), overflow);
         }
     }
 }

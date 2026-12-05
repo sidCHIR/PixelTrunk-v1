@@ -1,0 +1,551 @@
+#include "ui/quick_look.hpp"
+
+#include "core/thumbnail_pipeline.hpp"
+#include "platform/windows_platform.hpp"
+#include "ui/icons.hpp"
+
+#include <QBuffer>
+#include <QCloseEvent>
+#include <QFile>
+#include <QHBoxLayout>
+#include <QImageReader>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QMetaObject>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPushButton>
+#include <QSpinBox>
+#include <QToolButton>
+#include <QVBoxLayout>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <cmath>
+#include <thread>
+
+namespace iao::ui {
+
+namespace {
+constexpr int kMaxPreviewSide = 4096;
+constexpr qint64 kMaxGifBytes = 64LL * 1024 * 1024;
+constexpr int kMaxGifFrames = 600;
+constexpr qint64 kMaxGifPixelBytes = 512LL * 1024 * 1024;
+constexpr int kZoomSteps[] = {1, 2, 3, 4, 6, 8, 12, 16};
+}  // namespace
+
+QuickLookFrames decodeForQuickLook(const std::wstring& path) {
+    QuickLookFrames out;
+    // Animated GIFs: decode every frame through the explicit "gif" handler (no content sniffing).
+    {
+        QFile f(QString::fromStdWString(platform::toExtendedPath(path)));
+        if (f.open(QIODevice::ReadOnly)) {
+            const QByteArray head = f.peek(6);
+            if (head.startsWith("GIF87a") || head.startsWith("GIF89a")) {
+                if (f.size() > kMaxGifBytes) {
+                    out.error = "GIF is too large to preview";
+                    return out;
+                }
+                QByteArray bytes = f.readAll();
+                QBuffer buf(&bytes);
+                buf.open(QIODevice::ReadOnly);
+                QImageReader reader(&buf, "gif");
+                reader.setDecideFormatFromContent(false);
+                const QSize sz = reader.size();
+                if (sz.isValid() && (sz.width() > kMaxPreviewSide || sz.height() > kMaxPreviewSide)) {
+                    out.error = "GIF dimensions exceed preview limits";
+                    return out;
+                }
+                qint64 pixel_bytes = 0;
+                while (static_cast<int>(out.frames.size()) < kMaxGifFrames) {
+                    QImage frame = reader.read();
+                    if (frame.isNull()) break;
+                    pixel_bytes += frame.sizeInBytes();
+                    if (pixel_bytes > kMaxGifPixelBytes) break;
+                    out.frames.push_back(frame.convertToFormat(QImage::Format_ARGB32_Premultiplied));
+                    const int d = reader.nextImageDelay();
+                    out.delays_ms.push_back(d >= 20 ? d : 100);
+                    if (!reader.canRead()) break;
+                }
+                if (!out.frames.empty()) {
+                    out.orig_width = static_cast<std::uint32_t>(out.frames.front().width());
+                    out.orig_height = static_cast<std::uint32_t>(out.frames.front().height());
+                    if (out.frames.size() == 1) out.delays_ms.clear();
+                    return out;
+                }
+                out.frames.clear();
+                out.delays_ms.clear();
+            }
+        }
+    }
+    ThumbnailRequest req;
+    req.path = path;
+    req.bucket_px = kMaxPreviewSide;
+    if (auto id = platform::queryFileIdentity(path)) {
+        req.identity = *id;
+        req.size_bytes = id->size_bytes;
+    }
+    auto item = ThumbnailPipeline::decodeThumbnailSafe(req);
+    if (item.decode_failed || item.image.isNull()) {
+        out.error = item.error_text.empty() ? "Cannot decode image" : item.error_text;
+        return out;
+    }
+    out.orig_width = item.orig_width;
+    out.orig_height = item.orig_height;
+    out.frames.push_back(std::move(item.image));
+    return out;
+}
+
+std::vector<QImage> sliceSpriteSheet(const QImage& sheet, int frame_w, int frame_h, int spacing, int margin) {
+    std::vector<QImage> frames;
+    if (sheet.isNull() || frame_w <= 0 || frame_h <= 0) return frames;
+    const int step_x = frame_w + std::max(0, spacing);
+    const int step_y = frame_h + std::max(0, spacing);
+    for (int y = std::max(0, margin); y + frame_h <= sheet.height(); y += step_y) {
+        for (int x = std::max(0, margin); x + frame_w <= sheet.width(); x += step_x) {
+            frames.push_back(sheet.copy(x, y, frame_w, frame_h));
+            if (frames.size() >= 4096) return frames;
+        }
+    }
+    // Trailing empty cells (partially filled last row) would show as blank frames.
+    auto isEmpty = [](const QImage& f) {
+        if (!f.hasAlphaChannel()) return false;
+        const QImage a = f.convertToFormat(QImage::Format_ARGB32);
+        for (int y = 0; y < a.height(); ++y) {
+            const QRgb* row = reinterpret_cast<const QRgb*>(a.constScanLine(y));
+            for (int x = 0; x < a.width(); ++x) {
+                if (qAlpha(row[x]) != 0) return false;
+            }
+        }
+        return true;
+    };
+    while (frames.size() > 1 && isEmpty(frames.back())) frames.pop_back();
+    return frames;
+}
+
+QSize guessFrameSize(const QImage& sheet) {
+    if (sheet.isNull()) return {};
+    const int w = sheet.width();
+    const int h = sheet.height();
+    if (w > h && h > 0 && w % h == 0) return {h, h};  // horizontal strip of square frames
+    if (h > w && w > 0 && h % w == 0) return {w, w};  // vertical strip
+    for (int cell : {64, 48, 32, 24, 16}) {          // common grid sizes
+        if (w % cell == 0 && h % cell == 0 && w / cell >= 2) return {cell, cell};
+    }
+    return {w, h};
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Canvas
+// ---------------------------------------------------------------------------------------------------------
+QuickLookCanvas::QuickLookCanvas(QWidget* parent) : QWidget(parent) {
+    setMinimumSize(320, 240);
+    setFocusPolicy(Qt::NoFocus);
+    setMouseTracking(false);
+    connect(&timer_, &QTimer::timeout, this, &QuickLookCanvas::advance);
+}
+
+void QuickLookCanvas::setTokens(const ThemeTokens& tokens) {
+    tokens_ = tokens;
+    update();
+}
+
+void QuickLookCanvas::setFrames(std::vector<QImage> frames, std::vector<int> delays_ms) {
+    frames_ = std::move(frames);
+    delays_ = std::move(delays_ms);
+    frame_ = 0;
+    message_.clear();
+    pan_ = {};
+    if (frames_.size() <= 1) setPlaying(false);
+    emit frameChanged(frame_, frameCount());
+    update();
+}
+
+void QuickLookCanvas::clear(const QString& message) {
+    frames_.clear();
+    delays_.clear();
+    frame_ = 0;
+    message_ = message;
+    setPlaying(false);
+    update();
+}
+
+const QImage& QuickLookCanvas::currentImage() const {
+    static const QImage kEmpty;
+    if (frames_.empty()) return kEmpty;
+    return frames_[static_cast<std::size_t>(std::clamp(frame_, 0, frameCount() - 1))];
+}
+
+void QuickLookCanvas::setZoom(int zoom) {
+    zoom_ = std::clamp(zoom, 0, 16);
+    pan_ = {};
+    emit zoomChanged(zoom_);
+    update();
+}
+
+void QuickLookCanvas::setBackground(Background bg) {
+    bg_ = bg;
+    update();
+}
+
+void QuickLookCanvas::setFps(int fps) {
+    fps_ = std::clamp(fps, 1, 60);
+    if (playing_ && delays_.empty()) timer_.start(1000 / fps_);
+}
+
+void QuickLookCanvas::setPlaying(bool playing) {
+    playing_ = playing && frames_.size() > 1;
+    if (!playing_) {
+        timer_.stop();
+        return;
+    }
+    const int interval = delays_.empty() ? 1000 / fps_ : delays_[static_cast<std::size_t>(frame_) % delays_.size()];
+    timer_.start(interval);
+}
+
+void QuickLookCanvas::advance() {
+    if (frames_.size() <= 1) return;
+    frame_ = (frame_ + 1) % frameCount();
+    if (!delays_.empty()) timer_.start(delays_[static_cast<std::size_t>(frame_) % delays_.size()]);
+    emit frameChanged(frame_, frameCount());
+    update();
+}
+
+void QuickLookCanvas::paintEvent(QPaintEvent*) {
+    QPainter p(this);
+    const QRectF r = rect();
+    switch (bg_) {
+        case Background::Checker:
+            drawCheckerboard(&p, r, QColor(tokens_.checker_a.isEmpty() ? QStringLiteral("#2a2d33") : tokens_.checker_a),
+                             QColor(tokens_.checker_b.isEmpty() ? QStringLiteral("#22252a") : tokens_.checker_b), 12);
+            break;
+        case Background::Dark: p.fillRect(r, QColor(18, 18, 20)); break;
+        case Background::Light: p.fillRect(r, QColor(240, 240, 236)); break;
+        case Background::Custom: p.fillRect(r, custom_bg_); break;
+    }
+    const QImage& img = currentImage();
+    if (img.isNull()) {
+        p.setPen(QColor(tokens_.text_muted.isEmpty() ? QStringLiteral("#9aa0a6") : tokens_.text_muted));
+        p.drawText(r, Qt::AlignCenter, message_.isEmpty() ? QStringLiteral("Loading…") : message_);
+        return;
+    }
+    double scale = 1.0;
+    if (zoom_ <= 0) {
+        const double fit = std::min((r.width() - 32) / img.width(), (r.height() - 32) / img.height());
+        // Pixel art reads best at integer scales; fall back to fractional only when shrinking.
+        scale = fit >= 1.0 ? std::floor(fit) : fit;
+    } else {
+        scale = zoom_;
+    }
+    const QSizeF dst_sz(img.width() * scale, img.height() * scale);
+    const QPointF top_left(r.center().x() - dst_sz.width() / 2 + pan_.x(), r.center().y() - dst_sz.height() / 2 + pan_.y());
+    p.setRenderHint(QPainter::SmoothPixmapTransform, scale < 1.0);  // nearest-neighbour when enlarging
+    p.drawImage(QRectF(top_left, dst_sz), img);
+}
+
+void QuickLookCanvas::wheelEvent(QWheelEvent* e) {
+    const int dir = e->angleDelta().y() > 0 ? 1 : -1;
+    int cur = zoom_;
+    if (cur <= 0) {
+        const QImage& img = currentImage();
+        cur = img.isNull() ? 1 : std::max(1, static_cast<int>(std::floor(std::min(
+                                             (width() - 32.0) / img.width(), (height() - 32.0) / img.height()))));
+    }
+    const auto* it = std::find(std::begin(kZoomSteps), std::end(kZoomSteps), cur);
+    std::ptrdiff_t idx = (it == std::end(kZoomSteps)) ? 0 : (it - std::begin(kZoomSteps));
+    idx = std::clamp<std::ptrdiff_t>(idx + dir, 0, static_cast<std::ptrdiff_t>(std::size(kZoomSteps)) - 1);
+    setZoom(kZoomSteps[idx]);
+    e->accept();
+}
+
+void QuickLookCanvas::mousePressEvent(QMouseEvent* e) {
+    if (e->button() == Qt::LeftButton) {
+        dragging_ = true;
+        drag_origin_ = e->position().toPoint();
+        setCursor(Qt::ClosedHandCursor);
+    }
+}
+
+void QuickLookCanvas::mouseMoveEvent(QMouseEvent* e) {
+    if (!dragging_) return;
+    const QPoint now = e->position().toPoint();
+    pan_ += QPointF(now - drag_origin_);
+    drag_origin_ = now;
+    update();
+}
+
+void QuickLookCanvas::mouseReleaseEvent(QMouseEvent*) {
+    dragging_ = false;
+    unsetCursor();
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Dialog
+// ---------------------------------------------------------------------------------------------------------
+QuickLookDialog::QuickLookDialog(QWidget* parent) : QDialog(parent) {
+    setObjectName(QStringLiteral("QuickLook"));
+    setWindowTitle(QStringLiteral("Quick Look"));
+    setModal(false);
+    resize(960, 720);
+
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    auto* top = new QWidget(this);
+    top->setObjectName(QStringLiteral("QuickLookBar"));
+    auto* tl = new QHBoxLayout(top);
+    tl->setContentsMargins(12, 8, 12, 8);
+    tl->setSpacing(6);
+    title_ = new QLabel(top);
+    QFont tf = title_->font();
+    tf.setWeight(QFont::DemiBold);
+    title_->setFont(tf);
+    info_ = new QLabel(top);
+    info_->setProperty("role", QStringLiteral("muted"));
+    tl->addWidget(title_);
+    tl->addSpacing(8);
+    tl->addWidget(info_, 1);
+
+    auto mkBtn = [&](const QString& text, const QString& tip) {
+        auto* b = new QPushButton(text, top);
+        b->setToolTip(tip);
+        b->setFocusPolicy(Qt::NoFocus);
+        b->setCheckable(true);
+        tl->addWidget(b);
+        return b;
+    };
+    btn_fit_ = mkBtn(QStringLiteral("Fit"), QStringLiteral("Fit to window (0)"));
+    btn_1x_ = mkBtn(QStringLiteral("1×"), QStringLiteral("Actual size (1)"));
+    btn_2x_ = mkBtn(QStringLiteral("2×"), QStringLiteral("2× nearest-neighbour (2)"));
+    btn_4x_ = mkBtn(QStringLiteral("4×"), QStringLiteral("4× nearest-neighbour (3)"));
+    btn_8x_ = mkBtn(QStringLiteral("8×"), QStringLiteral("8× nearest-neighbour (4)"));
+    btn_bg_ = new QPushButton(QStringLiteral("Background"), top);
+    btn_bg_->setToolTip(QStringLiteral("Cycle background: checker / dark / light / custom (B)"));
+    btn_bg_->setFocusPolicy(Qt::NoFocus);
+    tl->addWidget(btn_bg_);
+    btn_sheet_ = mkBtn(QStringLiteral("Sprite sheet"), QStringLiteral("Animate as a sprite sheet (A)"));
+    root->addWidget(top);
+
+    sheet_bar_ = new QWidget(this);
+    sheet_bar_->setObjectName(QStringLiteral("QuickLookSheetBar"));
+    auto* sl = new QHBoxLayout(sheet_bar_);
+    sl->setContentsMargins(12, 4, 12, 6);
+    sl->setSpacing(6);
+    btn_play_ = new QToolButton(sheet_bar_);
+    btn_play_->setToolTip(QStringLiteral("Play / pause (P)"));
+    btn_play_->setFocusPolicy(Qt::NoFocus);
+    auto mkSpin = [&](const QString& label, int lo, int hi, int val) {
+        auto* l = new QLabel(label, sheet_bar_);
+        auto* s = new QSpinBox(sheet_bar_);
+        s->setRange(lo, hi);
+        s->setValue(val);
+        s->setFocusPolicy(Qt::ClickFocus);
+        sl->addWidget(l);
+        sl->addWidget(s);
+        return s;
+    };
+    sl->addWidget(btn_play_);
+    spin_fw_ = mkSpin(QStringLiteral("Frame W"), 1, 4096, 32);
+    spin_fh_ = mkSpin(QStringLiteral("H"), 1, 4096, 32);
+    spin_fps_ = mkSpin(QStringLiteral("FPS"), 1, 60, 8);
+    frame_lbl_ = new QLabel(sheet_bar_);
+    frame_lbl_->setProperty("role", QStringLiteral("muted"));
+    sl->addSpacing(8);
+    sl->addWidget(frame_lbl_);
+    sl->addStretch(1);
+    root->addWidget(sheet_bar_);
+    sheet_bar_->setVisible(false);
+
+    canvas_ = new QuickLookCanvas(this);
+    root->addWidget(canvas_, 1);
+
+    connect(btn_fit_, &QPushButton::clicked, this, [this]() { canvas_->setZoom(0); });
+    connect(btn_1x_, &QPushButton::clicked, this, [this]() { canvas_->setZoom(1); });
+    connect(btn_2x_, &QPushButton::clicked, this, [this]() { canvas_->setZoom(2); });
+    connect(btn_4x_, &QPushButton::clicked, this, [this]() { canvas_->setZoom(4); });
+    connect(btn_8x_, &QPushButton::clicked, this, [this]() { canvas_->setZoom(8); });
+    connect(canvas_, &QuickLookCanvas::zoomChanged, this, [this](int z) {
+        btn_fit_->setChecked(z == 0);
+        btn_1x_->setChecked(z == 1);
+        btn_2x_->setChecked(z == 2);
+        btn_4x_->setChecked(z == 4);
+        btn_8x_->setChecked(z == 8);
+    });
+    connect(btn_bg_, &QPushButton::clicked, this, [this]() {
+        const int next = (static_cast<int>(canvas_->background()) + 1) % 4;
+        canvas_->setBackground(static_cast<QuickLookCanvas::Background>(next));
+    });
+    connect(btn_sheet_, &QPushButton::toggled, this, [this](bool) { applySheetMode(); });
+    connect(spin_fw_, &QSpinBox::valueChanged, this, [this](int) { applySheetMode(); });
+    connect(spin_fh_, &QSpinBox::valueChanged, this, [this](int) { applySheetMode(); });
+    connect(spin_fps_, &QSpinBox::valueChanged, this, [this](int v) { canvas_->setFps(v); });
+    connect(btn_play_, &QToolButton::clicked, this, [this]() {
+        canvas_->setPlaying(!canvas_->isPlaying());
+        syncLabels();
+    });
+    connect(canvas_, &QuickLookCanvas::frameChanged, this, [this](int i, int n) {
+        frame_lbl_->setText(n > 1 ? QStringLiteral("Frame %1 / %2").arg(i + 1).arg(n) : QString());
+    });
+    canvas_->setZoom(0);
+    loader_ = std::thread(&QuickLookDialog::loaderLoop, this);
+}
+
+QuickLookDialog::~QuickLookDialog() {
+    {
+        std::lock_guard lk(loader_mutex_);
+        loader_stop_ = true;
+    }
+    loader_cv_.notify_all();
+    if (loader_.joinable()) loader_.join();
+}
+
+void QuickLookDialog::loaderLoop() {
+    std::uint64_t done_epoch = 0;
+    while (true) {
+        std::wstring path;
+        std::uint64_t epoch = 0;
+        {
+            std::unique_lock lk(loader_mutex_);
+            loader_cv_.wait(lk, [&] { return loader_stop_ || loader_epoch_ != done_epoch; });
+            if (loader_stop_) return;
+            path = loader_path_;
+            epoch = loader_epoch_;
+        }
+        QuickLookFrames frames = decodeForQuickLook(path);
+        done_epoch = epoch;
+        QMetaObject::invokeMethod(
+            this, [this, epoch, frames = std::move(frames)]() mutable { onFramesLoaded(epoch, std::move(frames)); },
+            Qt::QueuedConnection);
+    }
+}
+
+void QuickLookDialog::onFramesLoaded(std::uint64_t epoch, QuickLookFrames frames) {
+    if (epoch != requested_epoch_) return;  // superseded by a newer selection
+    loading_ = false;
+    if (frames.frames.empty()) {
+        canvas_->clear(QString::fromStdString(frames.error));
+        syncLabels();
+        return;
+    }
+    if (frames.frames.size() > 1) {
+        gif_frames_ = std::move(frames.frames);
+        gif_delays_ = std::move(frames.delays_ms);
+    } else {
+        still_ = frames.frames.front();
+        const QSize guess = guessFrameSize(still_);
+        QSignalBlocker b1(spin_fw_);
+        QSignalBlocker b2(spin_fh_);
+        spin_fw_->setValue(guess.width());
+        spin_fh_->setValue(guess.height());
+    }
+    applySheetMode();
+}
+
+void QuickLookDialog::setTokens(const ThemeTokens& tokens) {
+    tokens_ = tokens;
+    canvas_->setTokens(tokens);
+    btn_play_->setIcon(renderIcon(canvas_->isPlaying() ? QStringLiteral("pause") : QStringLiteral("play"), 14,
+                                  tokens_.icon_secondary.isEmpty() ? QStringLiteral("#c8ccd2") : tokens_.icon_secondary));
+}
+
+void QuickLookDialog::showSequence(std::vector<AssetEntry> sequence, int index) {
+    sequence_ = std::move(sequence);
+    index_ = std::clamp(index, 0, std::max(0, static_cast<int>(sequence_.size()) - 1));
+    loadCurrent();
+    if (!isVisible()) show();
+    raise();
+    activateWindow();
+}
+
+void QuickLookDialog::loadCurrent() {
+    if (sequence_.empty()) {
+        canvas_->clear(QStringLiteral("Nothing selected"));
+        return;
+    }
+    const AssetEntry& a = sequence_[static_cast<std::size_t>(index_)];
+    still_ = QImage{};
+    gif_frames_.clear();
+    gif_delays_.clear();
+    canvas_->clear(a.online_only ? QStringLiteral("Downloading cloud file…") : QStringLiteral("Loading…"));
+    loading_ = true;
+    syncLabels();
+    emit currentAssetChanged(a.id);
+
+    {
+        std::lock_guard lk(loader_mutex_);
+        loader_path_ = a.path;
+        requested_epoch_ = ++loader_epoch_;
+    }
+    loader_cv_.notify_one();
+}
+
+void QuickLookDialog::applySheetMode() {
+    const bool is_gif = !gif_frames_.empty();
+    const bool sheet = btn_sheet_->isChecked() && !still_.isNull();
+    sheet_bar_->setVisible(sheet || is_gif);
+    spin_fw_->setEnabled(sheet);
+    spin_fh_->setEnabled(sheet);
+    spin_fps_->setEnabled(sheet);
+    if (is_gif) {
+        canvas_->setFrames(gif_frames_, gif_delays_);
+        canvas_->setPlaying(true);
+    } else if (sheet) {
+        canvas_->setFrames(sliceSpriteSheet(still_, spin_fw_->value(), spin_fh_->value()), {});
+        canvas_->setFps(spin_fps_->value());
+        canvas_->setPlaying(true);
+    } else if (!still_.isNull()) {
+        canvas_->setFrames({still_}, {});
+    }
+    syncLabels();
+}
+
+void QuickLookDialog::syncLabels() {
+    if (sequence_.empty()) return;
+    const AssetEntry& a = sequence_[static_cast<std::size_t>(index_)];
+    title_->setText(QString::fromStdWString(a.name));
+    const std::uint32_t w = a.width.load();
+    const std::uint32_t h = a.height.load();
+    QString dims = (w > 0 && h > 0) ? QStringLiteral("%1 × %2 px").arg(w).arg(h) : QString();
+    info_->setText(QStringLiteral("%1   %2 of %3").arg(dims).arg(index_ + 1).arg(sequence_.size()));
+    btn_play_->setIcon(renderIcon(canvas_->isPlaying() ? QStringLiteral("pause") : QStringLiteral("play"), 14,
+                                  tokens_.icon_secondary.isEmpty() ? QStringLiteral("#c8ccd2") : tokens_.icon_secondary));
+}
+
+void QuickLookDialog::step(int delta) {
+    if (sequence_.empty()) return;
+    const int n = static_cast<int>(sequence_.size());
+    index_ = ((index_ + delta) % n + n) % n;
+    loadCurrent();
+}
+
+void QuickLookDialog::keyPressEvent(QKeyEvent* e) {
+    switch (e->key()) {
+        case Qt::Key_Escape:
+        case Qt::Key_Space: close(); return;
+        case Qt::Key_Left:
+        case Qt::Key_Up: step(-1); return;
+        case Qt::Key_Right:
+        case Qt::Key_Down: step(1); return;
+        case Qt::Key_0: canvas_->setZoom(0); return;
+        case Qt::Key_1: canvas_->setZoom(1); return;
+        case Qt::Key_2: canvas_->setZoom(2); return;
+        case Qt::Key_3: canvas_->setZoom(4); return;
+        case Qt::Key_4: canvas_->setZoom(8); return;
+        case Qt::Key_Plus:
+        case Qt::Key_Equal: canvas_->setZoom(std::max(1, canvas_->zoom()) * 2); return;
+        case Qt::Key_Minus: canvas_->setZoom(canvas_->zoom() <= 1 ? 0 : canvas_->zoom() / 2); return;
+        case Qt::Key_B: btn_bg_->click(); return;
+        case Qt::Key_A: btn_sheet_->toggle(); return;
+        case Qt::Key_P: btn_play_->click(); return;
+        default: break;
+    }
+    QDialog::keyPressEvent(e);
+}
+
+void QuickLookDialog::closeEvent(QCloseEvent* e) {
+    canvas_->setPlaying(false);
+    QDialog::closeEvent(e);
+}
+
+}  // namespace iao::ui

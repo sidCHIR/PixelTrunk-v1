@@ -17,8 +17,19 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def project_version(proj_root: Path) -> str:
+    """Single source of truth: project(... VERSION x.y.z) in CMakeLists.txt."""
+    import re
+    text = (proj_root / "CMakeLists.txt").read_text(encoding="utf-8")
+    m = re.search(r"project\([^)]*?VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)", text, re.S)
+    if not m:
+        raise RuntimeError("Cannot find project VERSION in CMakeLists.txt")
+    return m.group(1)
+
+
 def main() -> int:
     proj_root = Path(__file__).resolve().parent.parent
+    version = project_version(proj_root)
     build_exe = proj_root / "build-release" / "PixelTrunk.exe"
     if not build_exe.is_file():
         raise FileNotFoundError(f"Missing Release executable: {build_exe}")
@@ -38,7 +49,7 @@ def main() -> int:
     )
 
     dist_root = proj_root / "dist"
-    stage_outer = dist_root / "PixelTrunk_v1.0.0_win64"
+    stage_outer = dist_root / f"PixelTrunk_v{version}_win64"
     app_dir = stage_outer / "PixelTrunk"
 
     if stage_outer.exists():
@@ -73,6 +84,7 @@ def main() -> int:
             shutil.rmtree(p)
 
     # Remove unneeded imageformat plugins outside approved scope (keep qgif, qico, qjpeg, qwebp; qsvg is deliberately REMOVED - PT-AUD-002)
+    # TGA is decoded by PixelTrunk's own bounds-checked decoder (src/core/tga_decoder.cpp), not a Qt plugin.
     img_plugins = app_dir / "imageformats"
     allowed_img_dlls = {"qgif.dll", "qico.dll", "qjpeg.dll", "qwebp.dll"}
     if img_plugins.is_dir():
@@ -108,7 +120,7 @@ def main() -> int:
         shutil.copy2(proj_root / "licenses" / lic_name, lic_dst / lic_name)
 
     readme_txt = (
-        "PixelTrunk v1.0.0 — Indie Asset Organizer (Windows x64)\n"
+        f"PixelTrunk v{version} — Indie Asset Organizer (Windows x64)\n"
         "Organize faster. Create more. · Fast. Lightweight. Offline.\n"
         "===========================================================\n\n"
         "1. RUNNING THE APPLICATION\n"
@@ -196,7 +208,7 @@ def main() -> int:
             proc.wait(timeout=5)
 
     # 7. Create Deterministic Release ZIP + .sha256 Checksum File
-    zip_path = dist_root / "PixelTrunk_v1.0.0_win64.zip"
+    zip_path = dist_root / f"PixelTrunk_v{version}_win64.zip"
     if zip_path.exists():
         zip_path.unlink()
 
@@ -210,7 +222,7 @@ def main() -> int:
     zip_sha256 = sha256_file(zip_path)
     exe_sha256 = sha256_file(staged_exe)
 
-    sha_file = dist_root / "PixelTrunk_v1.0.0_win64.zip.sha256"
+    sha_file = dist_root / f"PixelTrunk_v{version}_win64.zip.sha256"
     sha_file.write_text(f"{zip_sha256}  {zip_path.name}\n", encoding="ascii")
 
     summary = {
@@ -227,7 +239,7 @@ def main() -> int:
         "version_check_stdout": ver_proc.stdout.strip(),
         "files": file_manifest,
     }
-    manifest_json = dist_root / "PixelTrunk_v1.0.0_package_manifest.json"
+    manifest_json = dist_root / f"PixelTrunk_v{version}_package_manifest.json"
     manifest_json.write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
     return 0

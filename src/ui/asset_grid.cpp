@@ -1,4 +1,6 @@
 #include "ui/asset_grid.hpp"
+
+#include <QApplication>
 #include "platform/windows_platform.hpp"
 #include "ui/icons.hpp"
 
@@ -28,6 +30,7 @@ QColor formatBadgeColor(ImageFormat fmt) noexcept {
         case ImageFormat::WEBP: return QColor(0x10, 0xB9, 0x81, 220);
         case ImageFormat::BMP:  return QColor(0x63, 0x66, 0xF1, 220);
         case ImageFormat::GIF:  return QColor(0x8B, 0x5C, 0xF6, 220);
+        case ImageFormat::TGA:  return QColor(0x0E, 0x9F, 0x8E, 220);
         default:                return QColor(0x47, 0x55, 0x69, 220);
     }
 }
@@ -76,7 +79,10 @@ AssetCardDelegate::AssetCardDelegate(
 void AssetCardDelegate::setAppearance(const ThemeTokens& tokens, const UserPreferences& prefs) {
     tokens_ = tokens;
     prefs_ = prefs;
-    thumb_bucket_ = ThumbnailPipeline::quantizeBucket(prefs_.thumbnail_size);
+    // Decode for device pixels: on a 150%/200% display a 140 px card needs a 210/280 px thumbnail.
+    const qreal dpr = qApp ? qApp->devicePixelRatio() : 1.0;
+    thumb_bucket_ = ThumbnailPipeline::quantizeBucket(
+        static_cast<int>(std::ceil(prefs_.thumbnail_size * std::max<qreal>(1.0, dpr))));
 }
 
 QSize AssetCardDelegate::sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const {
@@ -172,6 +178,22 @@ void AssetCardDelegate::paint(
             painter->drawImage(dst, thumb);
             painter->setRenderHint(QPainter::SmoothPixmapTransform, true);
         }
+    } else if (asset->online_only) {
+        const QPixmap cloud_pm = renderIconPixmap(QStringLiteral("cloud"), 26, tokens_.icon_muted);
+        painter->drawPixmap(
+            static_cast<int>(thumb_rect.center().x() - 13),
+            static_cast<int>(thumb_rect.center().y() - 18),
+            26,
+            26,
+            cloud_pm);
+        QFont uf = option.font;
+        uf.setPixelSize(10);
+        painter->setFont(uf);
+        painter->setPen(QColor(tokens_.text_muted));
+        painter->drawText(
+            QRectF(thumb_rect.left(), thumb_rect.center().y() + 8.0, thumb_rect.width(), 16.0),
+            Qt::AlignCenter,
+            QStringLiteral("Cloud file"));
     } else if (asset->decode_failed) {
         const QPixmap warn_pm = renderIconPixmap(QStringLiteral("shield"), 24, tokens_.warning);
         painter->drawPixmap(
@@ -588,15 +610,28 @@ void AssetGridPanel::flushViewportThumbnailRequests() {
     prefetch_reqs.reserve(128);
 
     const int total = model_->rowCount();
-    // Binary-estimate or fast scan of uniform grid rows: QListView::visualRect on uniformItemSizes is O(1) arithmetic!
-    for (int r = 0; r < total; ++r) {
+    // Rows are laid out in reading order, so visualRect(row).bottom() is non-decreasing: binary-search the
+    // first row that reaches the prefetch window instead of walking every row from 0 on each scroll tick
+    // (that was O(N) per scroll event and noticeable at the bottom of 20k+ asset folders).
+    int lo = 0;
+    int hi = total;
+    while (lo < hi) {
+        const int mid = lo + (hi - lo) / 2;
+        if (list_view_->visualRect(model_->index(mid, 0)).bottom() < prefetch_vp.top()) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    for (int r = lo; r < total; ++r) {
         const QModelIndex idx = model_->index(r, 0);
         const QRect rect = list_view_->visualRect(idx);
         if (rect.bottom() < prefetch_vp.top()) continue;
         if (rect.top() > prefetch_vp.bottom()) break;
 
         const AssetEntry* a = model_->assetAtRow(r);
-        if (!a || a->decode_failed || pipeline_->isCached(*a, bucket)) {
+        // Online-only cloud files are never auto-decoded: reading them would download the whole library.
+        if (!a || a->decode_failed || a->online_only || pipeline_->isCached(*a, bucket)) {
             continue;
         }
 
@@ -756,6 +791,43 @@ void AssetGridPanel::showContextMenu(const QPoint& pos) {
     for (const auto& a : selected) {
         ids.push_back(a.id);
         if (a.scope == ScopeKind::Source) any_source = true;
+    }
+
+    {
+        QAction* act_ql = menu.addAction(renderIcon(QStringLiteral("search"), 14, tokens_.icon_secondary),
+                                         QStringLiteral("Quick Look\tSpace"));
+        connect(act_ql, &QAction::triggered, this, &AssetGridPanel::quickLookRequested);
+        QAction* act_open = menu.addAction(QStringLiteral("Open in Default App\tCtrl+Enter"));
+        connect(act_open, &QAction::triggered, this, &AssetGridPanel::openExternallyRequested);
+        if (selected.size() == 1) {
+            const AssetId rid = selected[0].id;
+            QAction* act_rev = menu.addAction(QStringLiteral("Show in Explorer"));
+            connect(act_rev, &QAction::triggered, this, [this, rid]() { emit revealRequested(rid); });
+            QAction* act_sim = menu.addAction(renderIcon(QStringLiteral("compare"), 14, tokens_.icon_secondary),
+                                              QStringLiteral("Find Visually Similar"));
+            connect(act_sim, &QAction::triggered, this, [this, rid]() { emit findSimilarRequested(rid); });
+        }
+        QMenu* ref_menu = menu.addMenu(renderIcon(QStringLiteral("copy"), 14, tokens_.icon_secondary),
+                                       QStringLiteral("Copy Reference"));
+        const QStringList ref_labels = {QStringLiteral("Full Path"), QStringLiteral("Project-Relative Path"),
+                                        QStringLiteral("Godot res:// Path"), QStringLiteral("Credit Line")};
+        for (int k = 0; k < ref_labels.size(); ++k) {
+            QAction* ra = ref_menu->addAction(ref_labels[k]);
+            connect(ra, &QAction::triggered, this, [this, k]() { emit copyReferenceRequested(k); });
+        }
+        if (selected.size() == 1) {
+            const AssetId rid = selected[0].id;
+            if (selected[0].scope == ScopeKind::Source) {
+                QAction* act_pack = menu.addAction(QStringLiteral("Pack Info & License..."));
+                connect(act_pack, &QAction::triggered, this, [this, rid]() { emit packInfoRequested(rid); });
+            } else {
+                QAction* act_origin = menu.addAction(QStringLiteral("Show Original in Source"));
+                connect(act_origin, &QAction::triggered, this, [this, rid]() { emit showOriginRequested(rid); });
+            }
+        }
+        QAction* act_credits = menu.addAction(QStringLiteral("Export Credits for Selection..."));
+        connect(act_credits, &QAction::triggered, this, &AssetGridPanel::exportCreditsRequested);
+        menu.addSeparator();
     }
 
     if (selected.size() == 1) {

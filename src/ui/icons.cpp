@@ -212,6 +212,55 @@ QPixmap renderIconPixmap(const QString& name, int size, const QString& color_hex
         p.lineTo(4.0, s - 2.4);
         p.closeSubpath();
         painter.drawPath(p);
+    } else if (name == QStringLiteral("cloud")) {
+        QPainterPath p;
+        p.moveTo(0.27 * s, 0.76 * s);
+        p.cubicTo(0.08 * s, 0.76 * s, 0.07 * s, 0.50 * s, 0.25 * s, 0.48 * s);
+        p.cubicTo(0.27 * s, 0.26 * s, 0.56 * s, 0.20 * s, 0.64 * s, 0.40 * s);
+        p.cubicTo(0.84 * s, 0.34 * s, 0.97 * s, 0.56 * s, 0.86 * s, 0.70 * s);
+        p.cubicTo(0.83 * s, 0.74 * s, 0.79 * s, 0.76 * s, 0.74 * s, 0.76 * s);
+        p.closeSubpath();
+        painter.drawPath(p);
+    } else if (name == QStringLiteral("pulse")) {
+        QPainterPath p;
+        p.moveTo(0.08 * s, 0.55 * s);
+        p.lineTo(0.30 * s, 0.55 * s);
+        p.lineTo(0.42 * s, 0.25 * s);
+        p.lineTo(0.58 * s, 0.82 * s);
+        p.lineTo(0.70 * s, 0.55 * s);
+        p.lineTo(0.92 * s, 0.55 * s);
+        painter.drawPath(p);
+    } else if (name == QStringLiteral("play")) {
+        QPainterPath p;
+        p.moveTo(0.32 * s, 0.20 * s);
+        p.lineTo(0.80 * s, 0.50 * s);
+        p.lineTo(0.32 * s, 0.80 * s);
+        p.closeSubpath();
+        painter.setBrush(c);
+        painter.drawPath(p);
+    } else if (name == QStringLiteral("pause")) {
+        painter.setBrush(c);
+        painter.setPen(Qt::NoPen);
+        painter.drawRoundedRect(QRectF(0.26 * s, 0.20 * s, 0.16 * s, 0.60 * s), 1.0, 1.0);
+        painter.drawRoundedRect(QRectF(0.58 * s, 0.20 * s, 0.16 * s, 0.60 * s), 1.0, 1.0);
+    } else if (name == QStringLiteral("compare")) {
+        painter.drawRoundedRect(QRectF(0.10 * s, 0.22 * s, 0.34 * s, 0.56 * s), 1.6, 1.6);
+        painter.drawRoundedRect(QRectF(0.56 * s, 0.22 * s, 0.34 * s, 0.56 * s), 1.6, 1.6);
+    } else if (name == QStringLiteral("export")) {
+        painter.drawLine(QPointF(0.50 * s, 0.62 * s), QPointF(0.50 * s, 0.12 * s));
+        painter.drawLine(QPointF(0.30 * s, 0.32 * s), QPointF(0.50 * s, 0.12 * s));
+        painter.drawLine(QPointF(0.70 * s, 0.32 * s), QPointF(0.50 * s, 0.12 * s));
+        QPainterPath tray;
+        tray.moveTo(0.16 * s, 0.56 * s);
+        tray.lineTo(0.16 * s, 0.86 * s);
+        tray.lineTo(0.84 * s, 0.86 * s);
+        tray.lineTo(0.84 * s, 0.56 * s);
+        painter.drawPath(tray);
+    } else if (name == QStringLiteral("info")) {
+        painter.drawEllipse(QPointF(0.5 * s, 0.5 * s), 0.40 * s, 0.40 * s);
+        painter.drawLine(QPointF(0.5 * s, 0.46 * s), QPointF(0.5 * s, 0.70 * s));
+        painter.setBrush(c);
+        painter.drawEllipse(QPointF(0.5 * s, 0.32 * s), 0.035 * s, 0.035 * s);
     } else if (name == QStringLiteral("search")) {
         painter.drawEllipse(QPointF(6.8, 6.8), 4.2, 4.2);
         painter.drawLine(QPointF(10.0, 10.0), QPointF(s - 2.3, s - 2.3));

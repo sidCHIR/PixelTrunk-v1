@@ -5,6 +5,9 @@
 #include "core/directory_scanner.hpp"
 #include "core/filesystem_engine.hpp"
 #include "core/filesystem_watcher.hpp"
+#include "core/header_probe_service.hpp"
+#include "core/incremental_scan.hpp"
+#include "core/library_cache.hpp"
 #include "core/metadata_repository.hpp"
 #include "core/operation_coordinator.hpp"
 #include "core/preferences_store.hpp"
@@ -16,9 +19,11 @@
 #include "ui/asset_grid.hpp"
 #include "ui/breadcrumbs.hpp"
 #include "ui/dialogs.hpp"
+#include "ui/feature_dialogs.hpp"
 #include "ui/filter_bar.hpp"
 #include "ui/inspector.hpp"
 #include "ui/presentation_models.hpp"
+#include "ui/quick_look.hpp"
 #include "ui/sidebar.hpp"
 #include "ui/theme.hpp"
 
@@ -28,6 +33,7 @@
 #include <QPushButton>
 #include <QSlider>
 #include <QSplitter>
+#include <QTimer>
 
 #include <atomic>
 #include <memory>
@@ -43,6 +49,7 @@ struct AppStartupOptions {
     std::wstring projects_file;
     std::wstring prefs_file;
     bool allow_rc62_import_prompt = true;
+    bool enable_persistent_cache = true;  // cache/library_cache.db (thumbnails + image metadata)
 };
 
 class MainWindow : public QMainWindow {
@@ -77,7 +84,19 @@ public:
         std::string* error_out = nullptr);
 
     void activateProjectById(const std::string& project_id, bool async_scan = true);
-    void requestAsyncProjectScan(const std::vector<std::wstring>& select_paths_after = {});
+    // Explicit scans (project switch, own operations) supersede an in-flight scan. Watcher-triggered scans
+    // never cancel one: they coalesce into a single follow-up scan, so a continuous stream of external
+    // changes (e.g. Explorer copying 1,000 files) can no longer starve the scanner indefinitely.
+    enum class ScanTrigger { Explicit, Watcher };
+    void requestAsyncProjectScan(
+        const std::vector<std::wstring>& select_paths_after = {},
+        ScanTrigger trigger = ScanTrigger::Explicit);
+    bool isScanInFlight() const noexcept { return scan_in_flight_; }
+    std::uint64_t incrementalScanCount() const noexcept { return incremental_scans_; }
+    std::uint64_t fullScanCount() const noexcept { return full_scans_; }
+    const ScanDiagnostics& lastScanDiagnostics() const noexcept { return last_scan_diag_; }
+    HeaderProbeService& headerProbeService() noexcept { return header_probe_; }
+    LibraryCache& libraryCache() noexcept { return library_cache_; }
     void refreshCurrentProjectSync(const std::vector<std::wstring>& select_paths_after = {});
     void refreshMetadataOnly();
 
@@ -122,6 +141,24 @@ public:
 
     void bringToFrontAndRestore();
 
+    // v1.1 features
+    void actionQuickLook();
+    void actionOpenExternally();
+    void actionFindSimilar(AssetId reference_id);
+    void actionCopyReference(int kind);  // 0 full, 1 project-relative, 2 Godot res://, 3 credit line
+    void actionEditPackInfo(const std::wstring& source_root);
+    void actionEditPackInfoForAsset(AssetId asset_id);
+    void actionShowOrigin(AssetId asset_id);
+    void actionExportCredits(const std::wstring& output_path = {});  // empty: ask with a save dialog
+    void actionLibraryHealth();
+    void actionClearCache();
+    QuickLookDialog* quickLookDialog() const noexcept { return quick_look_; }
+    LibraryHealthData collectLibraryHealth() const;
+    // Text for "Copy Reference" (exposed for tests).
+    QString referenceTextFor(const AssetEntry& asset, int kind) const;
+    std::wstring sourceRootOf(const std::wstring& path) const;
+    void syncAllPresentationsForTest() { syncAllPresentations(grid_panel_->selectedAssetIds()); }
+
 protected:
     void closeEvent(QCloseEvent* event) override;
     bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
@@ -145,6 +182,20 @@ private:
 
     void joinScanThread();
     void shutdownBackgroundSubsystems();
+    // Keeps the user in the same folder (by path) when a rescan renumbers FolderIds; falls back to the
+    // nearest surviving ancestor when the folder itself disappeared.
+    void remapNavigationTo(const IndexSnapshot& next);
+    void onScanPublished(
+        const std::shared_ptr<const IndexSnapshot>& snap,
+        const std::wstring& remembered_folder,
+        const std::vector<std::wstring>& select_paths_after,
+        ScanDiagnostics diagnostics,
+        bool metadata_changed_during_scan,
+        qint64 elapsed_ms,
+        bool incremental = false);
+    void persistViewSoon();
+    void probeUncachedHeadersInline(std::vector<ScannedAssetRaw>& assets);
+    bool filtersNeedDecodedDims() const;
 
     AppStartupOptions startup_opts_;
     std::wstring data_dir_;
@@ -152,7 +203,9 @@ private:
     ProjectRegistry registry_;
     MetadataRepository metadata_repo_;
     AssetIndex asset_index_;
+    LibraryCache library_cache_;
     ThumbnailPipeline thumbnails_;
+    HeaderProbeService header_probe_;
     FilesystemWatcher watcher_;
     OperationCoordinator coordinator_;
     UndoManager undo_manager_;
@@ -178,6 +231,19 @@ private:
     std::atomic<bool> scan_cancel_flag_{false};
     std::mutex scan_thread_mutex_;
     std::thread scan_thread_;
+    bool scan_in_flight_ = false;             // GUI thread only
+    bool rescan_pending_ = false;             // GUI thread only
+    std::vector<std::wstring> pending_change_paths_;  // watcher paths awaiting an incremental reconcile
+    bool pending_change_overflow_ = false;            // a watcher buffer overflowed: next scan must be full
+    std::uint64_t incremental_scans_ = 0;             // diagnostics / tests
+    std::uint64_t full_scans_ = 0;
+    std::atomic<std::uint64_t> metadata_epoch_{0};
+    ScanDiagnostics last_scan_diag_;
+    std::shared_ptr<const IndexSnapshot> presented_snap_;  // snapshot currently shown by the views
+    QTimer view_persist_timer_;
+    QTimer header_resync_timer_;
+    QTimer similarity_progress_timer_;
+    QuickLookDialog* quick_look_ = nullptr;
 
     // Top bar widgets
     QLabel* top_logo_ = nullptr;

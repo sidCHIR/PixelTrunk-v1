@@ -14,6 +14,32 @@ struct sqlite3;
 
 namespace iao {
 
+// Licensing record for one linked Source pack (B1: entered once per pack, inherited by every asset).
+struct SourcePackInfo {
+    std::wstring root;            // canonical Source root path
+    std::string pack_name;
+    std::string creator;
+    std::string version;
+    std::string url;
+    std::string license;          // e.g. "CC0", "CC-BY 4.0", "Commercial (itch.io)"
+    std::string credit_line;      // exact attribution text required by the license
+    std::string notes;
+    std::string updated_at;
+
+    bool empty() const noexcept {
+        return pack_name.empty() && creator.empty() && version.empty() && url.empty() && license.empty() &&
+               credit_line.empty() && notes.empty();
+    }
+};
+
+// Provenance of a Workspace file: where it was copied from (B2). Follows renames/moves via rekeying.
+struct AssetOrigin {
+    std::wstring asset_path;
+    std::wstring source_path;
+    std::wstring source_root;     // registered Source root the file came from (empty for external imports)
+    std::string imported_at;
+};
+
 struct AssetMetadataBundle {
     bool favorite = false;
     std::vector<std::string> tags;
@@ -22,7 +48,7 @@ struct AssetMetadataBundle {
 
 class MetadataRepository {
 public:
-    static constexpr int kCurrentSchemaVersion = 2;
+    static constexpr int kCurrentSchemaVersion = 3;
 
     explicit MetadataRepository(std::wstring metadata_dir = {});
     ~MetadataRepository();
@@ -144,6 +170,20 @@ public:
         std::string_view project_id,
         std::string* error_out = nullptr);
 
+    // Source pack licensing (schema v3)
+    std::vector<SourcePackInfo> listSourcePacks(std::string_view project_id, std::string* error_out = nullptr);
+    std::optional<SourcePackInfo> getSourcePack(std::string_view project_id, std::wstring_view root,
+                                                std::string* error_out = nullptr);
+    bool upsertSourcePack(std::string_view project_id, const SourcePackInfo& info, std::string* error_out = nullptr);
+
+    // Workspace provenance (schema v3)
+    bool recordAssetOrigins(std::string_view project_id, const std::vector<AssetOrigin>& origins,
+                            std::string* error_out = nullptr);
+    std::optional<AssetOrigin> getAssetOrigin(std::string_view project_id, std::wstring_view asset_path,
+                                              std::string* error_out = nullptr);
+    std::unordered_map<std::wstring, AssetOrigin> getAssetOriginsMap(std::string_view project_id,
+                                                                     std::string* error_out = nullptr);
+
     // Single-transaction path synchronization across Renames, Moves, Source Reconnect, and Undo
     bool applyPathUpdates(
         std::string_view project_id,
@@ -166,6 +206,7 @@ private:
     static bool ensureMigrated(sqlite3* db, std::string* error_out);
     static bool migrateToV1(sqlite3* db, std::string* error_out);
     static bool migrateToV2(sqlite3* db, std::string* error_out);
+    static bool migrateToV3(sqlite3* db, std::string* error_out);
     static bool rekeyAssetPathInTx(sqlite3* db, const std::string& old_utf8, const std::string& new_utf8, std::string* error_out);
     static std::wstring normalizeDbAssetPath(std::wstring_view raw_path);
 

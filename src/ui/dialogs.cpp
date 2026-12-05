@@ -1,4 +1,5 @@
 #include "ui/dialogs.hpp"
+#include "pixeltrunk_version.h"
 #include "platform/windows_platform.hpp"
 #include "ui/icons.hpp"
 
@@ -641,7 +642,7 @@ AppearanceDialog::AppearanceDialog(
     auto* alay = new QVBoxLayout(about_card);
     alay->setContentsMargins(12, 10, 12, 10);
     alay->setSpacing(4);
-    auto* atitle = new QLabel(QStringLiteral("PixelTrunk — Indie Asset Organizer (v1.0.0)"), about_card);
+    auto* atitle = new QLabel(QStringLiteral("PixelTrunk — Indie Asset Organizer (v" PIXELTRUNK_VERSION ")"), about_card);
     QFont af = atitle->font();
     af.setWeight(QFont::DemiBold);
     atitle->setFont(af);
@@ -1105,7 +1106,7 @@ AboutDialog::AboutDialog(
     name_lbl->setFont(nf);
     title_col->addWidget(name_lbl);
 
-    auto* sub_lbl = new QLabel(QStringLiteral("Indie Asset Organizer · v1.0.0"), this);
+    auto* sub_lbl = new QLabel(QStringLiteral("Indie Asset Organizer · v" PIXELTRUNK_VERSION), this);
     sub_lbl->setProperty("role", QStringLiteral("secondary"));
     title_col->addWidget(sub_lbl);
 

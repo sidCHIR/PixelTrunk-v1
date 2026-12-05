@@ -22,6 +22,8 @@
 
 namespace iao {
 
+class LibraryCache;
+
 struct ThumbCacheKey {
     std::uint64_t volume_serial = 0;
     std::uint64_t file_id_low = 0;
@@ -65,9 +67,11 @@ struct ThumbCacheKeyHash {
     }
 };
 
+// Lower value = scheduled first. The inspector preview reflects the user's most recent explicit intent
+// (they just clicked an asset), so it outranks the dozens of grid cells that are merely visible.
 enum class ThumbnailPriority : std::uint8_t {
-    VisibleViewport = 0,
-    InspectorPreview = 1,
+    InspectorPreview = 0,
+    VisibleViewport = 1,
     PrefetchNearby = 2,
     Background = 3,
 };
@@ -95,7 +99,29 @@ struct ThumbnailDecodedItem {
     bool decode_failed = false;
     FileIdentity identity;
     std::string error_text;
+    bool has_dhash = false;
+    std::uint64_t dhash = 0;
+    bool has_color = false;
+    std::uint32_t dominant_rgb = 0;
+    bool from_disk_cache = false;
+    std::uint64_t size_bytes = 0;
+    std::int64_t mtime_100ns = 0;
 };
+
+// Image fingerprints computed from an already-decoded thumbnail (microseconds).
+// dHash: 9x8 grayscale gradient signs (transparent areas composited on mid-grey so sprites compare well).
+std::uint64_t computeDifferenceHash(const QImage& image);
+// Dominant colour of the opaque pixels as 0xRRGGBB; std::nullopt for fully transparent images.
+std::optional<std::uint32_t> computeDominantColor(const QImage& image);
+inline int hammingDistance64(std::uint64_t a, std::uint64_t b) noexcept {
+    std::uint64_t x = a ^ b;
+    int n = 0;
+    while (x != 0) {
+        x &= x - 1;
+        ++n;
+    }
+    return n;
+}
 
 class ThumbnailPipeline : public QObject {
     Q_OBJECT
@@ -103,6 +129,10 @@ class ThumbnailPipeline : public QObject {
 public:
     static constexpr std::size_t kDefaultMaxCacheBytes = 96ULL * 1024ULL * 1024ULL;  // 96 MB bounded LRU
     static constexpr int kMaxImageDimension = 16384;
+    // Peak decode memory across all workers. Large atlases (e.g. 8192x8192 = 256 MB RGBA) used to fail
+    // outright against a fixed 128 MB per-image allocation limit; now they decode one-at-a-time while
+    // small images keep flowing in parallel.
+    static constexpr std::size_t kDecodeMemoryBudgetBytes = 768ULL * 1024ULL * 1024ULL;
 
     explicit ThumbnailPipeline(
         std::size_t max_cache_bytes = kDefaultMaxCacheBytes,
@@ -125,8 +155,15 @@ public:
     // Submit a single high-priority request (e.g. Inspector 512px preview)
     void submitSingle(const ThumbnailRequest& req);
 
+    // Lowest-priority work that survives viewport changes (e.g. fingerprinting for "Find similar").
+    // Returns how many requests were queued (already cached or in flight ones are skipped).
+    std::size_t submitBackground(const std::vector<ThumbnailRequest>& reqs);
+    std::size_t backgroundPending() const;
+
     void cancelPending();
     void clearCache();
+    // Optional persistent second-level cache (thumbnails survive restarts). Not owned.
+    void setPersistentCache(LibraryCache* cache) noexcept { disk_cache_.store(cache, std::memory_order_release); }
     void setHeavyMutationActive(bool active) noexcept;
     void shutdown();
 
@@ -187,6 +224,8 @@ private:
     std::atomic<std::uint64_t> viewport_epoch_{1};
     std::atomic<bool> heavy_mutation_active_{false};
     std::atomic<bool> stopping_{false};
+    std::atomic<LibraryCache*> disk_cache_{nullptr};
+    std::atomic<std::size_t> background_queued_{0};
     std::vector<std::thread> workers_;
 
     std::mutex completed_mutex_;

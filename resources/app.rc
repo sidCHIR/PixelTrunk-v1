@@ -1,12 +1,13 @@
 #include <winver.h>
+#include "pixeltrunk_version.h"
 
 IDI_ICON1 ICON "assets/app_icon.ico"
 
 1 RT_MANIFEST "app.manifest"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION     1,0,0,0
- PRODUCTVERSION  1,0,0,0
+ FILEVERSION     PIXELTRUNK_VERSION_RC
+ PRODUCTVERSION  PIXELTRUNK_VERSION_RC
  FILEFLAGSMASK   0x3fL
  FILEFLAGS       0x0L
  FILEOS          VOS_NT_WINDOWS32
@@ -19,12 +20,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "PixelTrunk"
             VALUE "FileDescription",  "PixelTrunk — Indie Asset Organizer"
-            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "FileVersion",      PIXELTRUNK_VERSION_FULL
             VALUE "InternalName",     "PixelTrunk"
             VALUE "LegalCopyright",   "Copyright (C) 2026 PixelTrunk"
             VALUE "OriginalFilename", "PixelTrunk.exe"
             VALUE "ProductName",      "PixelTrunk"
-            VALUE "ProductVersion",   "1.0.0.0"
+            VALUE "ProductVersion",   PIXELTRUNK_VERSION_FULL
         END
     END
     BLOCK "VarFileInfo"

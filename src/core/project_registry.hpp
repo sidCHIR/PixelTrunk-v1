@@ -85,6 +85,18 @@ public:
         const std::optional<std::wstring>& source = std::nullopt,
         std::string* error_out = nullptr);
 
+    // Navigation state (last folder / mode) changes on every folder click. Writing projects.json with a
+    // FlushFileBuffers on each click stalled the GUI on slower disks, so view updates are only marked
+    // dirty here and persisted by flushPendingView() (debounced by the UI, and on exit). Any other save()
+    // persists the pending view state too.
+    void updateViewDeferred(
+        std::string_view project_id,
+        std::string_view mode,
+        std::wstring_view folder,
+        const std::optional<std::wstring>& source = std::nullopt);
+    bool hasPendingView() const noexcept { return view_dirty_; }
+    bool flushPendingView(std::string* error_out = nullptr);
+
     std::optional<std::wstring> validateSourceCandidate(
         std::wstring_view source_dir,
         std::wstring_view project_workspace,
@@ -120,6 +132,7 @@ private:
     std::vector<ProjectEntry> projects_;
     std::string active_id_;
     std::string load_error_;
+    bool view_dirty_ = false;
 };
 
 }  // namespace iao

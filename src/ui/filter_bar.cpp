@@ -45,6 +45,7 @@ FilterBar::FilterBar(QWidget* parent)
     format_combo_->addItem(QStringLiteral("WEBP"), QStringLiteral("WEBP"));
     format_combo_->addItem(QStringLiteral("BMP"), QStringLiteral("BMP"));
     format_combo_->addItem(QStringLiteral("GIF"), QStringLiteral("GIF"));
+    format_combo_->addItem(QStringLiteral("TGA"), QStringLiteral("TGA"));
     row->addWidget(format_combo_);
 
     sort_combo_ = new QComboBox(primary_row_);

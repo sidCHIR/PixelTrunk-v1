@@ -1,3 +1,5 @@
+#include "platform/diagnostics_log.hpp"
+#include "pixeltrunk_version.h"
 #include "platform/single_instance.hpp"
 #include "platform/windows_platform.hpp"
 #include "ui/icons.hpp"
@@ -15,7 +17,7 @@ int main(int argc, char* argv[]) {
 
     QApplication app(argc, argv);
     QApplication::setApplicationName(QStringLiteral("PixelTrunk"));
-    QApplication::setApplicationVersion(QStringLiteral("1.0.0"));
+    QApplication::setApplicationVersion(QStringLiteral(PIXELTRUNK_VERSION));
     QApplication::setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
     app.setWindowIcon(iao::ui::officialAppIcon());
 
@@ -66,6 +68,9 @@ int main(int argc, char* argv[]) {
                                     ? parser.value(opt_instance_id)
                                     : QStringLiteral("IndieAssetOrganizer_Native_v1");
 
+    // Rotating log + crash minidumps in <data dir>\logs (see platform/diagnostics_log.hpp).
+    iao::platform::installDiagnostics(opts.data_dir, PIXELTRUNK_VERSION);
+
     iao::platform::SingleInstanceGuard instance_guard(
         instance_id,
         QString::fromStdWString(opts.data_dir));
@@ -78,5 +83,7 @@ int main(int argc, char* argv[]) {
         win.bringToFrontAndRestore();
     });
     win.show();
-    return app.exec();
+    const int rc = app.exec();
+    iao::platform::shutdownDiagnostics();
+    return rc;
 }

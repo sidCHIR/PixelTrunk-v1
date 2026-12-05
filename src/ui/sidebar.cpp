@@ -10,6 +10,7 @@
 #include <QMenu>
 #include <QMimeData>
 #include <QResizeEvent>
+#include <QScrollBar>
 #include <QStyle>
 #include <QUrl>
 
@@ -462,6 +463,11 @@ ExplorerSidebar::ExplorerSidebar(QWidget* parent)
 }
 
 void ExplorerSidebar::setAppearance(const ThemeTokens& tokens, bool reduced_motion) {
+    // Theme change: icons and colors are baked into items/widgets, so force a full rebuild next refresh.
+    tree_structure_sig_ = 0;
+    collections_sig_.clear();
+    tags_sig_.clear();
+    saved_searches_sig_.clear();
     tokens_ = tokens;
     reduced_motion_ = reduced_motion;
 
@@ -572,206 +578,325 @@ void ExplorerSidebar::refreshFromSnapshot(
         14,
         fav_active ? tokens_.star_active : tokens_.icon_secondary));
 
-    // Collections section
-    clearLayoutWidgets(sec_collections_->bodyLayout());
-    const std::size_t n_cols = snapshot ? snapshot->collections.size() : 0;
-    sec_collections_->setTitle(QStringLiteral("Collections  (%1)").arg(n_cols));
-    if (snapshot) {
-        for (const auto& col : snapshot->collections) {
-            const int cnt = col_counts[col.id];
-            auto* btn = new ElidedNavButton(
-                QStringLiteral("%1  (%2)").arg(QString::fromStdString(col.name)).arg(cnt),
-                sec_collections_->bodyWidget());
-            btn->setProperty("variant", QStringLiteral("nav"));
-            btn->setCheckable(true);
-            btn->setChecked(virtual_view.kind == VirtualViewKind::Collection && virtual_view.id_or_tag == col.id);
-            btn->setIcon(renderIcon(QStringLiteral("collection"), 14, QString::fromStdString(col.color_hex)));
-            btn->setContextMenuPolicy(Qt::CustomContextMenu);
-            const std::string cid = col.id;
-            const std::string cname = col.name;
-            connect(btn, &QPushButton::clicked, this, [this, cid, cname]() {
-                emit collectionSelected(cid, cname);
-            });
-            connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, cid](const QPoint& p) {
-                QMenu m(this);
-                QAction* del = m.addAction(
-                    renderIcon(QStringLiteral("trash"), 14, tokens_.danger),
-                    QStringLiteral("Delete Collection"));
-                connect(del, &QAction::triggered, this, [this, cid]() { emit deleteCollectionRequested(cid); });
-                m.exec(btn->mapToGlobal(p));
-            });
-            sec_collections_->bodyLayout()->addWidget(btn);
+    // Collections section (rebuilt only when names, counts or the active collection change)
+    {
+        QString sig = QStringLiteral("%1|").arg(static_cast<int>(virtual_view.kind)) + QString::fromStdString(virtual_view.id_or_tag);
+        if (snapshot) {
+            for (const auto& col : snapshot->collections) {
+                sig += QStringLiteral("|%1:%2:%3:%4").arg(QString::fromStdString(col.id), QString::fromStdString(col.name),
+                                                       QString::fromStdString(col.color_hex)).arg(col_counts[col.id]);
+            }
+        }
+        if (sig != collections_sig_) {
+            collections_sig_ = sig;
+            clearLayoutWidgets(sec_collections_->bodyLayout());
+            const std::size_t n_cols = snapshot ? snapshot->collections.size() : 0;
+            sec_collections_->setTitle(QStringLiteral("Collections  (%1)").arg(n_cols));
+            if (snapshot) {
+                for (const auto& col : snapshot->collections) {
+                    const int cnt = col_counts[col.id];
+                    auto* btn = new ElidedNavButton(
+                        QStringLiteral("%1  (%2)").arg(QString::fromStdString(col.name)).arg(cnt),
+                        sec_collections_->bodyWidget());
+                    btn->setProperty("variant", QStringLiteral("nav"));
+                    btn->setCheckable(true);
+                    btn->setChecked(virtual_view.kind == VirtualViewKind::Collection && virtual_view.id_or_tag == col.id);
+                    btn->setIcon(renderIcon(QStringLiteral("collection"), 14, QString::fromStdString(col.color_hex)));
+                    btn->setContextMenuPolicy(Qt::CustomContextMenu);
+                    const std::string cid = col.id;
+                    const std::string cname = col.name;
+                    connect(btn, &QPushButton::clicked, this, [this, cid, cname]() {
+                        emit collectionSelected(cid, cname);
+                    });
+                    connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, cid](const QPoint& p) {
+                        QMenu m(this);
+                        QAction* del = m.addAction(
+                            renderIcon(QStringLiteral("trash"), 14, tokens_.danger),
+                            QStringLiteral("Delete Collection"));
+                        connect(del, &QAction::triggered, this, [this, cid]() { emit deleteCollectionRequested(cid); });
+                        m.exec(btn->mapToGlobal(p));
+                    });
+                    sec_collections_->bodyLayout()->addWidget(btn);
+                }
+            }
         }
     }
 
-    // Tags section
-    clearLayoutWidgets(tags_flow_);
-    const std::size_t n_tags = snapshot ? snapshot->tag_counts.size() : 0;
-    sec_tags_->setTitle(QStringLiteral("Tags  (%1)").arg(n_tags));
-    if (snapshot) {
-        for (const auto& [tag, cnt] : snapshot->tag_counts) {
-            const QString tag_label = QStringLiteral("#%1 · %2").arg(QString::fromStdString(tag)).arg(cnt);
-            auto* chip = new QPushButton(tag_label, tags_flow_host_);
-            chip->setProperty("variant", QStringLiteral("chip"));
-            chip->setCheckable(true);
-            chip->setChecked(virtual_view.kind == VirtualViewKind::Tag && virtual_view.id_or_tag == tag);
-            chip->setMaximumWidth(170);
-            chip->setToolTip(tag_label);
-            const std::string t_copy = tag;
-            connect(chip, &QPushButton::clicked, this, [this, t_copy]() { emit tagSelected(t_copy); });
-            tags_flow_->addWidget(chip);
+    // Tags section (rebuilt only when tags/counts or the active tag change)
+    {
+        QString sig = QStringLiteral("%1|").arg(static_cast<int>(virtual_view.kind)) + QString::fromStdString(virtual_view.id_or_tag);
+        if (snapshot) {
+            for (const auto& [tag, cnt] : snapshot->tag_counts) {
+                sig += QStringLiteral("|%1:%2").arg(QString::fromStdString(tag)).arg(cnt);
+            }
+        }
+        if (sig != tags_sig_) {
+            tags_sig_ = sig;
+            clearLayoutWidgets(tags_flow_);
+            const std::size_t n_tags = snapshot ? snapshot->tag_counts.size() : 0;
+            sec_tags_->setTitle(QStringLiteral("Tags  (%1)").arg(n_tags));
+            if (snapshot) {
+                for (const auto& [tag, cnt] : snapshot->tag_counts) {
+                    const QString tag_label = QStringLiteral("#%1 · %2").arg(QString::fromStdString(tag)).arg(cnt);
+                    auto* chip = new QPushButton(tag_label, tags_flow_host_);
+                    chip->setProperty("variant", QStringLiteral("chip"));
+                    chip->setCheckable(true);
+                    chip->setChecked(virtual_view.kind == VirtualViewKind::Tag && virtual_view.id_or_tag == tag);
+                    chip->setMaximumWidth(170);
+                    chip->setToolTip(tag_label);
+                    const std::string t_copy = tag;
+                    connect(chip, &QPushButton::clicked, this, [this, t_copy]() { emit tagSelected(t_copy); });
+                    tags_flow_->addWidget(chip);
+                }
+            }
         }
     }
 
-    // Saved Searches section
-    clearLayoutWidgets(sec_saved_searches_->bodyLayout());
-    const std::size_t n_ss = snapshot ? snapshot->saved_searches.size() : 0;
-    sec_saved_searches_->setTitle(QStringLiteral("Saved Searches  (%1)").arg(n_ss));
-    if (!snapshot || snapshot->saved_searches.empty()) {
-        auto* none_lbl = new QLabel(QStringLiteral("No saved searches yet"), sec_saved_searches_->bodyWidget());
-        none_lbl->setProperty("role", QStringLiteral("muted"));
-        none_lbl->setMinimumWidth(0);
-        none_lbl->setWordWrap(true);
-        sec_saved_searches_->bodyLayout()->addWidget(none_lbl);
-    } else {
-        for (const auto& ss : snapshot->saved_searches) {
-            auto* btn = new ElidedNavButton(QString::fromStdString(ss.name), sec_saved_searches_->bodyWidget());
-            btn->setProperty("variant", QStringLiteral("nav"));
-            btn->setCheckable(true);
-            btn->setChecked(virtual_view.kind == VirtualViewKind::SavedSearch && virtual_view.id_or_tag == ss.id);
-            btn->setIcon(renderIcon(QStringLiteral("bookmark"), 14, tokens_.icon_secondary));
-            btn->setContextMenuPolicy(Qt::CustomContextMenu);
-            const SavedSearchItem ss_copy = ss;
-            connect(btn, &QPushButton::clicked, this, [this, ss_copy]() {
-                emit savedSearchSelected(ss_copy);
-            });
-            connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, ss_copy](const QPoint& p) {
-                QMenu m(this);
-                QAction* ap = m.addAction(QStringLiteral("Apply Saved Search"));
-                QAction* dl = m.addAction(
-                    renderIcon(QStringLiteral("trash"), 14, tokens_.danger),
-                    QStringLiteral("Delete Saved Search"));
-                connect(ap, &QAction::triggered, this, [this, ss_copy]() { emit savedSearchSelected(ss_copy); });
-                connect(dl, &QAction::triggered, this, [this, ss_copy]() { emit deleteSavedSearchRequested(ss_copy.id); });
-                m.exec(btn->mapToGlobal(p));
-            });
-            sec_saved_searches_->bodyLayout()->addWidget(btn);
+    // Saved Searches section (rebuilt only when the list or the active search changes)
+    {
+        QString sig = QStringLiteral("%1|").arg(static_cast<int>(virtual_view.kind)) + QString::fromStdString(virtual_view.id_or_tag);
+        if (snapshot) {
+            for (const auto& item : snapshot->saved_searches) {
+                sig += QStringLiteral("|%1:%2").arg(QString::fromStdString(item.id), QString::fromStdString(item.name));
+            }
+        } else {
+            sig += QStringLiteral("|<none>");
+        }
+        if (sig != saved_searches_sig_) {
+            saved_searches_sig_ = sig;
+            clearLayoutWidgets(sec_saved_searches_->bodyLayout());
+            const std::size_t n_ss = snapshot ? snapshot->saved_searches.size() : 0;
+            sec_saved_searches_->setTitle(QStringLiteral("Saved Searches  (%1)").arg(n_ss));
+            if (!snapshot || snapshot->saved_searches.empty()) {
+                auto* none_lbl = new QLabel(QStringLiteral("No saved searches yet"), sec_saved_searches_->bodyWidget());
+                none_lbl->setProperty("role", QStringLiteral("muted"));
+                none_lbl->setMinimumWidth(0);
+                none_lbl->setWordWrap(true);
+                sec_saved_searches_->bodyLayout()->addWidget(none_lbl);
+            } else {
+                for (const auto& ss : snapshot->saved_searches) {
+                    auto* btn = new ElidedNavButton(QString::fromStdString(ss.name), sec_saved_searches_->bodyWidget());
+                    btn->setProperty("variant", QStringLiteral("nav"));
+                    btn->setCheckable(true);
+                    btn->setChecked(virtual_view.kind == VirtualViewKind::SavedSearch && virtual_view.id_or_tag == ss.id);
+                    btn->setIcon(renderIcon(QStringLiteral("bookmark"), 14, tokens_.icon_secondary));
+                    btn->setContextMenuPolicy(Qt::CustomContextMenu);
+                    const SavedSearchItem ss_copy = ss;
+                    connect(btn, &QPushButton::clicked, this, [this, ss_copy]() {
+                        emit savedSearchSelected(ss_copy);
+                    });
+                    connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, ss_copy](const QPoint& p) {
+                        QMenu m(this);
+                        QAction* ap = m.addAction(QStringLiteral("Apply Saved Search"));
+                        QAction* dl = m.addAction(
+                            renderIcon(QStringLiteral("trash"), 14, tokens_.danger),
+                            QStringLiteral("Delete Saved Search"));
+                        connect(ap, &QAction::triggered, this, [this, ss_copy]() { emit savedSearchSelected(ss_copy); });
+                        connect(dl, &QAction::triggered, this, [this, ss_copy]() { emit deleteSavedSearchRequested(ss_copy.id); });
+                        m.exec(btn->mapToGlobal(p));
+                    });
+                    sec_saved_searches_->bodyLayout()->addWidget(btn);
+                }
+            }
         }
     }
 
-    // Rebuild Explorer Folder Tree using O(1) IndexSnapshot counts (fixes RC6.2 Bug B9!)
-    folder_tree_->clear();
-    QTreeWidgetItem* item_to_select = nullptr;
+    refreshFolderTree(snapshot, recursive_counts, all_assets_mode, current_folder_id, virtual_view, cut_folder_path_cf);
+    suppress_signals_ = false;
+}
 
+QTreeWidget* ExplorerSidebar::folderTree() const noexcept {
+    return folder_tree_;
+}
+
+void ExplorerSidebar::refreshFolderTree(
+    const IndexSnapshot* snapshot,
+    bool recursive_counts,
+    bool all_assets_mode,
+    FolderId current_folder_id,
+    const VirtualViewState& virtual_view,
+    const std::wstring& cut_folder_path_cf) {
     auto countForFolder = [&](const FolderEntry& f) -> std::uint32_t {
         return recursive_counts ? f.recursive_asset_count : f.direct_asset_count;
     };
+    auto labelFor = [&](const FolderEntry& f, bool is_root) -> QString {
+        const QString name = QString::fromStdWString(f.name);
+        if (!f.available) return QStringLiteral("%1  (Unavailable)").arg(name);
+        const std::uint32_t cnt = (is_root && f.scope == ScopeKind::Workspace) ? f.recursive_asset_count : countForFolder(f);
+        if (is_root) return QStringLiteral("%1  (%2)").arg(name).arg(cnt);
+        return cnt > 0 ? QStringLiteral("%1  (%2)").arg(name).arg(cnt) : name;
+    };
 
-    auto populateChildrenRecursive = [&](auto& self, QTreeWidgetItem* parent_item, FolderId fid, const QString& sub_kind) -> void {
+    // 1. Structure signature: project + mode + every visible folder path and availability, in tree order.
+    std::size_t sig = std::hash<int>{}(static_cast<int>(scope_mode_));
+    auto mix = [&sig](std::size_t h) { sig ^= h + 0x9e3779b97f4a7c15ULL + (sig << 6) + (sig >> 2); };
+    std::vector<FolderId> roots;
+    if (snapshot) {
+        mix(std::hash<std::string>{}(snapshot->project_id));
+        if (scope_mode_ == ScopeKind::Source) {
+            roots = snapshot->source_root_ids;
+        } else if (snapshot->findFolder(snapshot->workspace_root_id)) {
+            roots.push_back(snapshot->workspace_root_id);
+        }
+        std::vector<FolderId> stack(roots.rbegin(), roots.rend());
+        while (!stack.empty()) {
+            const FolderEntry* f = snapshot->findFolder(stack.back());
+            stack.pop_back();
+            if (!f) continue;
+            mix(std::hash<std::wstring>{}(f->path_cf));
+            mix(f->available ? 1u : 2u);
+            mix(f->children.size());
+            for (auto it = f->children.rbegin(); it != f->children.rend(); ++it) stack.push_back(*it);
+        }
+    } else {
+        sig = 0;
+    }
+
+    const bool rebuild = (sig != tree_structure_sig_) || tree_items_by_path_cf_.empty() != (snapshot == nullptr);
+    std::unordered_map<std::wstring, bool> expanded_before;
+    const int scroll_before = folder_tree_->verticalScrollBar() ? folder_tree_->verticalScrollBar()->value() : 0;
+    QTreeWidgetItem* item_to_select = nullptr;
+
+    if (rebuild) {
+        for (const auto& [path_cf, item] : tree_items_by_path_cf_) {
+            expanded_before.emplace(path_cf, item->isExpanded());
+        }
+        folder_tree_->setUpdatesEnabled(false);
+        folder_tree_->clear();
+        tree_items_by_path_cf_.clear();
+        tree_structure_sig_ = sig;
+    }
+
+    auto applyItemState = [&](QTreeWidgetItem* item, const FolderEntry& f, bool is_root) {
+        const QString label = labelFor(f, is_root);
+        if (item->text(0) != label) item->setText(0, label);
+        item->setData(0, kRoleFolderId, static_cast<uint>(f.id));
+        const bool is_cut = (!cut_folder_path_cf.empty() && f.path_cf == cut_folder_path_cf);
+        const bool cut_before = item->data(0, Qt::UserRole + 20).toBool();
+        if (rebuild || is_cut != cut_before) {
+            item->setData(0, Qt::UserRole + 20, is_cut);
+            QString icon_name = QStringLiteral("folder");
+            QString icon_color = is_cut ? tokens_.text_disabled : tokens_.icon_secondary;
+            if (is_root && f.scope == ScopeKind::Source) {
+                icon_name = QStringLiteral("source_folder");
+                icon_color = f.available ? tokens_.source_fg : tokens_.text_disabled;
+            } else if (is_root) {
+                icon_name = QStringLiteral("workspace");
+                icon_color = f.available ? tokens_.workspace_fg : tokens_.text_disabled;
+            }
+            item->setIcon(0, renderIcon(icon_name, is_root ? 16 : 15, icon_color));
+            if (is_cut || !f.available) {
+                item->setForeground(0, QColor(tokens_.text_disabled));
+            } else {
+                item->setData(0, Qt::ForegroundRole, QVariant());
+            }
+        }
+        if (!all_assets_mode && virtual_view.kind == VirtualViewKind::None && f.id == current_folder_id) {
+            item_to_select = item;
+        }
+    };
+
+    auto restoreExpansion = [&](QTreeWidgetItem* item, const std::wstring& path_cf, bool default_expanded) {
+        const auto it = expanded_before.find(path_cf);
+        item->setExpanded(it != expanded_before.end() ? it->second : default_expanded);
+    };
+
+    auto populateChildren = [&](auto& self, QTreeWidgetItem* parent_item, FolderId fid, const QString& sub_kind,
+                                bool default_expanded) -> void {
         const FolderEntry* f = snapshot->findFolder(fid);
         if (!f) return;
         for (FolderId cid : f->children) {
             const FolderEntry* cf = snapshot->findFolder(cid);
             if (!cf) continue;
-            const std::uint32_t cnt = countForFolder(*cf);
-            const QString display = (cnt > 0)
-                                        ? QStringLiteral("%1  (%2)").arg(QString::fromStdWString(cf->name)).arg(cnt)
-                                        : QString::fromStdWString(cf->name);
-            auto* child = new QTreeWidgetItem(parent_item, {display});
-            child->setData(0, kRoleNodeKind, sub_kind);
-            child->setData(0, kRoleFolderId, static_cast<uint>(cf->id));
-            child->setData(0, kRoleFolderPath, QString::fromStdWString(cf->path));
-            child->setToolTip(0, QString::fromStdWString(cf->path));
-
-            const bool is_cut = (!cut_folder_path_cf.empty() && cf->path_cf == cut_folder_path_cf);
-            child->setIcon(0, renderIcon(
-                QStringLiteral("folder"),
-                15,
-                is_cut ? tokens_.text_disabled : tokens_.icon_secondary));
-            if (is_cut) {
-                child->setForeground(0, QColor(tokens_.text_disabled));
+            QTreeWidgetItem* child = nullptr;
+            if (rebuild) {
+                child = new QTreeWidgetItem(parent_item);
+                child->setData(0, kRoleNodeKind, sub_kind);
+                child->setData(0, kRoleFolderPath, QString::fromStdWString(cf->path));
+                child->setToolTip(0, QString::fromStdWString(cf->path));
+                tree_items_by_path_cf_[cf->path_cf] = child;
+            } else {
+                const auto it = tree_items_by_path_cf_.find(cf->path_cf);
+                if (it == tree_items_by_path_cf_.end()) continue;
+                child = it->second;
             }
-            if (!all_assets_mode && virtual_view.kind == VirtualViewKind::None && cf->id == current_folder_id) {
-                item_to_select = child;
-            }
-            self(self, child, cid, sub_kind);
+            applyItemState(child, *cf, false);
+            self(self, child, cid, sub_kind, default_expanded);
+            if (rebuild && child->childCount() > 0) restoreExpansion(child, cf->path_cf, default_expanded);
         }
     };
 
     if (snapshot) {
         if (scope_mode_ == ScopeKind::Source) {
-            auto* heading = new QTreeWidgetItem(folder_tree_, {QStringLiteral("SOURCES")});
-            heading->setFlags(Qt::ItemIsEnabled);
-            heading->setData(0, kRoleNodeKind, QStringLiteral("sources_heading"));
-            heading->setData(0, kRoleFolderId, static_cast<uint>(kInvalidFolderId));
-            heading->setForeground(0, QColor(tokens_.text_muted));
-            heading->setExpanded(true);
-
+            QTreeWidgetItem* heading = nullptr;
+            if (rebuild) {
+                heading = new QTreeWidgetItem(folder_tree_, {QStringLiteral("SOURCES")});
+                heading->setFlags(Qt::ItemIsEnabled);
+                heading->setData(0, kRoleNodeKind, QStringLiteral("sources_heading"));
+                heading->setData(0, kRoleFolderId, static_cast<uint>(kInvalidFolderId));
+                heading->setForeground(0, QColor(tokens_.text_muted));
+            }
             for (FolderId sroot_id : snapshot->source_root_ids) {
                 const FolderEntry* sf = snapshot->findFolder(sroot_id);
                 if (!sf) continue;
-                const std::uint32_t cnt = countForFolder(*sf);
-                const QString label = sf->available
-                                          ? QStringLiteral("%1  (%2)").arg(QString::fromStdWString(sf->name)).arg(cnt)
-                                          : QStringLiteral("%1  (Unavailable)").arg(QString::fromStdWString(sf->name));
-                auto* sitem = new QTreeWidgetItem(heading, {label});
-                sitem->setData(0, kRoleNodeKind, QStringLiteral("source_root"));
-                sitem->setData(0, kRoleFolderId, static_cast<uint>(sf->id));
-                sitem->setData(0, kRoleFolderPath, QString::fromStdWString(sf->path));
-                sitem->setToolTip(0, QString::fromStdWString(sf->path));
-                sitem->setIcon(0, renderIcon(
-                    QStringLiteral("source_folder"),
-                    16,
-                    sf->available ? tokens_.source_fg : tokens_.text_disabled));
-                if (!sf->available) {
-                    sitem->setForeground(0, QColor(tokens_.text_disabled));
+                QTreeWidgetItem* sitem = nullptr;
+                if (rebuild) {
+                    sitem = new QTreeWidgetItem(heading);
+                    sitem->setData(0, kRoleNodeKind, QStringLiteral("source_root"));
+                    sitem->setData(0, kRoleFolderPath, QString::fromStdWString(sf->path));
+                    sitem->setToolTip(0, QString::fromStdWString(sf->path));
+                    tree_items_by_path_cf_[sf->path_cf] = sitem;
+                } else {
+                    const auto it = tree_items_by_path_cf_.find(sf->path_cf);
+                    if (it == tree_items_by_path_cf_.end()) continue;
+                    sitem = it->second;
                 }
-                sitem->setExpanded(true);
-                if (!all_assets_mode && virtual_view.kind == VirtualViewKind::None && sf->id == current_folder_id) {
-                    item_to_select = sitem;
-                }
-                populateChildrenRecursive(populateChildrenRecursive, sitem, sroot_id, QStringLiteral("source_sub"));
+                applyItemState(sitem, *sf, true);
+                populateChildren(populateChildren, sitem, sroot_id, QStringLiteral("source_sub"), false);
+                if (rebuild) restoreExpansion(sitem, sf->path_cf, true);
             }
+            if (rebuild && heading) heading->setExpanded(true);
         } else if (const FolderEntry* wf = snapshot->findFolder(snapshot->workspace_root_id)) {
-            const std::uint32_t cnt = wf->recursive_asset_count;
-            const QString label = wf->available
-                                      ? QStringLiteral("%1 (%2)").arg(QString::fromStdWString(wf->name)).arg(cnt)
-                                      : QStringLiteral("%1  (Unavailable)").arg(QString::fromStdWString(wf->name));
-            auto* witem = new QTreeWidgetItem(folder_tree_, {label});
-            witem->setData(0, kRoleNodeKind, QStringLiteral("workspace_root"));
-            witem->setData(0, kRoleFolderId, static_cast<uint>(wf->id));
-            witem->setData(0, kRoleFolderPath, QString::fromStdWString(wf->path));
-            witem->setData(0, kRoleFolderAvailable, wf->available);
-            witem->setToolTip(
-                0,
-                wf->available
-                    ? QString::fromStdWString(wf->path)
-                    : QStringLiteral("%1\n(Workspace folder not found — use Reconnect Workspace...)")
-                          .arg(QString::fromStdWString(wf->path)));
-            witem->setIcon(0, renderIcon(
-                QStringLiteral("workspace"),
-                16,
-                wf->available ? tokens_.workspace_fg : tokens_.text_disabled));
-            if (!wf->available) {
-                witem->setForeground(0, QColor(tokens_.text_disabled));
+            QTreeWidgetItem* witem = nullptr;
+            if (rebuild) {
+                witem = new QTreeWidgetItem(folder_tree_);
+                witem->setData(0, kRoleNodeKind, QStringLiteral("workspace_root"));
+                witem->setData(0, kRoleFolderPath, QString::fromStdWString(wf->path));
+                QFont bf = witem->font(0);
+                bf.setWeight(QFont::DemiBold);
+                witem->setFont(0, bf);
+                tree_items_by_path_cf_[wf->path_cf] = witem;
+            } else {
+                const auto it = tree_items_by_path_cf_.find(wf->path_cf);
+                if (it != tree_items_by_path_cf_.end()) witem = it->second;
             }
-            QFont bf = witem->font(0);
-            bf.setWeight(QFont::DemiBold);
-            witem->setFont(0, bf);
-            witem->setExpanded(true);
-            if (!all_assets_mode && virtual_view.kind == VirtualViewKind::None && wf->id == current_folder_id) {
-                item_to_select = witem;
+            if (witem) {
+                witem->setData(0, kRoleFolderAvailable, wf->available);
+                witem->setToolTip(
+                    0,
+                    wf->available
+                        ? QString::fromStdWString(wf->path)
+                        : QStringLiteral("%1\n(Workspace folder not found — use Reconnect Workspace...)")
+                              .arg(QString::fromStdWString(wf->path)));
+                applyItemState(witem, *wf, true);
+                populateChildren(populateChildren, witem, wf->id, QStringLiteral("workspace_sub"), true);
+                if (rebuild) restoreExpansion(witem, wf->path_cf, true);
             }
-            populateChildrenRecursive(populateChildrenRecursive, witem, wf->id, QStringLiteral("workspace_sub"));
-            folder_tree_->expandAll();
         }
     }
 
-    if (item_to_select) {
-        folder_tree_->setCurrentItem(item_to_select);
+    if (rebuild) {
+        folder_tree_->setUpdatesEnabled(true);
+        if (folder_tree_->verticalScrollBar()) folder_tree_->verticalScrollBar()->setValue(scroll_before);
     }
-
-    suppress_signals_ = false;
+    if (item_to_select) {
+        if (folder_tree_->currentItem() != item_to_select) {
+            folder_tree_->setCurrentItem(item_to_select);
+            folder_tree_->scrollToItem(item_to_select);
+        }
+    } else if (folder_tree_->currentItem()) {
+        folder_tree_->setCurrentItem(nullptr);
+    }
 }
 
 void ExplorerSidebar::showProjectMenu() {

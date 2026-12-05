@@ -3,7 +3,7 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
     LANGUAGES C CXX RC
 )
@@ -26,7 +26,11 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Svg Network Test)
 # ---------------------------------------------------------------------------
 # Compiler & Linker Hardening + Optimization Flags
 # ---------------------------------------------------------------------------
+# Single source of truth for the version (window title, About, VERSIONINFO, packaging).
+configure_file(resources/pixeltrunk_version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/pixeltrunk_version.h @ONLY)
+
 add_library(iao_build_flags INTERFACE)
+target_include_directories(iao_build_flags INTERFACE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_compile_definitions(iao_build_flags INTERFACE
     UNICODE
     _UNICODE
@@ -58,6 +62,13 @@ if(MSVC)
         /guard:cf
         $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>
     )
+elseif(MINGW)
+    # MinGW-w64 is supported for CI and cross-compiled test builds (release builds use MSVC).
+    target_compile_options(iao_build_flags INTERFACE
+        -Wall -Wextra -Wno-unknown-pragmas -Wno-missing-field-initializers
+        $<$<CONFIG:Release>:-O2>
+    )
+    target_compile_definitions(iao_build_flags INTERFACE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -92,6 +103,8 @@ endif()
 set(IAO_CORE_SOURCES
     src/platform/windows_platform.cpp
     src/platform/single_instance.cpp
+    src/platform/diagnostics_log.cpp
+    src/platform/diagnostics_log.hpp
 )
 
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/project_registry.cpp")
@@ -107,6 +120,16 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/asset_index.cpp")
     list(APPEND IAO_CORE_SOURCES
         src/core/asset_index.cpp
         src/core/directory_scanner.cpp
+        src/core/header_probe_service.cpp
+        src/core/header_probe_service.hpp
+        src/core/library_cache.cpp
+        src/core/library_cache.hpp
+        src/core/incremental_scan.cpp
+        src/core/incremental_scan.hpp
+        src/core/search_query.cpp
+        src/core/search_query.hpp
+        src/core/credits.cpp
+        src/core/credits.hpp
         src/core/filesystem_watcher.cpp
         src/core/filesystem_watcher.hpp
     )
@@ -116,6 +139,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/thumbnail_pipeline.cpp")
     list(APPEND IAO_CORE_SOURCES
         src/core/thumbnail_pipeline.cpp
         src/core/thumbnail_pipeline.hpp
+        src/core/tga_decoder.cpp
+        src/core/tga_decoder.hpp
     )
 endif()
 
@@ -148,6 +173,9 @@ target_link_libraries(iao_core PUBLIC
     shlwapi
     advapi32
     user32
+    userenv
+    uuid
+    dbghelp
 )
 
 # ---------------------------------------------------------------------------
@@ -178,6 +206,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
         src/ui/inspector.hpp
         src/ui/dialogs.cpp
         src/ui/dialogs.hpp
+        src/ui/quick_look.cpp
+        src/ui/quick_look.hpp
+        src/ui/feature_dialogs.cpp
+        src/ui/feature_dialogs.hpp
         src/ui/main_window.cpp
         src/ui/main_window.hpp
     )
@@ -221,6 +253,8 @@ iao_add_test(test_fs_undo_journal tests/test_fs_undo_journal.cpp iao_core)
 if(TARGET iao_ui)
     iao_add_test(test_ui_and_integration tests/test_ui_and_integration.cpp iao_ui)
     iao_add_test(test_security_hardening tests/test_security_hardening.cpp iao_ui)
+    iao_add_test(test_regressions tests/test_regressions.cpp iao_ui)
+    iao_add_test(test_features tests/test_features.cpp iao_ui)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/bench_main.cpp")
         add_executable(iao_bench bench/bench_main.cpp)
         target_link_libraries(iao_bench PRIVATE iao_ui)

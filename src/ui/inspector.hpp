@@ -62,6 +62,8 @@ public:
         const std::vector<AssetEntry>& selected_assets,
         const std::vector<CollectionItem>& all_collections);
     void notifyThumbnailsReady();
+    // Updates the dimensions/format rows when background probing finished for the shown asset.
+    void refreshMetadataIfShowing(const std::vector<AssetId>& updated_ids, const std::vector<AssetEntry>& selected_assets);
 
     QString displayedLocationText() const;
     std::wstring copyPathValue() const noexcept { return current_copy_path_; }
@@ -82,6 +84,8 @@ signals:
     void deleteAssetsRequested();
 
 private:
+    void showDimsAndFormat(const AssetEntry& a);
+
     ThemeTokens tokens_;
     UserPreferences prefs_;
     bool suppress_signals_ = false;

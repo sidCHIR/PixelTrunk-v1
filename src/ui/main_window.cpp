@@ -1,4 +1,9 @@
 #include "ui/main_window.hpp"
+
+#include "core/credits.hpp"
+#include "core/search_query.hpp"
+#include "pixeltrunk_version.h"
+#include "platform/diagnostics_log.hpp"
 #include "ui/icons.hpp"
 
 #ifndef NOMINMAX
@@ -12,6 +17,8 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QCloseEvent>
+#include <QDesktopServices>
+#include <QElapsedTimer>
 #include <QFileDialog>
 #include <QHBoxLayout>
 #include <QInputDialog>
@@ -40,15 +47,21 @@ MainWindow::MainWindow(const AppStartupOptions& opts, QWidget* parent)
       registry_(opts.projects_file.empty() ? (data_dir_ + L"\\projects.json")
                                            : platform::normalizeSeparators(opts.projects_file)),
       metadata_repo_(data_dir_ + L"\\metadata"),
+      library_cache_(data_dir_ + L"\\cache\\library_cache.db"),
       thumbnails_(ThumbnailPipeline::kDefaultMaxCacheBytes, 0, nullptr),
+      header_probe_(asset_index_, 0, nullptr),
       watcher_(this, 260),
       coordinator_(this) {
     coordinator_.setSubsystems(&watcher_, &thumbnails_);
+    if (opts.enable_persistent_cache && library_cache_.open()) {
+        thumbnails_.setPersistentCache(&library_cache_);
+        header_probe_.setPersistentCache(&library_cache_);
+    }
 
     prefs_ = prefs_store_.load();
     registry_.load();
 
-    setWindowTitle(QStringLiteral("PixelTrunk — Indie Asset Organizer v1.0.0"));
+    setWindowTitle(QStringLiteral("PixelTrunk — Indie Asset Organizer v" PIXELTRUNK_VERSION));
     setWindowIcon(officialAppIcon());
     resize(1380, 860);
     setMinimumSize(940, 580);
@@ -67,30 +80,97 @@ MainWindow::MainWindow(const AppStartupOptions& opts, QWidget* parent)
                 ids.reserve(items.size());
                 for (const auto& it : items) {
                     ids.push_back(it.asset_id);
-                    patches.push_back({
-                        it.asset_id,
-                        it.path_cf,
-                        it.orig_width,
-                        it.orig_height,
-                        it.fmt,
-                        it.has_alpha,
-                        it.decode_failed,
-                        it.identity});
+                    AssetIndex::DecodedMetaPatch p;
+                    p.asset_id = it.asset_id;
+                    p.path_cf = it.path_cf;
+                    p.width = it.orig_width;
+                    p.height = it.orig_height;
+                    p.fmt = it.fmt;
+                    p.has_alpha = it.has_alpha;
+                    p.decode_failed = it.decode_failed;
+                    p.identity = it.identity;
+                    p.has_dhash = it.has_dhash;
+                    p.dhash = it.dhash;
+                    p.has_color = it.has_color;
+                    p.dominant_rgb = it.dominant_rgb;
+                    patches.push_back(std::move(p));
                 }
                 const auto patched = asset_index_.applyDecodedMetadataPatches(patches);
                 if (!patched.empty()) {
                     grid_model_->notifyAssetsUpdated(patched);
+                    // New fingerprints can add matches to an open "Find similar" view.
+                    if (virtual_view_.kind == VirtualViewKind::Similar && !header_resync_timer_.isActive()) {
+                        header_resync_timer_.start();
+                    }
                 }
                 grid_panel_->view()->viewport()->update();
                 inspector_->notifyThumbnailsReady();
             });
 
-    // FilesystemWatcher incremental refresh
+    // FilesystemWatcher refresh. Changes seen while a filesystem operation runs are not dropped: they
+    // schedule one follow-up scan once the coordinator is idle again.
+    connect(&watcher_, &FilesystemWatcher::changedPaths, this, [this](const QStringList& paths, bool overflow) {
+        if (overflow) pending_change_overflow_ = true;
+        for (const QString& p : paths) pending_change_paths_.push_back(p.toStdWString());
+        if (pending_change_paths_.size() > IncrementalScanner::kMaxChangedPaths) pending_change_overflow_ = true;
+    });
     connect(&watcher_, &FilesystemWatcher::changed, this, [this]() {
-        if (!shutting_down_ && !coordinator_.isBusy()) {
-            requestAsyncProjectScan();
+        if (shutting_down_) return;
+        if (coordinator_.isBusy()) {
+            rescan_pending_ = true;
+            return;
+        }
+        requestAsyncProjectScan({}, ScanTrigger::Watcher);
+    });
+    connect(&coordinator_, &OperationCoordinator::busyChanged, this, [this](bool busy) {
+        if (busy || shutting_down_ || !rescan_pending_ || scan_in_flight_) return;
+        rescan_pending_ = false;
+        requestAsyncProjectScan({}, ScanTrigger::Watcher);
+    });
+
+    // Background header probes refine dimensions/alpha in place; views repaint, and filters or sorts
+    // that depend on those values are re-evaluated at most once per second (and once at the end).
+    header_resync_timer_.setSingleShot(true);
+    header_resync_timer_.setInterval(1000);
+    connect(&header_resync_timer_, &QTimer::timeout, this, [this]() {
+        if (!shutting_down_ && (filtersNeedDecodedDims() || virtual_view_.kind == VirtualViewKind::Similar)) {
+            syncAllPresentations(grid_panel_->selectedAssetIds());
         }
     });
+    connect(&header_probe_, &HeaderProbeService::headersUpdated, this,
+            [this](const std::vector<AssetId>& ids, int remaining) {
+                if (shutting_down_ || ids.empty()) return;
+                grid_model_->notifyAssetsUpdated(ids);
+                if (filtersNeedDecodedDims()) {
+                    if (remaining == 0) {
+                        header_resync_timer_.stop();
+                        syncAllPresentations(grid_panel_->selectedAssetIds());
+                    } else if (!header_resync_timer_.isActive()) {
+                        header_resync_timer_.start();
+                    }
+                }
+                inspector_->refreshMetadataIfShowing(ids, grid_panel_->selectedAssets());
+            });
+
+    similarity_progress_timer_.setInterval(1000);
+    connect(&similarity_progress_timer_, &QTimer::timeout, this, [this]() {
+        const std::size_t left = thumbnails_.backgroundPending();
+        if (virtual_view_.kind != VirtualViewKind::Similar && left == 0) {
+            similarity_progress_timer_.stop();
+            return;
+        }
+        if (left == 0) {
+            similarity_progress_timer_.stop();
+            setStatusMessage(QStringLiteral("Similarity fingerprints ready (%1 match(es)).").arg(grid_model_->rowCount()));
+        } else {
+            setStatusMessage(QStringLiteral("Finding similar images — %1 file(s) left to fingerprint…").arg(left));
+        }
+    });
+
+    // Folder clicks only mark navigation state dirty; it is written to disk once things settle.
+    view_persist_timer_.setSingleShot(true);
+    view_persist_timer_.setInterval(1500);
+    connect(&view_persist_timer_, &QTimer::timeout, this, [this]() { registry_.flushPendingView(); });
 
     // OperationCoordinator progress & completion signals
     connect(&coordinator_, &OperationCoordinator::progressChanged, this, [this](const OperationProgress& prog) {
@@ -200,7 +280,7 @@ void MainWindow::buildUi() {
     app_title->setToolTip(QStringLiteral("PixelTrunk — Indie Asset Organizer · Organize faster. Create more."));
     tlay->addWidget(app_title);
 
-    auto* ver_pill = new QLabel(QStringLiteral("v1.0.0"), top_bar);
+    auto* ver_pill = new QLabel(QStringLiteral("v" PIXELTRUNK_VERSION), top_bar);
     ver_pill->setStyleSheet(QStringLiteral(
         "padding: 2px 8px; border-radius: 10px; font-size: 10.5px; font-weight: 600;"));
     ver_pill->setProperty("role", QStringLiteral("secondary"));
@@ -426,7 +506,8 @@ void MainWindow::buildUi() {
         all_assets_mode_ = false;
         current_folder_id_ = fid;
         if (const auto* act = registry_.active()) {
-            registry_.updateView(act->id, active_scope_ == ScopeKind::Source ? "source" : "workspace", f->path);
+            registry_.updateViewDeferred(act->id, active_scope_ == ScopeKind::Source ? "source" : "workspace", f->path);
+            persistViewSoon();
         }
         syncAllPresentations();
     });
@@ -511,11 +592,18 @@ void MainWindow::buildUi() {
             snap ? snap->collections : std::vector<CollectionItem>{});
         syncTopAndStatusBars();
     });
-    connect(grid_panel_, &AssetGridPanel::assetActivated, this, [this](AssetId id) {
-        if (const AssetEntry* a = grid_model_->assetById(id)) {
-            platform::revealInExplorer(a->path);
-        }
+    // Double-click opens Quick Look (pixel-perfect preview); "Show in Explorer" stays in the context menu.
+    connect(grid_panel_, &AssetGridPanel::assetActivated, this, [this](AssetId) { actionQuickLook(); });
+    connect(grid_panel_, &AssetGridPanel::quickLookRequested, this, &MainWindow::actionQuickLook);
+    connect(grid_panel_, &AssetGridPanel::openExternallyRequested, this, &MainWindow::actionOpenExternally);
+    connect(grid_panel_, &AssetGridPanel::revealRequested, this, [this](AssetId id) {
+        if (const AssetEntry* a = grid_model_->assetById(id)) platform::revealInExplorer(a->path);
     });
+    connect(grid_panel_, &AssetGridPanel::findSimilarRequested, this, &MainWindow::actionFindSimilar);
+    connect(grid_panel_, &AssetGridPanel::copyReferenceRequested, this, &MainWindow::actionCopyReference);
+    connect(grid_panel_, &AssetGridPanel::packInfoRequested, this, &MainWindow::actionEditPackInfoForAsset);
+    connect(grid_panel_, &AssetGridPanel::showOriginRequested, this, &MainWindow::actionShowOrigin);
+    connect(grid_panel_, &AssetGridPanel::exportCreditsRequested, this, [this]() { actionExportCredits(); });
     connect(grid_panel_, &AssetGridPanel::favoriteToggleRequested, this, [this](AssetId id) {
         if (!registry_.active()) return;
         const AssetEntry* a = grid_model_->assetById(id);
@@ -695,6 +783,16 @@ void MainWindow::bindShortcuts() {
     bind(QKeySequence(Qt::Key_Delete), [this]() { actionDeleteSelected(); });
     bind(QKeySequence(QStringLiteral("Ctrl+Z")), [this]() { actionUndo(); });
     bind(QKeySequence(Qt::Key_Escape), [this]() { actionCancelCut(); });
+    // Grid-scoped keys (must not steal Space/Enter from the search box or dialogs).
+    auto bindGrid = [this](const QKeySequence& seq, auto handler) {
+        auto* sc = new QShortcut(seq, grid_panel_->view());
+        sc->setContext(Qt::WidgetWithChildrenShortcut);
+        connect(sc, &QShortcut::activated, this, handler);
+    };
+    bindGrid(QKeySequence(Qt::Key_Space), [this]() { actionQuickLook(); });
+    bindGrid(QKeySequence(QStringLiteral("Ctrl+Return")), [this]() { actionOpenExternally(); });
+    bindGrid(QKeySequence(QStringLiteral("Ctrl+Enter")), [this]() { actionOpenExternally(); });
+    bindGrid(QKeySequence(QStringLiteral("Ctrl+Shift+C")), [this]() { actionCopyReference(1); });
 }
 
 void MainWindow::applyPreferences(const UserPreferences& prefs, bool persist) {
@@ -809,16 +907,29 @@ void MainWindow::activateProjectById(const std::string& project_id, bool async_s
 }
 
 void MainWindow::refreshCurrentProjectSync(const std::vector<std::wstring>& select_paths_after) {
+    scan_cancel_flag_.store(true, std::memory_order_release);
     joinScanThread();
+    scan_cancel_flag_.store(false, std::memory_order_release);
+    scan_epoch_.fetch_add(1);  // any queued publication from an older scan is now stale
+    scan_in_flight_ = false;
+    pending_change_paths_.clear();  // the full synchronous scan covers every pending change
+    pending_change_overflow_ = false;
     const ProjectEntry* p = registry_.active();
     if (!p) {
+        header_probe_.cancel();
         asset_index_.clear();
         watcher_.setWatchRoots({});
         syncAllPresentations();
         return;
     }
 
-    const ProjectScanOutput scan_out = DirectoryScanner::scanProjectRoots(*p, true, nullptr);
+    QElapsedTimer timer;
+    timer.start();
+    // The synchronous refresh promises a complete index (dimensions included) when it returns, so headers
+    // are probed inline here (in parallel by the scan workers). Async scans defer this to HeaderProbeService.
+    ProjectScanOutput scan_out = DirectoryScanner::scanProjectRoots(*p, false, nullptr);
+    library_cache_.prefillScannedAssets(scan_out.assets);
+    probeUncachedHeadersInline(scan_out.assets);
     const auto hidden = metadata_repo_.listHiddenItems(p->id);
     const auto meta_map = metadata_repo_.getProjectAssetMetadataMap(p->id);
     auto cols = metadata_repo_.listCollections(p->id);
@@ -826,32 +937,23 @@ void MainWindow::refreshCurrentProjectSync(const std::vector<std::wstring>& sele
 
     const auto snap = asset_index_.rebuildFromScan(
         p->id, p->name, scan_out.folders, scan_out.assets, hidden, meta_map, std::move(cols), std::move(searches));
-
-    if (current_folder_id_ == kInvalidFolderId || !snap->findFolder(current_folder_id_)) {
-        if (!p->last_folder.empty()) {
-            if (const FolderEntry* lf = snap->findFolderByPath(p->last_folder)) {
-                current_folder_id_ = lf->id;
-            }
-        }
-        if (current_folder_id_ == kInvalidFolderId) {
-            current_folder_id_ = (active_scope_ == ScopeKind::Source && !snap->source_root_ids.empty())
-                                     ? snap->source_root_ids.front()
-                                     : snap->workspace_root_id;
-        }
-    }
-
-    syncWatcherRoots();
-    syncAllPresentations(
-        select_paths_after.empty() ? grid_panel_->selectedAssetIds() : std::vector<AssetId>{},
-        select_paths_after);
+    onScanPublished(snap, p->last_folder, select_paths_after, std::move(scan_out.diagnostics), false, timer.elapsed());
 }
 
-void MainWindow::requestAsyncProjectScan(const std::vector<std::wstring>& select_paths_after) {
+void MainWindow::requestAsyncProjectScan(
+    const std::vector<std::wstring>& select_paths_after,
+    ScanTrigger trigger) {
     const ProjectEntry* p = registry_.active();
     if (!p) {
+        header_probe_.cancel();
         asset_index_.clear();
         watcher_.setWatchRoots({});
         syncAllPresentations();
+        return;
+    }
+
+    if (trigger == ScanTrigger::Watcher && scan_in_flight_) {
+        rescan_pending_ = true;  // coalesce: rescan once the current scan has been published
         return;
     }
 
@@ -859,15 +961,44 @@ void MainWindow::requestAsyncProjectScan(const std::vector<std::wstring>& select
     scan_cancel_flag_.store(true, std::memory_order_release);
     joinScanThread();
     scan_cancel_flag_.store(false, std::memory_order_release);
+    scan_in_flight_ = true;
+    if (trigger == ScanTrigger::Explicit) rescan_pending_ = false;  // the explicit scan sees those changes
+
+    // Watcher-triggered scans re-list only what changed; explicit scans and overflows rescan everything.
+    std::vector<std::wstring> changed_paths;
+    std::shared_ptr<const IndexSnapshot> base_snapshot;
+    if (trigger == ScanTrigger::Watcher && !pending_change_overflow_ && !pending_change_paths_.empty()) {
+        changed_paths = std::move(pending_change_paths_);
+        base_snapshot = asset_index_.snapshot();
+    }
+    pending_change_paths_.clear();
+    pending_change_overflow_ = false;
 
     const ProjectEntry proj_copy = *p;
     const std::wstring remembered_folder = p->last_folder;
+    const std::uint64_t meta_epoch_at_start = metadata_epoch_.load();
 
     std::lock_guard lk(scan_thread_mutex_);
-    scan_thread_ = std::thread([this, my_epoch, proj_copy, remembered_folder, select_paths_after]() {
-        const ProjectScanOutput scan_out =
-            DirectoryScanner::scanProjectRoots(proj_copy, true, &scan_cancel_flag_);
+    scan_thread_ = std::thread([this, my_epoch, proj_copy, remembered_folder, select_paths_after, meta_epoch_at_start,
+                                changed_paths = std::move(changed_paths), base_snapshot]() {
+        QElapsedTimer timer;
+        timer.start();
+        ProjectScanOutput scan_out;
+        bool incremental = false;
+        if (base_snapshot && base_snapshot->project_id == proj_copy.id) {
+            if (auto inc = IncrementalScanner::reconcile(*base_snapshot, changed_paths, &scan_cancel_flag_)) {
+                scan_out.folders = std::move(inc->folders);
+                scan_out.assets = std::move(inc->assets);
+                scan_out.diagnostics = std::move(inc->diagnostics);
+                incremental = true;
+            }
+        }
+        if (!incremental) {
+            scan_out = DirectoryScanner::scanProjectRoots(proj_copy, false, &scan_cancel_flag_);
+        }
         if (scan_out.cancelled || scan_epoch_.load() != my_epoch) return;
+        // Publish first; dimensions/fingerprints from earlier sessions are restored in the background by
+        // HeaderProbeService (cache hit) so the grid appears without waiting on 20k cache lookups.
 
         const auto hidden = metadata_repo_.listHiddenItems(proj_copy.id);
         const auto meta_map = metadata_repo_.getProjectAssetMetadataMap(proj_copy.id);
@@ -884,33 +1015,147 @@ void MainWindow::requestAsyncProjectScan(const std::vector<std::wstring>& select
             meta_map,
             std::move(cols),
             std::move(searches));
+        const qint64 elapsed = timer.elapsed();
 
         QMetaObject::invokeMethod(
             this,
-            [this, my_epoch, snap, remembered_folder, select_paths_after]() {
+            [this, my_epoch, snap, remembered_folder, select_paths_after, meta_epoch_at_start, elapsed, incremental,
+             diag = std::move(scan_out.diagnostics)]() mutable {
                 if (shutting_down_ || scan_epoch_.load() != my_epoch) return;
-                if (current_folder_id_ == kInvalidFolderId || !snap->findFolder(current_folder_id_)) {
-                    if (!remembered_folder.empty()) {
-                        if (const FolderEntry* lf = snap->findFolderByPath(remembered_folder)) {
-                            current_folder_id_ = lf->id;
-                        }
-                    }
-                    if (current_folder_id_ == kInvalidFolderId) {
-                        current_folder_id_ = (active_scope_ == ScopeKind::Source && !snap->source_root_ids.empty())
-                                                 ? snap->source_root_ids.front()
-                                                 : snap->workspace_root_id;
-                    }
+                scan_in_flight_ = false;
+                const bool meta_changed = metadata_epoch_.load() != meta_epoch_at_start;
+                onScanPublished(snap, remembered_folder, select_paths_after, std::move(diag), meta_changed, elapsed,
+                                incremental);
+                if (rescan_pending_ && !coordinator_.isBusy()) {
+                    rescan_pending_ = false;
+                    requestAsyncProjectScan({}, ScanTrigger::Watcher);
                 }
-                syncWatcherRoots();
-                syncAllPresentations(
-                    select_paths_after.empty() ? grid_panel_->selectedAssetIds() : std::vector<AssetId>{},
-                    select_paths_after);
             },
             Qt::QueuedConnection);
     });
 }
 
+void MainWindow::remapNavigationTo(const IndexSnapshot& next) {
+    if (!presented_snap_ || current_folder_id_ == kInvalidFolderId) return;
+    if (presented_snap_->project_id != next.project_id) return;
+    const FolderEntry* old_f = presented_snap_->findFolder(current_folder_id_);
+    if (old_f == nullptr) return;
+    std::wstring path = old_f->path;
+    while (!path.empty()) {
+        if (const FolderEntry* nf = next.findFolderByPath(path)) {
+            current_folder_id_ = nf->id;
+            return;
+        }
+        const auto sep = path.find_last_of(L'\\');
+        if (sep == std::wstring::npos || sep < 3) break;
+        path.resize(sep);
+    }
+    current_folder_id_ = kInvalidFolderId;
+}
+
+void MainWindow::onScanPublished(
+    const std::shared_ptr<const IndexSnapshot>& snap,
+    const std::wstring& remembered_folder,
+    const std::vector<std::wstring>& select_paths_after,
+    ScanDiagnostics diagnostics,
+    bool metadata_changed_during_scan,
+    qint64 elapsed_ms,
+    bool incremental) {
+    if (incremental) {
+        ++incremental_scans_;
+    } else {
+        ++full_scans_;
+    }
+    remapNavigationTo(*snap);
+    if (current_folder_id_ == kInvalidFolderId || !snap->findFolder(current_folder_id_)) {
+        current_folder_id_ = kInvalidFolderId;
+        if (!remembered_folder.empty()) {
+            if (const FolderEntry* lf = snap->findFolderByPath(remembered_folder)) {
+                current_folder_id_ = lf->id;
+            }
+        }
+        if (current_folder_id_ == kInvalidFolderId) {
+            current_folder_id_ = (active_scope_ == ScopeKind::Source && !snap->source_root_ids.empty())
+                                     ? snap->source_root_ids.front()
+                                     : snap->workspace_root_id;
+        }
+    }
+
+    syncWatcherRoots();
+    if (metadata_changed_during_scan) {
+        // A tag/favorite/collection edit landed while this scan was reading metadata: re-apply it.
+        refreshMetadataOnly();
+    }
+    syncAllPresentations(
+        select_paths_after.empty() ? grid_panel_->selectedAssetIds() : std::vector<AssetId>{},
+        select_paths_after);
+    header_probe_.probeMissing(*asset_index_.snapshot());
+
+    // Make indexing gaps visible instead of silently "missing" folders. An incremental pass only saw the
+    // folders it re-listed, so its findings are merged into (not substituted for) the last full report.
+    const bool had_gaps = !diagnostics.empty();
+    if (incremental) {
+        auto mergeUnique = [](std::vector<std::wstring>& dst, const std::vector<std::wstring>& src) {
+            for (const auto& p : src) {
+                if (std::none_of(dst.begin(), dst.end(), [&](const std::wstring& d) {
+                        return platform::equalsOrdinalIgnoreCase(d, p);
+                    })) {
+                    dst.push_back(p);
+                }
+            }
+        };
+        mergeUnique(last_scan_diag_.unreadable_dirs, diagnostics.unreadable_dirs);
+        mergeUnique(last_scan_diag_.skipped_links, diagnostics.skipped_links);
+        mergeUnique(last_scan_diag_.depth_limited, diagnostics.depth_limited);
+    } else {
+        last_scan_diag_ = std::move(diagnostics);
+    }
+    if (had_gaps) {
+        QStringList parts;
+        if (!last_scan_diag_.unreadable_dirs.empty()) {
+            parts << QStringLiteral("%1 folder(s) could not be read").arg(last_scan_diag_.unreadable_dirs.size());
+        }
+        if (!last_scan_diag_.skipped_links.empty()) {
+            parts << QStringLiteral("%1 linked folder(s) skipped").arg(last_scan_diag_.skipped_links.size());
+        }
+        if (!last_scan_diag_.depth_limited.empty()) {
+            parts << QStringLiteral("%1 folder(s) deeper than %2 levels skipped")
+                         .arg(last_scan_diag_.depth_limited.size())
+                         .arg(DirectoryScanner::kMaxDirectoryDepth);
+        }
+        setStatusMessage(QStringLiteral("Indexed %1 assets in %2 ms · %3 (Actions → Library Health)")
+                             .arg(snap->assets.size())
+                             .arg(elapsed_ms)
+                             .arg(parts.join(QStringLiteral(" · "))));
+    }
+}
+
+void MainWindow::probeUncachedHeadersInline(std::vector<ScannedAssetRaw>& assets) {
+    for (std::size_t idx : DirectoryScanner::probeHeaders(assets)) {
+        const auto& a = assets[idx];
+        CachedImageMeta m;
+        m.width = a.width;
+        m.height = a.height;
+        m.fmt = a.fmt;
+        m.has_alpha = a.has_alpha;
+        m.header_probed = true;
+        library_cache_.putMeta(platform::caseFold(platform::normalizeSeparators(a.path)), a.size_bytes, a.mtime_100ns, m);
+    }
+}
+
+void MainWindow::persistViewSoon() {
+    view_persist_timer_.start();
+}
+
+bool MainWindow::filtersNeedDecodedDims() const {
+    const FilterCriteria crit = filter_bar_->criteria();
+    return crit.dimension_filter != "ANY" || crit.transparency_filter != "ANY" ||
+           crit.orientation != "ANY" || crit.sort_key == "dim_desc" ||
+           SearchQuery::parse(crit.query).usesDecodedMetadata();
+}
+
 void MainWindow::refreshMetadataOnly() {
+    metadata_epoch_.fetch_add(1);
     const ProjectEntry* p = registry_.active();
     if (!p) return;
     const auto prev_sel = grid_panel_->selectedAssetIds();
@@ -927,12 +1172,14 @@ void MainWindow::syncWatcherRoots() {
         watcher_.setWatchRoots({});
         return;
     }
+    // Unavailable roots are watched too: the watcher retries them and reports when they come back
+    // (e.g. an external drive holding a Source pack is plugged in again).
     std::vector<std::wstring> roots;
-    if (const auto* wf = snap->findFolder(snap->workspace_root_id); wf && wf->available) {
+    if (const auto* wf = snap->findFolder(snap->workspace_root_id)) {
         roots.push_back(wf->path);
     }
     for (FolderId sid : snap->source_root_ids) {
-        if (const auto* sf = snap->findFolder(sid); sf && sf->available) {
+        if (const auto* sf = snap->findFolder(sid)) {
             roots.push_back(sf->path);
         }
     }
@@ -945,25 +1192,9 @@ void MainWindow::syncAllPresentations(
     auto snap = asset_index_.snapshot();
     const bool has_proj = (registry_.active() != nullptr && snap && !snap->project_id.empty());
 
+    // Dimension/alpha data comes from HeaderProbeService in the background; never probe on the GUI thread.
+    presented_snap_ = has_proj ? snap : nullptr;
     const FilterCriteria crit = filter_bar_->criteria();
-    if (has_proj &&
-        (crit.dimension_filter != "ANY" || crit.transparency_filter != "ANY" ||
-         crit.orientation != "ANY" || crit.sort_key == "dim_desc")) {
-        std::vector<AssetIndex::DecodedMetaPatch> hdr_patches;
-        for (const auto& a : snap->assets) {
-            if (!a.header_probed && !a.decode_failed && a.width == 0 && a.size_bytes > 0) {
-                const auto pr = DirectoryScanner::probeImageHeaderFast(a.path);
-                if (pr.ok) {
-                    hdr_patches.push_back({
-                        a.id, a.path_cf, pr.width, pr.height, pr.fmt, pr.has_alpha, false, a.identity});
-                }
-            }
-        }
-        if (!hdr_patches.empty()) {
-            asset_index_.applyDecodedMetadataPatches(hdr_patches);
-            snap = asset_index_.snapshot();
-        }
-    }
 
     filter_bar_->setAvailableTags(has_proj ? snap->tag_counts : std::vector<std::pair<std::string, int>>{});
 
@@ -1938,12 +2169,24 @@ void MainWindow::actionDropExternalFiles(FolderId explicit_dest_id, const std::v
         }
         return out;
     };
-    spec.on_complete_gui = [this](const OperationOutcome& out) {
+    spec.on_complete_gui = [this, pid = ctx->project_id](const OperationOutcome& out) {
         if (!out.ok && !out.cancelled) {
             NoticeDialog::showNotice(this, QStringLiteral("Copy / Import"), QString::fromStdString(out.message), tokens_);
         }
         std::vector<std::wstring> created;
         for (const auto& c : out.completed) created.push_back(c.target);
+        // Provenance (B2): remember where every imported file came from, so credits and "Show Original"
+        // keep working after the Workspace copy is renamed or moved.
+        std::vector<AssetOrigin> origins;
+        for (const auto& c : out.completed) {
+            if (c.is_dir || c.source.empty() || c.target.empty()) continue;
+            AssetOrigin o;
+            o.asset_path = c.target;
+            o.source_path = c.source;
+            o.source_root = sourceRootOf(platform::canonicalPath(c.source, false).value_or(c.source));
+            origins.push_back(std::move(o));
+        }
+        metadata_repo_.recordAssetOrigins(pid, origins);
         requestAsyncProjectScan(created);
         setStatusMessage(QString::fromStdString(out.message));
     };
@@ -2372,6 +2615,32 @@ void MainWindow::showActionsDropdown() {
         syncAllPresentations(grid_panel_->selectedAssetIds());
     });
 
+    QAction* a_health = m.addAction(renderIcon(QStringLiteral("pulse"), 14, tokens_.icon_secondary),
+                                    QStringLiteral("Library Health..."));
+    a_health->setEnabled(p != nullptr);
+    connect(a_health, &QAction::triggered, this, &MainWindow::actionLibraryHealth);
+
+    QAction* a_credits = m.addAction(renderIcon(QStringLiteral("export"), 14, tokens_.icon_secondary),
+                                     selected.empty() ? QStringLiteral("Export Credits for Workspace...")
+                                                      : QStringLiteral("Export Credits for Selection..."));
+    a_credits->setEnabled(p != nullptr);
+    connect(a_credits, &QAction::triggered, this, [this]() { actionExportCredits(); });
+
+    {
+        // Pack info for the Source being browsed (or the selected Source asset).
+        std::wstring root;
+        if (!selected.empty() && selected.front().scope == ScopeKind::Source) {
+            root = sourceRootOf(selected.front().path);
+        } else if (const auto snap = asset_index_.snapshot()) {
+            if (const FolderEntry* f = snap->findFolder(current_folder_id_); f && f->scope == ScopeKind::Source) {
+                root = sourceRootOf(f->path);
+            }
+        }
+        QAction* a_pack = m.addAction(QStringLiteral("Pack Info & License..."));
+        a_pack->setEnabled(!root.empty());
+        connect(a_pack, &QAction::triggered, this, [this, root]() { actionEditPackInfo(root); });
+    }
+
     QAction* a_dup = m.addAction(QStringLiteral("Find Duplicates in Workspace..."));
     a_dup->setEnabled(p != nullptr);
     connect(a_dup, &QAction::triggered, this, &MainWindow::actionScanDuplicates);
@@ -2446,8 +2715,15 @@ void MainWindow::shutdownBackgroundSubsystems() {
 
     scan_cancel_flag_.store(true, std::memory_order_release);
     joinScanThread();
+    view_persist_timer_.stop();
+    header_resync_timer_.stop();
+    similarity_progress_timer_.stop();
+    if (quick_look_) quick_look_->close();
+    registry_.flushPendingView();
+    header_probe_.shutdown();
     watcher_.stop();
     thumbnails_.shutdown();
+    library_cache_.close();
     coordinator_.shutdown();
     metadata_repo_.closeAll();
     workspace_lock_.release();
@@ -2478,6 +2754,313 @@ bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr
         }
     }
     return QMainWindow::nativeEvent(eventType, message, result);
+}
+
+// ---------------------------------------------------------------------------
+// v1.1 Features: Quick Look, similarity, references, provenance & credits, health
+// ---------------------------------------------------------------------------
+std::wstring MainWindow::sourceRootOf(const std::wstring& path) const {
+    std::wstring best;
+    if (const ProjectEntry* p = registry_.active()) {
+        for (const auto& s : p->sources) {
+            const std::wstring c = platform::canonicalPath(s, false).value_or(platform::normalizeSeparators(s));
+            if (platform::isSubpathOrEqual(path, c) && c.size() > best.size()) best = c;
+        }
+    }
+    return best;
+}
+
+void MainWindow::actionQuickLook() {
+    const auto sel = grid_panel_->selectedAssetIds();
+    if (grid_model_->rowCount() == 0) return;
+    std::vector<AssetEntry> sequence = grid_model_->visibleAssetsCopy();
+    int index = 0;
+    if (!sel.empty()) index = std::max(0, grid_model_->rowForAssetId(sel.front()));
+    if (!quick_look_) {
+        quick_look_ = new QuickLookDialog(this);
+        connect(quick_look_, &QuickLookDialog::currentAssetChanged, this, [this](AssetId id) {
+            grid_panel_->restoreSelectedAssetIds({id});
+        });
+    }
+    quick_look_->setTokens(tokens_);
+    quick_look_->showSequence(std::move(sequence), index);
+}
+
+void MainWindow::actionOpenExternally() {
+    const auto selected = grid_panel_->selectedAssets();
+    int opened = 0;
+    for (const auto& a : selected) {
+        if (opened >= 12) break;  // guard against accidentally launching hundreds of editor windows
+        if (QDesktopServices::openUrl(QUrl::fromLocalFile(QString::fromStdWString(a.path)))) ++opened;
+    }
+    if (selected.size() > 12) {
+        setStatusMessage(QStringLiteral("Opened the first 12 of %1 selected files.").arg(selected.size()));
+    }
+}
+
+void MainWindow::actionFindSimilar(AssetId reference_id) {
+    const auto snap = asset_index_.snapshot();
+    const AssetEntry* ref = snap ? snap->findAsset(reference_id) : nullptr;
+    if (!ref) return;
+    virtual_view_ = {VirtualViewKind::Similar, std::to_string(reference_id), "Similar to " + ref->name_utf8};
+    all_assets_mode_ = true;
+
+    // Fingerprints come from decoded thumbnails. Make sure the reference is fingerprinted first, then the rest
+    // of the library in the background (which also warms the thumbnail cache).
+    auto requestFor = [](const AssetEntry& a) {
+        ThumbnailRequest r;
+        r.asset_id = a.id;
+        r.path = a.path;
+        r.path_cf = a.path_cf;
+        r.identity = a.identity;
+        r.size_bytes = a.size_bytes;
+        r.mtime_100ns = a.mtime_100ns;
+        r.bucket_px = 160;
+        return r;
+    };
+    if (!ref->has_dhash.load() && !ref->decode_failed.load()) {
+        ThumbnailRequest r = requestFor(*ref);
+        r.priority = ThumbnailPriority::InspectorPreview;
+        thumbnails_.submitSingle(r);
+    }
+    std::vector<ThumbnailRequest> todo;
+    for (const auto& a : snap->assets) {
+        if (a.has_dhash.load() || a.decode_failed.load() || a.online_only || a.id == reference_id) continue;
+        todo.push_back(requestFor(a));
+    }
+    const std::size_t queued = thumbnails_.submitBackground(todo);
+    syncAllPresentations();
+    if (queued > 0) {
+        setStatusMessage(QStringLiteral("Finding similar images — fingerprinting %1 file(s) in the background…").arg(queued));
+        similarity_progress_timer_.start();
+    }
+}
+
+QString MainWindow::referenceTextFor(const AssetEntry& a, int kind) const {
+    const auto snap = asset_index_.snapshot();
+    auto rootOf = [&]() -> std::wstring {
+        if (a.scope == ScopeKind::Source) return sourceRootOf(a.path);
+        if (const FolderEntry* w = snap ? snap->findFolder(snap->workspace_root_id) : nullptr) return w->path;
+        return {};
+    };
+    auto relativeTo = [&](const std::wstring& root) {
+        std::wstring rel = a.path;
+        if (!root.empty() && platform::isSubpathOrEqual(a.path, root)) {
+            rel = a.path.substr(root.size());
+            while (!rel.empty() && rel.front() == L'\\') rel.erase(rel.begin());
+        }
+        std::replace(rel.begin(), rel.end(), L'\\', L'/');
+        return rel;
+    };
+    switch (kind) {
+        case 0:
+            return QString::fromStdWString(a.path);
+        case 1:
+            return QString::fromStdWString(relativeTo(rootOf()));
+        case 2: {
+            // res:// is relative to the folder containing project.godot (searched upwards from the asset).
+            std::filesystem::path dir = std::filesystem::path(a.path).parent_path();
+            const std::wstring stop = rootOf();
+            for (int guard = 0; guard < 64 && !dir.empty(); ++guard) {
+                std::error_code ec;
+                if (std::filesystem::exists(dir / L"project.godot", ec)) {
+                    return QStringLiteral("res://") + QString::fromStdWString(relativeTo(dir.wstring()));
+                }
+                if (platform::equalsOrdinalIgnoreCase(dir.wstring(), stop) || dir == dir.parent_path()) break;
+                dir = dir.parent_path();
+            }
+            return QStringLiteral("res://") + QString::fromStdWString(relativeTo(rootOf()));
+        }
+        case 3: {
+            const ProjectEntry* p = registry_.active();
+            if (!p) return {};
+            std::vector<std::wstring> roots;
+            for (const auto& s : p->sources) roots.push_back(platform::canonicalPath(s, false).value_or(s));
+            auto& repo = const_cast<MetadataRepository&>(metadata_repo_);
+            return QString::fromStdString(CreditsBuilder::creditLineFor(a, roots, repo.getAssetOriginsMap(p->id),
+                                                                        repo.listSourcePacks(p->id)));
+        }
+        default:
+            return {};
+    }
+}
+
+void MainWindow::actionCopyReference(int kind) {
+    const auto selected = grid_panel_->selectedAssets();
+    if (selected.empty()) return;
+    QStringList lines;
+    for (const auto& a : selected) {
+        const QString t = referenceTextFor(a, kind);
+        if (!t.isEmpty() && (kind != 3 || !lines.contains(t))) lines << t;
+    }
+    if (lines.isEmpty()) {
+        setStatusMessage(kind == 3 ? QStringLiteral("No credit information recorded — use “Pack Info & License” on the Source pack.")
+                                   : QStringLiteral("Nothing to copy."));
+        return;
+    }
+    ignore_clipboard_signal_ = true;
+    QApplication::clipboard()->setText(lines.join(QLatin1Char('\n')));
+    ignore_clipboard_signal_ = false;
+    setStatusMessage(QStringLiteral("Copied %1 reference(s).").arg(lines.size()));
+}
+
+void MainWindow::actionEditPackInfo(const std::wstring& source_root) {
+    const ProjectEntry* p = registry_.active();
+    if (!p || source_root.empty()) return;
+    SourcePackInfo info = metadata_repo_.getSourcePack(p->id, source_root).value_or(SourcePackInfo{});
+    info.root = source_root;
+    if (info.pack_name.empty()) info.pack_name = std::filesystem::path(source_root).filename().string();
+    auto edited = PackInfoDialog::edit(this, info, tokens_);
+    if (!edited) return;
+    std::string err;
+    if (!metadata_repo_.upsertSourcePack(p->id, *edited, &err)) {
+        NoticeDialog::showNotice(this, QStringLiteral("Pack Info"), QString::fromStdString(err), tokens_);
+        return;
+    }
+    setStatusMessage(QStringLiteral("Saved pack info for %1.").arg(QString::fromStdString(edited->pack_name)));
+}
+
+void MainWindow::actionEditPackInfoForAsset(AssetId asset_id) {
+    const AssetEntry* a = grid_model_->assetById(asset_id);
+    if (!a) return;
+    actionEditPackInfo(sourceRootOf(a->path));
+}
+
+void MainWindow::actionShowOrigin(AssetId asset_id) {
+    const ProjectEntry* p = registry_.active();
+    const AssetEntry* a = grid_model_->assetById(asset_id);
+    if (!p || !a) return;
+    const auto origin = metadata_repo_.getAssetOrigin(p->id, a->path);
+    if (!origin) {
+        NoticeDialog::showNotice(this, QStringLiteral("Original Source"),
+                                 QStringLiteral("No origin is recorded for this file. Origins are recorded for files "
+                                                "copied into the Workspace with PixelTrunk 1.1 or later."),
+                                 tokens_);
+        return;
+    }
+    const auto snap = asset_index_.snapshot();
+    const AssetEntry* src = snap ? snap->findAssetByPath(origin->source_path) : nullptr;
+    if (!src) {
+        NoticeDialog::showNotice(this, QStringLiteral("Original Source"),
+                                 QStringLiteral("Copied from:\n%1\n\nThat file is not in a linked Source right now.")
+                                     .arg(QString::fromStdWString(origin->source_path)),
+                                 tokens_);
+        return;
+    }
+    active_scope_ = ScopeKind::Source;
+    sidebar_->setScopeMode(active_scope_);
+    virtual_view_ = {};
+    all_assets_mode_ = false;
+    current_folder_id_ = src->folder_id;
+    syncAllPresentations({}, {src->path});
+    setStatusMessage(QStringLiteral("Original: %1").arg(QString::fromStdWString(origin->source_path)));
+}
+
+void MainWindow::actionExportCredits(const std::wstring& output_path) {
+    const ProjectEntry* p = registry_.active();
+    const auto snap = asset_index_.snapshot();
+    if (!p || !snap) return;
+    // Selection, or every Workspace asset (what ships with the game) when nothing is selected.
+    const auto selected_ids = grid_panel_->selectedAssetIds();
+    std::vector<const AssetEntry*> assets;
+    if (!selected_ids.empty()) {
+        for (AssetId id : selected_ids) {
+            if (const AssetEntry* a = snap->findAsset(id)) assets.push_back(a);
+        }
+    } else {
+        for (const auto& a : snap->assets) {
+            if (a.scope == ScopeKind::Workspace) assets.push_back(&a);
+        }
+    }
+    std::wstring out_path = output_path;
+    CreditsFormat fmt = CreditsFormat::Markdown;
+    if (out_path.empty()) {
+        QString selected_filter;
+        const QString start = QString::fromStdWString(p->workspace + L"\\CREDITS.md");
+        const QString chosen = QFileDialog::getSaveFileName(
+            this, QStringLiteral("Export Credits"), start,
+            QStringLiteral("Markdown (*.md);;Plain text (*.txt);;CSV (*.csv)"), &selected_filter);
+        if (chosen.isEmpty()) return;
+        out_path = platform::normalizeSeparators(chosen.toStdWString());
+    }
+    const std::wstring lower = platform::caseFold(out_path);
+    if (lower.ends_with(L".csv")) fmt = CreditsFormat::Csv;
+    else if (lower.ends_with(L".txt")) fmt = CreditsFormat::PlainText;
+
+    std::vector<std::wstring> roots;
+    for (const auto& s : p->sources) roots.push_back(platform::canonicalPath(s, false).value_or(s));
+    const auto report = CreditsBuilder::build(assets, roots, metadata_repo_.getAssetOriginsMap(p->id),
+                                              metadata_repo_.listSourcePacks(p->id), fmt, p->name,
+                                              platform::currentUtcIso8601().substr(0, 10));
+    std::string err;
+    if (!platform::atomicWriteFile(out_path, report.text, &err)) {
+        NoticeDialog::showNotice(this, QStringLiteral("Export Credits"), QString::fromStdString(err), tokens_);
+        return;
+    }
+    QString msg = QStringLiteral("Credits written for %1 asset(s): %2 attributed.")
+                      .arg(report.asset_count)
+                      .arg(report.attributed_count);
+    if (!report.packs_missing_info.empty()) {
+        msg += QStringLiteral(" %1 pack(s) still need licence info.").arg(report.packs_missing_info.size());
+    }
+    if (!report.unknown_origin.empty()) {
+        msg += QStringLiteral(" %1 file(s) have no recorded Source.").arg(report.unknown_origin.size());
+    }
+    setStatusMessage(msg);
+}
+
+LibraryHealthData MainWindow::collectLibraryHealth() const {
+    LibraryHealthData d;
+    const auto snap = asset_index_.snapshot();
+    if (snap) {
+        d.asset_count = snap->assets.size();
+        d.folder_count = snap->folders.size() > 0 ? snap->folders.size() - 1 : 0;
+        for (const auto& a : snap->assets) {
+            if (a.decode_failed.load()) {
+                ++d.decode_failures;
+                if (d.broken_files.size() < 25) d.broken_files.push_back(a.path);
+            }
+            if (a.online_only) ++d.online_only;
+            if (!a.header_probed.load() && !a.online_only) ++d.not_yet_probed;
+        }
+        for (const auto& f : snap->folders) {
+            if (f.is_root && !f.available && !f.path.empty()) d.unavailable_roots.push_back(f.path);
+        }
+    }
+    d.diagnostics = last_scan_diag_;
+    d.cache = const_cast<LibraryCache&>(library_cache_).stats();
+    d.log_path = platform::diagnosticsLogPath();
+    return d;
+}
+
+void MainWindow::actionLibraryHealth() {
+    switch (LibraryHealthDialog::show(this, collectLibraryHealth(), tokens_)) {
+        case LibraryHealthDialog::Action::Rescan:
+            requestAsyncProjectScan();
+            setStatusMessage(QStringLiteral("Rescanning library…"));
+            break;
+        case LibraryHealthDialog::Action::ClearCache:
+            actionClearCache();
+            break;
+        case LibraryHealthDialog::Action::OpenLogFolder:
+            if (const std::wstring log = platform::diagnosticsLogPath(); !log.empty()) platform::revealInExplorer(log);
+            break;
+        case LibraryHealthDialog::Action::None:
+            break;
+    }
+}
+
+void MainWindow::actionClearCache() {
+    thumbnails_.cancelPending();
+    thumbnails_.clearCache();
+    std::string err;
+    if (!library_cache_.clear(&err)) {
+        NoticeDialog::showNotice(this, QStringLiteral("Clear Cache"), QString::fromStdString(err), tokens_);
+        return;
+    }
+    grid_panel_->view()->viewport()->update();
+    grid_panel_->scheduleViewportThumbnails();
+    setStatusMessage(QStringLiteral("Thumbnail cache cleared."));
 }
 
 }  // namespace iao::ui

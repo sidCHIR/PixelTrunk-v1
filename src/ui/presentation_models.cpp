@@ -1,9 +1,13 @@
 #include "ui/presentation_models.hpp"
+#include "core/search_query.hpp"
+#include "core/thumbnail_pipeline.hpp"
 #include "platform/windows_platform.hpp"
 
 #include <QUrl>
 
 #include <algorithm>
+#include <cstdlib>
+#include <optional>
 
 namespace iao::ui {
 
@@ -201,12 +205,15 @@ void AssetGridModel::rebuildVisibleList() {
         snapshot_->collectDescendantFolderIds(current_folder_id_, recursive_subfolders_, allowed_folders);
     }
 
-    // 2. Pre-fold search query
-    std::string raw_q = filter_.query;
-    while (!raw_q.empty() && std::isspace(static_cast<unsigned char>(raw_q.front()))) raw_q.erase(raw_q.begin());
-    while (!raw_q.empty() && std::isspace(static_cast<unsigned char>(raw_q.back()))) raw_q.pop_back();
-    const bool tag_only_query = (!raw_q.empty() && raw_q.front() == '#');
-    const std::string folded_q = platform::caseFoldUtf8(tag_only_query ? raw_q.substr(1) : raw_q);
+    // 2. Parse the search box once (plain words, #tags, and key:value filters — see SearchQuery).
+    const SearchQuery search = SearchQuery::parse(filter_.query);
+    std::vector<std::string> folder_cf_utf8;
+    if (search.usesFolderPath()) {
+        folder_cf_utf8.resize(snapshot_->folders.size());
+        for (std::size_t i = 1; i < snapshot_->folders.size(); ++i) {
+            folder_cf_utf8[i] = platform::wideToUtf8(snapshot_->folders[i].path_cf);
+        }
+    }
 
     ImageFormat target_fmt = ImageFormat::Unknown;
     if (filter_.fmt != "ALL" && !filter_.fmt.empty()) {
@@ -217,6 +224,17 @@ void AssetGridModel::rebuildVisibleList() {
         (virtual_view_.kind == VirtualViewKind::Tag) ? platform::caseFoldUtf8(virtual_view_.id_or_tag) : std::string{};
 
     visible_indices_.reserve(snapshot_->assets.size());
+
+    // "Find visually similar": distance of every fingerprinted asset to the reference asset.
+    std::optional<std::uint64_t> similar_ref;
+    std::vector<int> similar_distance;
+    if (virtual_view_.kind == VirtualViewKind::Similar) {
+        const AssetId ref_id = static_cast<AssetId>(std::strtoull(virtual_view_.id_or_tag.c_str(), nullptr, 10));
+        if (const AssetEntry* ref = snapshot_->findAsset(ref_id); ref != nullptr && ref->has_dhash.load()) {
+            similar_ref = ref->dhash.load();
+            similar_distance.assign(snapshot_->assets.size(), 65);
+        }
+    }
 
     for (std::size_t i = 0; i < snapshot_->assets.size(); ++i) {
         const AssetEntry& a = snapshot_->assets[i];
@@ -240,6 +258,12 @@ void AssetGridModel::rebuildVisibleList() {
                 continue;
             }
         }
+        if (virtual_view_.kind == VirtualViewKind::Similar) {
+            if (!similar_ref || !a.has_dhash.load()) continue;
+            const int d = hammingDistance64(*similar_ref, a.dhash.load());
+            if (d > kSimilarityMaxDistance) continue;
+            similar_distance[i] = d;
+        }
 
         // Favorites toggle
         if (filter_.favorites_only && !a.favorite) {
@@ -260,7 +284,7 @@ void AssetGridModel::rebuildVisibleList() {
 
         // Dimension filter (evaluated on max(width, height); <= 0 excluded)
         if (filter_.dimension_filter != "ANY" && !filter_.dimension_filter.empty()) {
-            const std::uint32_t mx = std::max(a.width, a.height);
+            const std::uint32_t mx = std::max(a.width.load(), a.height.load());
             if (mx == 0) continue;
             if (filter_.dimension_filter == "SMALL" && mx > 128) continue;
             if (filter_.dimension_filter == "MEDIUM" && (mx < 129 || mx > 512)) continue;
@@ -280,57 +304,65 @@ void AssetGridModel::rebuildVisibleList() {
             if (filter_.orientation == "PORTRAIT" && a.height <= a.width) continue;
         }
 
-        // Search query (#tag or filename/tag substring)
-        if (!folded_q.empty()) {
-            bool matched = false;
-            if (!tag_only_query && a.name_folded_utf8.find(folded_q) != std::string::npos) {
-                matched = true;
-            }
-            if (!matched) {
-                for (const auto& t : a.tags) {
-                    if (t.find(folded_q) != std::string::npos) {
-                        matched = true;
-                        break;
-                    }
-                }
-            }
-            if (!matched) continue;
+        // Search query
+        if (!search.empty()) {
+            const std::string_view fpath =
+                (a.folder_id < folder_cf_utf8.size()) ? std::string_view(folder_cf_utf8[a.folder_id]) : std::string_view{};
+            if (!search.matches(a, fpath)) continue;
         }
 
         visible_indices_.push_back(i);
         visible_total_bytes_ += a.size_bytes;
     }
 
-    // 3. Deterministic C++ sort
+    // 3. Deterministic C++ sort.
+    // Decoded fields (dimensions/format) can be refined concurrently by background probes, so they are
+    // read exactly once into a local key table: a comparator must never observe a value change mid-sort.
     const auto& assets = snapshot_->assets;
     const std::string& sk = filter_.sort_key;
+    std::vector<std::uint64_t> volatile_key;
+    if (sk == "dim_desc" || sk == "fmt_asc") {
+        volatile_key.assign(assets.size(), 0);
+        for (std::size_t idx : visible_indices_) {
+            const AssetEntry& a = assets[idx];
+            volatile_key[idx] = (sk == "dim_desc")
+                                    ? static_cast<std::uint64_t>(a.width.load()) * a.height.load()
+                                    : static_cast<std::uint64_t>(a.fmt.load());
+        }
+    }
     std::sort(visible_indices_.begin(), visible_indices_.end(), [&](std::size_t ia, std::size_t ib) {
         const AssetEntry& a = assets[ia];
         const AssetEntry& b = assets[ib];
+        if (!similar_distance.empty() && similar_distance[ia] != similar_distance[ib]) {
+            return similar_distance[ia] < similar_distance[ib];  // closest matches first
+        }
+        // Names use a natural sort key so numbered sequences read in order: frame_2 < frame_10.
         if (sk == "name_desc") {
-            if (a.name_folded_utf8 != b.name_folded_utf8) return a.name_folded_utf8 > b.name_folded_utf8;
+            if (a.natural_key != b.natural_key) return a.natural_key > b.natural_key;
             return a.path_cf > b.path_cf;
         }
         if (sk == "size_desc") {
             if (a.size_bytes != b.size_bytes) return a.size_bytes > b.size_bytes;
-            return a.name_folded_utf8 < b.name_folded_utf8;
+            return a.natural_key < b.natural_key;
         }
         if (sk == "size_asc") {
             if (a.size_bytes != b.size_bytes) return a.size_bytes < b.size_bytes;
-            return a.name_folded_utf8 < b.name_folded_utf8;
+            return a.natural_key < b.natural_key;
         }
         if (sk == "dim_desc") {
-            const std::uint64_t area_a = static_cast<std::uint64_t>(a.width) * a.height;
-            const std::uint64_t area_b = static_cast<std::uint64_t>(b.width) * b.height;
+            const std::uint64_t area_a = volatile_key[ia];
+            const std::uint64_t area_b = volatile_key[ib];
             if (area_a != area_b) return area_a > area_b;
-            return a.name_folded_utf8 < b.name_folded_utf8;
+            return a.natural_key < b.natural_key;
         }
         if (sk == "fmt_asc") {
-            if (a.fmt != b.fmt) return static_cast<int>(a.fmt) < static_cast<int>(b.fmt);
-            return a.name_folded_utf8 < b.name_folded_utf8;
+            const std::uint64_t fa = volatile_key[ia];
+            const std::uint64_t fb = volatile_key[ib];
+            if (fa != fb) return fa < fb;
+            return a.natural_key < b.natural_key;
         }
         // Default: name_asc
-        if (a.name_folded_utf8 != b.name_folded_utf8) return a.name_folded_utf8 < b.name_folded_utf8;
+        if (a.natural_key != b.natural_key) return a.natural_key < b.natural_key;
         return a.path_cf < b.path_cf;
     });
 

@@ -23,6 +23,7 @@ enum class VirtualViewKind : std::uint8_t {
     Collection,
     Tag,
     SavedSearch,
+    Similar,   // id_or_tag = reference AssetId (decimal); results ordered by visual distance
 };
 
 struct VirtualViewState {
@@ -30,6 +31,9 @@ struct VirtualViewState {
     std::string id_or_tag;
     std::string label;
 };
+
+// Maximum dHash Hamming distance (of 64 bits) treated as "visually similar".
+inline constexpr int kSimilarityMaxDistance = 12;
 
 struct FilterCriteria {
     std::string query;

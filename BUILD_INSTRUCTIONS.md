@@ -46,12 +46,25 @@ cmake --build build-release --parallel
 
 ---
 
+### Option C — MinGW-w64 (CI / cross-compiled test builds)
+
+The code base also builds with MinGW-w64 (GCC 13, posix threads) against a MinGW build of Qt 6.8.3, which is how the
+v1.1 changes were cross-compiled and tested. Release packages are still produced with MSVC (Options A/B).
+
+```sh
+cmake -S . -B build-mingw -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_TOOLCHAIN_FILE=<mingw-toolchain.cmake> -DCMAKE_PREFIX_PATH=<qt-6.8.3-mingw>
+cmake --build build-mingw --parallel
+```
+
+---
+
 ## 3. Running Automated CTest Suites & Benchmarks
 
 ```bat
 call scripts\build_env.bat
 
-:: Run all 5 CTest automated safety, data, scanner, thumbnail, and UI suites
+:: Run all 8 CTest suites (data, scanner, thumbnails, fs/undo/journal, security, UI, regressions, features)
 ctest --test-dir build-release --output-on-failure --timeout 60
 
 :: Run the native Release benchmark suite across 100, 1,000, and 10,000 assets

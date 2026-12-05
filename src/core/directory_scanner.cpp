@@ -11,8 +11,11 @@
 
 #include <algorithm>
 #include <array>
+#include <condition_variable>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
+#include <thread>
 
 namespace iao {
 
@@ -57,6 +60,16 @@ std::wstring leafNameOf(std::wstring_view norm_path) {
 
 }  // namespace
 
+void ScanDiagnostics::merge(ScanDiagnostics&& other) {
+    auto append = [](std::vector<std::wstring>& dst, std::vector<std::wstring>& src) {
+        dst.insert(dst.end(), std::make_move_iterator(src.begin()), std::make_move_iterator(src.end()));
+    };
+    append(skipped_links, other.skipped_links);
+    append(unreadable_dirs, other.unreadable_dirs);
+    append(depth_limited, other.depth_limited);
+    online_only_files += other.online_only_files;
+}
+
 bool DirectoryScanner::isExcludedInfrastructureDir(std::wstring_view dir_name) noexcept {
     if (dir_name.empty() || dir_name == L"." || dir_name == L"..") return true;
     if (dir_name.ends_with(L".iao-recovery")) return true;
@@ -69,12 +82,23 @@ bool DirectoryScanner::isExcludedInfrastructureDir(std::wstring_view dir_name) n
     return false;
 }
 
+bool DirectoryScanner::isInternalTempFile(std::wstring_view file_name) noexcept {
+    return file_name.starts_with(L".iao_") || file_name.starts_with(L".import_");
+}
+
+unsigned int DirectoryScanner::scanWorkerCount() noexcept {
+    const unsigned int hw = std::thread::hardware_concurrency();
+    // Enumeration is I/O-latency bound; a few concurrent listings saturate SSDs and hide network RTT.
+    return std::clamp(hw == 0 ? 4u : hw, 2u, 6u);
+}
+
 ProjectScanOutput DirectoryScanner::scanProjectRoots(
     const ProjectEntry& project,
     bool probe_headers_inline,
     const std::atomic<bool>* cancel_flag) {
     ProjectScanOutput out;
-    scanRootTree(project.workspace, ScopeKind::Workspace, out.folders, out.assets, probe_headers_inline, cancel_flag);
+    scanRootTree(project.workspace, ScopeKind::Workspace, out.folders, out.assets, probe_headers_inline,
+                 cancel_flag, &out.diagnostics);
     if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
         out.cancelled = true;
         return out;
@@ -84,10 +108,158 @@ ProjectScanOutput DirectoryScanner::scanProjectRoots(
             out.cancelled = true;
             return out;
         }
-        scanRootTree(src, ScopeKind::Source, out.folders, out.assets, probe_headers_inline, cancel_flag);
+        scanRootTree(src, ScopeKind::Source, out.folders, out.assets, probe_headers_inline, cancel_flag,
+                     &out.diagnostics);
+    }
+    if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
+        out.cancelled = true;
     }
     return out;
 }
+
+namespace {
+
+struct DirTask {
+    std::wstring path;
+    int depth = 0;
+};
+
+// Shared LIFO work queue with completion tracking for the parallel tree walk.
+class ScanQueue {
+public:
+    void push(DirTask t) {
+        {
+            std::lock_guard lk(m_);
+            tasks_.push_back(std::move(t));
+            ++outstanding_;
+        }
+        cv_.notify_one();
+    }
+    // Blocks until a task is available or all work is finished. Returns false when finished/cancelled.
+    bool pop(DirTask& out, const std::atomic<bool>* cancel) {
+        std::unique_lock lk(m_);
+        cv_.wait(lk, [&] { return !tasks_.empty() || outstanding_ == 0 || aborted_; });
+        if (aborted_ || (cancel && cancel->load(std::memory_order_relaxed))) {
+            aborted_ = true;
+            cv_.notify_all();
+            return false;
+        }
+        if (tasks_.empty()) return false;
+        out = std::move(tasks_.back());
+        tasks_.pop_back();
+        return true;
+    }
+    void done() {
+        std::lock_guard lk(m_);
+        if (--outstanding_ == 0) cv_.notify_all();
+    }
+
+private:
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::vector<DirTask> tasks_;
+    std::size_t outstanding_ = 0;
+    bool aborted_ = false;
+};
+
+struct WorkerResult {
+    std::vector<ScannedFolderRaw> folders;
+    std::vector<ScannedAssetRaw> assets;
+    ScanDiagnostics diag;
+};
+
+// Sorts v[from..] by case-folded path, folding each key once (comparators must not allocate per compare).
+template <typename T, typename PathOf>
+void sortByFoldedPath(std::vector<T>& v, std::size_t from, PathOf path_of) {
+    if (v.size() <= from + 1) return;
+    const std::size_t n = v.size() - from;
+    std::vector<std::pair<std::wstring, std::size_t>> keys;
+    keys.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) keys.emplace_back(platform::caseFold(path_of(v[from + i])), i);
+    std::sort(keys.begin(), keys.end());
+    std::vector<T> sorted;
+    sorted.reserve(n);
+    for (auto& k : keys) sorted.push_back(std::move(v[from + k.second]));
+    std::move(sorted.begin(), sorted.end(), v.begin() + static_cast<std::ptrdiff_t>(from));
+}
+
+std::wstring joinPath(const std::wstring& dir, std::wstring_view leaf) {
+    std::wstring p = dir;
+    if (!p.empty() && p.back() != L'\\') p.push_back(L'\\');
+    p.append(leaf);
+    return p;
+}
+
+void scanOneDirectory(
+    const DirTask& cur,
+    ScopeKind scope,
+    bool probe_headers_inline,
+    ScanQueue* queue,
+    WorkerResult& res) {
+    const auto entries = platform::enumerateDirectoryEntries(cur.path);
+    if (!entries.has_value()) {
+        res.diag.unreadable_dirs.push_back(cur.path);
+        return;
+    }
+    for (const auto& dent : *entries) {
+        const std::wstring_view fname(dent.name);
+        if (dent.is_reparse) {
+            // Links are never followed (safety contract), but they are reported instead of vanishing.
+            if (dent.identity.is_directory && !DirectoryScanner::isExcludedInfrastructureDir(fname)) {
+                res.diag.skipped_links.push_back(joinPath(cur.path, fname));
+            }
+            continue;
+        }
+        if (dent.identity.is_directory) {
+            if (DirectoryScanner::isExcludedInfrastructureDir(fname)) continue;
+            std::wstring sub_path = joinPath(cur.path, fname);
+            if (cur.depth + 1 > DirectoryScanner::kMaxDirectoryDepth) {
+                res.diag.depth_limited.push_back(std::move(sub_path));
+                continue;
+            }
+            ScannedFolderRaw sf;
+            sf.path = sub_path;
+            sf.parent_path = cur.path;
+            sf.name = dent.name;
+            sf.scope = scope;
+            sf.is_root = false;
+            sf.available = true;
+            res.folders.push_back(std::move(sf));
+            if (queue != nullptr) queue->push({std::move(sub_path), cur.depth + 1});
+            continue;
+        }
+        if (DirectoryScanner::isInternalTempFile(fname) || !isSupportedImageExtension(fname)) {
+            continue;
+        }
+
+        ScannedAssetRaw asset;
+        asset.path = joinPath(cur.path, fname);
+        asset.folder_path = cur.path;
+        asset.name = dent.name;
+        asset.scope = scope;
+        asset.fmt = parseImageFormat(fname.substr(fname.find_last_of(L'.') + 1));
+        asset.size_bytes = dent.identity.size_bytes;
+        asset.mtime_100ns = dent.identity.mtime_100ns;
+        asset.identity = dent.identity;
+        asset.online_only = dent.online_only;
+        if (asset.online_only) ++res.diag.online_only_files;
+
+        // Never read cloud placeholders during a scan: that would download every file.
+        if (probe_headers_inline && asset.size_bytes > 0 && !asset.online_only) {
+            const auto hdr = DirectoryScanner::probeImageHeaderFast(asset.path);
+            asset.header_probed = true;
+            if (hdr.ok) {
+                asset.width = hdr.width;
+                asset.height = hdr.height;
+                asset.has_alpha = hdr.has_alpha;
+                if (hdr.fmt != ImageFormat::Unknown) asset.fmt = hdr.fmt;
+            }
+        }
+        res.assets.push_back(std::move(asset));
+    }
+}
+
+}  // namespace
 
 void DirectoryScanner::scanRootTree(
     std::wstring_view raw_root,
@@ -95,11 +267,18 @@ void DirectoryScanner::scanRootTree(
     std::vector<ScannedFolderRaw>& out_folders,
     std::vector<ScannedAssetRaw>& out_assets,
     bool probe_headers_inline,
-    const std::atomic<bool>* cancel_flag) {
+    const std::atomic<bool>* cancel_flag,
+    ScanDiagnostics* diagnostics) {
     const std::wstring raw_norm = platform::normalizeSeparators(raw_root);
     std::string err;
     auto canon_opt = platform::canonicalPath(raw_norm, true, &err);
-    if (!canon_opt.has_value()) {
+    const DWORD root_attrs = canon_opt.has_value()
+                                 ? GetFileAttributesW(platform::toExtendedPath(*canon_opt).c_str())
+                                 : INVALID_FILE_ATTRIBUTES;
+    if (!canon_opt.has_value() ||
+        root_attrs == INVALID_FILE_ATTRIBUTES ||
+        (root_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        platform::pathIsLinkReparse(*canon_opt, root_attrs)) {
         ScannedFolderRaw unavail;
         unavail.path = raw_norm;
         unavail.name = leafNameOf(raw_norm);
@@ -111,20 +290,6 @@ void DirectoryScanner::scanRootTree(
     }
 
     const std::wstring root_path = *canon_opt;
-    const DWORD root_attrs = GetFileAttributesW(platform::toExtendedPath(root_path).c_str());
-    if (root_attrs == INVALID_FILE_ATTRIBUTES ||
-        platform::hasReparseAttribute(root_attrs) ||
-        (root_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-        ScannedFolderRaw unavail;
-        unavail.path = raw_norm;
-        unavail.name = leafNameOf(raw_norm);
-        unavail.scope = scope;
-        unavail.is_root = true;
-        unavail.available = false;
-        out_folders.push_back(std::move(unavail));
-        return;
-    }
-
     ScannedFolderRaw root_entry;
     root_entry.path = root_path;
     root_entry.name = leafNameOf(root_path);
@@ -133,92 +298,111 @@ void DirectoryScanner::scanRootTree(
     root_entry.available = true;
     out_folders.push_back(std::move(root_entry));
 
-    struct StackItem {
-        std::wstring path;
-        int depth = 0;
+    walkSubtree(root_path, scope, 0, out_folders, out_assets, probe_headers_inline, cancel_flag, diagnostics);
+}
+
+void DirectoryScanner::walkSubtree(
+    const std::wstring& dir_path,
+    ScopeKind scope,
+    int base_depth,
+    std::vector<ScannedFolderRaw>& out_folders,
+    std::vector<ScannedAssetRaw>& out_assets,
+    bool probe_headers_inline,
+    const std::atomic<bool>* cancel_flag,
+    ScanDiagnostics* diagnostics) {
+    ScanQueue queue;
+    queue.push({dir_path, base_depth});
+
+    const unsigned int n_workers = scanWorkerCount();
+    std::vector<WorkerResult> results(n_workers);
+    auto worker = [&](unsigned int idx) {
+        DirTask task;
+        while (queue.pop(task, cancel_flag)) {
+            scanOneDirectory(task, scope, probe_headers_inline, &queue, results[idx]);
+            queue.done();
+        }
     };
-    std::vector<StackItem> stack;
-    stack.push_back({root_path, 0});
-
-    while (!stack.empty()) {
-        if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
-            return;
-        }
-        StackItem cur = std::move(stack.back());
-        stack.pop_back();
-
-        const auto dir_entries = platform::enumerateDirectoryIdentities(cur.path);
-        std::vector<std::wstring> child_dirs;
-
-        for (const auto& [_, dent] : dir_entries) {
-            if (dent.is_reparse) {
-                continue;
-            }
-            const std::wstring_view fname(dent.name);
-            if (dent.identity.is_directory) {
-                if (isExcludedInfrastructureDir(fname)) {
-                    continue;
-                }
-                if (cur.depth + 1 <= kMaxDirectoryDepth) {
-                    child_dirs.push_back(dent.name);
-                }
-            } else {
-                if (fname.starts_with(L".iao_") || fname.starts_with(L".import_")) {
-                    continue;
-                }
-                if (!isSupportedImageExtension(fname)) {
-                    continue;
-                }
-
-                std::wstring full_file = cur.path;
-                if (!full_file.empty() && full_file.back() != L'\\') full_file.push_back(L'\\');
-                full_file.append(fname);
-
-                ScannedAssetRaw asset;
-                asset.path = std::move(full_file);
-                asset.folder_path = cur.path;
-                asset.name = dent.name;
-                asset.scope = scope;
-                asset.fmt = parseImageFormat(fname.substr(fname.find_last_of(L'.') + 1));
-                asset.size_bytes = dent.identity.size_bytes;
-                asset.mtime_100ns = dent.identity.mtime_100ns;
-                asset.identity = dent.identity;
-
-                if (probe_headers_inline && asset.size_bytes > 0 && out_assets.size() < 256) {
-                    const auto hdr = probeImageHeaderFast(asset.path);
-                    if (hdr.ok) {
-                        asset.width = hdr.width;
-                        asset.height = hdr.height;
-                        asset.has_alpha = hdr.has_alpha;
-                        if (hdr.fmt != ImageFormat::Unknown) asset.fmt = hdr.fmt;
-                        asset.header_probed = true;
-                    }
-                }
-                out_assets.push_back(std::move(asset));
-            }
-        }
-
-        // Sort child directories in reverse so LIFO pop visits them in A-Z order
-        std::sort(child_dirs.begin(), child_dirs.end(), [](const std::wstring& a, const std::wstring& b) {
-            return platform::caseFold(a) > platform::caseFold(b);
-        });
-        for (const auto& dname : child_dirs) {
-            std::wstring sub_path = cur.path;
-            if (!sub_path.empty() && sub_path.back() != L'\\') sub_path.push_back(L'\\');
-            sub_path += dname;
-
-            ScannedFolderRaw sf;
-            sf.path = sub_path;
-            sf.parent_path = cur.path;
-            sf.name = dname;
-            sf.scope = scope;
-            sf.is_root = false;
-            sf.available = true;
-            out_folders.push_back(std::move(sf));
-
-            stack.push_back({std::move(sub_path), cur.depth + 1});
-        }
+    {
+        std::vector<std::thread> pool;
+        pool.reserve(n_workers - 1);
+        for (unsigned int i = 1; i < n_workers; ++i) pool.emplace_back(worker, i);
+        worker(0);
+        for (auto& t : pool) t.join();
     }
+    if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) {
+        return;
+    }
+
+    // Merge and order deterministically (parallel completion order must never leak into ids or the UI).
+    const std::size_t folder_base = out_folders.size();
+    const std::size_t asset_base = out_assets.size();
+    ScanDiagnostics merged;
+    for (auto& r : results) {
+        out_folders.insert(out_folders.end(), std::make_move_iterator(r.folders.begin()),
+                           std::make_move_iterator(r.folders.end()));
+        out_assets.insert(out_assets.end(), std::make_move_iterator(r.assets.begin()),
+                          std::make_move_iterator(r.assets.end()));
+        merged.merge(std::move(r.diag));
+    }
+    sortByFoldedPath(out_folders, folder_base, [](const ScannedFolderRaw& f) -> const std::wstring& { return f.path; });
+    sortByFoldedPath(out_assets, asset_base, [](const ScannedAssetRaw& a) -> const std::wstring& { return a.path; });
+    auto identity = [](const std::wstring& p) -> const std::wstring& { return p; };
+    sortByFoldedPath(merged.skipped_links, 0, identity);
+    sortByFoldedPath(merged.unreadable_dirs, 0, identity);
+    sortByFoldedPath(merged.depth_limited, 0, identity);
+    if (diagnostics != nullptr) diagnostics->merge(std::move(merged));
+}
+
+bool DirectoryScanner::listDirectory(
+    const std::wstring& dir_path,
+    ScopeKind scope,
+    int depth,
+    std::vector<ScannedFolderRaw>& out_child_folders,
+    std::vector<ScannedAssetRaw>& out_assets,
+    ScanDiagnostics* diagnostics) {
+    WorkerResult res;
+    scanOneDirectory(DirTask{dir_path, depth}, scope, false, nullptr, res);
+    const bool ok = res.diag.unreadable_dirs.empty();
+    out_child_folders.insert(out_child_folders.end(), std::make_move_iterator(res.folders.begin()),
+                             std::make_move_iterator(res.folders.end()));
+    out_assets.insert(out_assets.end(), std::make_move_iterator(res.assets.begin()),
+                      std::make_move_iterator(res.assets.end()));
+    if (diagnostics != nullptr) diagnostics->merge(std::move(res.diag));
+    return ok;
+}
+
+std::vector<std::size_t> DirectoryScanner::probeHeaders(
+    std::vector<ScannedAssetRaw>& assets,
+    const std::atomic<bool>* cancel_flag) {
+    std::vector<std::size_t> todo;
+    for (std::size_t i = 0; i < assets.size(); ++i) {
+        const auto& a = assets[i];
+        if (!a.header_probed && !a.online_only && a.size_bytes > 0) todo.push_back(i);
+    }
+    if (todo.empty()) return todo;
+    std::atomic<std::size_t> next{0};
+    auto worker = [&]() {
+        while (true) {
+            if (cancel_flag && cancel_flag->load(std::memory_order_relaxed)) return;
+            const std::size_t k = next.fetch_add(1, std::memory_order_relaxed);
+            if (k >= todo.size()) return;
+            auto& a = assets[todo[k]];  // each index is touched by exactly one worker
+            const auto hdr = probeImageHeaderFast(a.path);
+            a.header_probed = true;
+            if (hdr.ok) {
+                a.width = hdr.width;
+                a.height = hdr.height;
+                a.has_alpha = hdr.has_alpha;
+                if (hdr.fmt != ImageFormat::Unknown) a.fmt = hdr.fmt;
+            }
+        }
+    };
+    const unsigned int n = std::min<unsigned int>(scanWorkerCount(), static_cast<unsigned int>(todo.size()));
+    std::vector<std::thread> pool;
+    for (unsigned int i = 1; i < n; ++i) pool.emplace_back(worker);
+    worker();
+    for (auto& t : pool) t.join();
+    return todo;
 }
 
 FastHeaderProbeResult DirectoryScanner::probeImageHeaderFast(std::wstring_view path) {
@@ -230,19 +414,39 @@ FastHeaderProbeResult DirectoryScanner::probeImageHeaderFast(std::wstring_view p
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
         OPEN_EXISTING,
-        FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         return out;
+    }
+    // Opening with FILE_FLAG_OPEN_REPARSE_POINT guarantees a link is never followed. Non-link reparse
+    // files (deduplicated, WOF-compressed, hydrated cloud files) must be re-opened through their filter
+    // driver, otherwise ReadFile returns the stub instead of the image bytes.
+    {
+        FILE_ATTRIBUTE_TAG_INFO tag{};
+        if (GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof(tag)) &&
+            (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            CloseHandle(h);
+            if (platform::isLinkReparseTag(tag.ReparseTag) || platform::isOnlineOnlyPlaceholder(tag.FileAttributes)) {
+                return out;
+            }
+            h = CreateFileW(ext.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+            if (h == INVALID_HANDLE_VALUE) return out;
+        }
     }
 
     std::array<unsigned char, 4096> buf{};
     DWORD n = 0;
     const BOOL ok_read = ReadFile(h, buf.data(), static_cast<DWORD>(buf.size()), &n, nullptr);
-    CloseHandle(h);
     if (!ok_read || n < 10) {
+        CloseHandle(h);
         return out;
     }
+    struct HandleCloser {
+        HANDLE& h;
+        ~HandleCloser() { if (h != INVALID_HANDLE_VALUE) CloseHandle(h); }
+    } closer{h};
 
     // 1. PNG: 89 50 4E 47 0D 0A 1A 0A + IHDR chunk
     if (n >= 26 && std::memcmp(buf.data(), "\x89PNG\r\n\x1a\n", 8) == 0 &&
@@ -331,30 +535,58 @@ FastHeaderProbeResult DirectoryScanner::probeImageHeaderFast(std::wstring_view p
         }
     }
 
-    // 5. JPEG: FF D8 ... SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15
+    // 5. TGA (by extension only; no magic number)
+    if (parseImageFormat(std::wstring_view(path).substr(std::wstring_view(path).find_last_of(L'.') + 1)) == ImageFormat::TGA) {
+        std::uint32_t w = 0;
+        std::uint32_t h2 = 0;
+        bool alpha = false;
+        if (plausibleTgaHeader(buf.data(), n, &w, &h2, &alpha)) {
+            out.fmt = ImageFormat::TGA;
+            out.width = w;
+            out.height = h2;
+            out.has_alpha = alpha;
+            out.ok = true;
+        }
+        return out;
+    }
+
+    // 6. JPEG: FF D8 ... SOF0..SOF3 / SOF5..SOF7 / SOF9..SOF11 / SOF13..SOF15
+    //    Camera/editor exports often place 20-64 KB of EXIF/XMP/ICC segments before the frame header, so
+    //    segments are walked with seeks (bounded to 64 markers / 4 MB) instead of giving up after 4 KB.
     if (n >= 4 && buf[0] == 0xFF && buf[1] == 0xD8) {
         out.fmt = ImageFormat::JPG;
         out.has_alpha = false;
-        std::size_t pos = 2;
-        while (pos + 9 <= n) {
-            while (pos < n && buf[pos] != 0xFF) ++pos;
-            while (pos < n && buf[pos] == 0xFF) ++pos;
-            if (pos >= n) break;
-            const unsigned char marker = buf[pos++];
-            if (marker == 0xD9 || marker == 0xDA) break;  // EOI or SOS
-            if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
-            if (pos + 2 > n) break;
-            const std::uint16_t seg_len = readBe16(buf.data() + pos);
+        std::uint64_t file_pos = 2;  // absolute offset of the next marker
+        for (int markers = 0; markers < 64 && file_pos < 4ULL * 1024 * 1024; ++markers) {
+            unsigned char hdr[9]{};
+            DWORD got = 0;
+            if (file_pos + sizeof(hdr) <= n) {
+                std::memcpy(hdr, buf.data() + file_pos, sizeof(hdr));
+                got = sizeof(hdr);
+            } else {
+                LARGE_INTEGER li{};
+                li.QuadPart = static_cast<LONGLONG>(file_pos);
+                if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN) || !ReadFile(h, hdr, sizeof(hdr), &got, nullptr)) {
+                    break;
+                }
+            }
+            if (got < 4 || hdr[0] != 0xFF) break;
+            const unsigned char marker = hdr[1];
+            if (marker == 0xFF) { ++file_pos; continue; }  // fill byte
+            if (marker == 0xD9 || marker == 0xDA) break;    // EOI or SOS: no frame header
+            if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { file_pos += 2; continue; }
+            const std::uint16_t seg_len = readBe16(hdr + 2);
             if (seg_len < 2) break;
             const bool is_sof = (marker >= 0xC0 && marker <= 0xCF &&
                                  marker != 0xC4 && marker != 0xC8 && marker != 0xCC);
-            if (is_sof && pos + 7 <= n) {
-                out.height = readBe16(buf.data() + pos + 3);
-                out.width = readBe16(buf.data() + pos + 5);
+            if (is_sof) {
+                if (got < 9) break;
+                out.height = readBe16(hdr + 5);
+                out.width = readBe16(hdr + 7);
                 out.ok = (out.width > 0 && out.height > 0);
                 return out;
             }
-            pos += seg_len;
+            file_pos += 2ULL + seg_len;
         }
     }
 

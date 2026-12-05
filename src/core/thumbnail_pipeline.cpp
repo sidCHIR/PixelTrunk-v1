@@ -1,16 +1,79 @@
 #include "core/thumbnail_pipeline.hpp"
+#include "core/library_cache.hpp"
+#include "core/tga_decoder.hpp"
 #include "platform/windows_platform.hpp"
 
 #include <QBuffer>
 #include <QFile>
 #include <QImageReader>
 #include <QMetaObject>
+#include <QPainter>
 #include <QSize>
 
 #include <algorithm>
+#include <array>
+#include <condition_variable>
 #include <cstring>
+#include <mutex>
+#include <optional>
 
 namespace iao {
+
+std::uint64_t computeDifferenceHash(const QImage& image) {
+    if (image.isNull()) return 0;
+    // Flatten alpha onto mid-grey, then reduce to 9x8 luminance.
+    QImage flat(image.size(), QImage::Format_RGB32);
+    flat.fill(QColor(128, 128, 128));
+    {
+        QPainter p(&flat);
+        p.drawImage(0, 0, image);
+    }
+    const QImage small = flat.scaled(9, 8, Qt::IgnoreAspectRatio, Qt::SmoothTransformation)
+                             .convertToFormat(QImage::Format_Grayscale8);
+    std::uint64_t h = 0;
+    int bit = 0;
+    for (int y = 0; y < 8; ++y) {
+        const uchar* row = small.constScanLine(y);
+        for (int x = 0; x < 8; ++x) {
+            if (row[x] > row[x + 1]) h |= (1ULL << bit);
+            ++bit;
+        }
+    }
+    return h;
+}
+
+std::optional<std::uint32_t> computeDominantColor(const QImage& image) {
+    if (image.isNull()) return std::nullopt;
+    const QImage small = image.scaled(32, 32, Qt::KeepAspectRatio, Qt::FastTransformation)
+                             .convertToFormat(QImage::Format_ARGB32);
+    // 4 bits per channel histogram over opaque-enough pixels, then average the winning bin.
+    std::array<std::uint32_t, 4096> counts{};
+    std::array<std::array<std::uint32_t, 3>, 4096> sums{};
+    std::uint32_t total = 0;
+    for (int y = 0; y < small.height(); ++y) {
+        const QRgb* row = reinterpret_cast<const QRgb*>(small.constScanLine(y));
+        for (int x = 0; x < small.width(); ++x) {
+            const QRgb px = row[x];
+            if (qAlpha(px) < 128) continue;
+            const int bin = ((qRed(px) >> 4) << 8) | ((qGreen(px) >> 4) << 4) | (qBlue(px) >> 4);
+            ++counts[static_cast<std::size_t>(bin)];
+            sums[static_cast<std::size_t>(bin)][0] += static_cast<std::uint32_t>(qRed(px));
+            sums[static_cast<std::size_t>(bin)][1] += static_cast<std::uint32_t>(qGreen(px));
+            sums[static_cast<std::size_t>(bin)][2] += static_cast<std::uint32_t>(qBlue(px));
+            ++total;
+        }
+    }
+    if (total == 0) return std::nullopt;
+    std::size_t best = 0;
+    for (std::size_t i = 1; i < counts.size(); ++i) {
+        if (counts[i] > counts[best]) best = i;
+    }
+    const std::uint32_t n = counts[best];
+    const std::uint32_t r = sums[best][0] / n;
+    const std::uint32_t g = sums[best][1] / n;
+    const std::uint32_t b = sums[best][2] / n;
+    return (r << 16) | (g << 8) | b;
+}
 
 ThumbCacheKey ThumbCacheKey::fromIdentity(
     const FileIdentity& id,
@@ -41,14 +104,60 @@ ThumbCacheKey ThumbCacheKey::fromAsset(const AssetEntry& asset, std::uint16_t bu
 unsigned int ThumbnailPipeline::chooseOptimalWorkerCount() noexcept {
     const unsigned int hw = std::thread::hardware_concurrency();
     if (hw == 0) return 4;
-    return std::clamp(hw / 2, 2u, 6u);
+    // Decoding is CPU-bound; keep one core free for the GUI thread.
+    return std::clamp(hw > 1 ? hw - 1 : 1u, 2u, 8u);
 }
 
 std::uint16_t ThumbnailPipeline::quantizeBucket(int ui_thumb_px) noexcept {
-    if (ui_thumb_px <= 144) return 160;
+    // ui_thumb_px is in device pixels (logical size x devicePixelRatio).
+    if (ui_thumb_px <= 160) return 160;
     if (ui_thumb_px <= 256) return 256;
+    if (ui_thumb_px <= 384) return 384;
     return 512;
 }
+
+namespace {
+
+// Counting byte budget shared by all decode workers.
+class DecodeBudget {
+public:
+    explicit DecodeBudget(std::size_t capacity) : capacity_(capacity) {}
+    // Blocks until `bytes` fit. Requests larger than the whole budget run alone.
+    std::size_t acquire(std::size_t bytes) {
+        const std::size_t want = std::min(bytes, capacity_);
+        std::unique_lock lk(m_);
+        cv_.wait(lk, [&] { return used_ + want <= capacity_; });
+        used_ += want;
+        return want;
+    }
+    void release(std::size_t granted) {
+        {
+            std::lock_guard lk(m_);
+            used_ -= granted;
+        }
+        cv_.notify_all();
+    }
+
+private:
+    std::mutex m_;
+    std::condition_variable cv_;
+    const std::size_t capacity_;
+    std::size_t used_ = 0;
+};
+
+DecodeBudget& decodeBudget() {
+    static DecodeBudget budget(ThumbnailPipeline::kDecodeMemoryBudgetBytes);
+    return budget;
+}
+
+struct BudgetLease {
+    std::size_t granted = 0;
+    ~BudgetLease() {
+        if (granted > 0) decodeBudget().release(granted);
+    }
+};
+
+}  // namespace
 
 ThumbnailPipeline::ThumbnailPipeline(
     std::size_t max_cache_bytes,
@@ -57,8 +166,9 @@ ThumbnailPipeline::ThumbnailPipeline(
     : QObject(parent),
       max_cache_bytes_(std::max<std::size_t>(8ULL * 1024ULL * 1024ULL, max_cache_bytes)),
       worker_count_(worker_count > 0 ? worker_count : chooseOptimalWorkerCount()) {
-    // Enforce global Qt image allocation safety cap (128 MB) against decompression bombs
-    QImageReader::setAllocationLimit(128);
+    // Per-image allocation cap. Dimensions are additionally bounded by kMaxImageDimension before decoding and
+    // total concurrent decode memory by kDecodeMemoryBudgetBytes, so a decompression bomb cannot exhaust RAM.
+    QImageReader::setAllocationLimit(1024);
 
     workers_.reserve(worker_count_);
     for (unsigned int i = 0; i < worker_count_; ++i) {
@@ -146,7 +256,8 @@ void ThumbnailPipeline::submitViewportRequests(
         while (!job_queue_.empty()) {
             QueuedJob j = job_queue_.top();
             job_queue_.pop();
-            if (j.req.priority == ThumbnailPriority::InspectorPreview) {
+            if (j.req.priority == ThumbnailPriority::InspectorPreview ||
+                j.req.priority == ThumbnailPriority::Background) {
                 kept.push(std::move(j));
             } else {
                 in_flight_.erase(j.dedup_key);
@@ -197,11 +308,40 @@ void ThumbnailPipeline::submitSingle(const ThumbnailRequest& req) {
     queue_cv_.notify_one();
 }
 
+std::size_t ThumbnailPipeline::submitBackground(const std::vector<ThumbnailRequest>& reqs) {
+    if (stopping_.load(std::memory_order_acquire) || reqs.empty()) return 0;
+    std::size_t queued = 0;
+    {
+        std::lock_guard<std::mutex> lock(queue_mutex_);
+        const std::uint64_t epoch = viewport_epoch_.load(std::memory_order_acquire);
+        for (const auto& r : reqs) {
+            const ThumbCacheKey dkey = ThumbCacheKey::fromIdentity(r.identity, r.path_cf, r.size_bytes, r.mtime_100ns, r.bucket_px);
+            {
+                std::lock_guard<std::mutex> c_lock(cache_mutex_);
+                if (cache_map_.contains(dkey)) continue;
+            }
+            if (!in_flight_.insert(dkey).second) continue;
+            ThumbnailRequest copy = r;
+            copy.priority = ThumbnailPriority::Background;
+            job_queue_.push(QueuedJob{std::move(copy), dkey, epoch, next_seq_++});
+            ++queued;
+        }
+    }
+    background_queued_.fetch_add(queued, std::memory_order_relaxed);
+    if (queued > 0) queue_cv_.notify_all();
+    return queued;
+}
+
+std::size_t ThumbnailPipeline::backgroundPending() const {
+    return background_queued_.load(std::memory_order_relaxed);
+}
+
 void ThumbnailPipeline::cancelPending() {
     viewport_epoch_.fetch_add(1, std::memory_order_acq_rel);
     std::lock_guard<std::mutex> lock(queue_mutex_);
     while (!job_queue_.empty()) job_queue_.pop();
     in_flight_.clear();
+    background_queued_.store(0, std::memory_order_relaxed);
 }
 
 void ThumbnailPipeline::clearCache() {
@@ -253,7 +393,7 @@ namespace {
 // CVE-2025-5992 (QColorSpace::fromIccProfile) and CVE-2026-46675 (libpng compressed ancillary chunks).
 constexpr qint64 kMaxDecodeFileBytes = 256LL * 1024 * 1024;
 
-enum class Container { Unknown, Png, Jpeg, Gif, Webp, Bmp };
+enum class Container { Unknown, Png, Jpeg, Gif, Webp, Bmp, Tga };
 
 Container sniffContainer(const QByteArray& h) {
     static const char kPng[8] = {'\x89', 'P', 'N', 'G', '\r', '\n', '\x1a', '\n'};
@@ -273,6 +413,7 @@ const char* qtFormatName(Container c) {
         case Container::Gif: return "gif";
         case Container::Webp: return "webp";
         case Container::Bmp: return "bmp";
+        case Container::Tga: return "tga";
         default: return nullptr;
     }
 }
@@ -391,7 +532,13 @@ ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailReque
         out.error_text = "Cannot open image file";
         return out;
     }
-    const Container container = sniffContainer(file.peek(16));
+    const QByteArray head = file.peek(18);
+    Container container = sniffContainer(head);
+    if (container == Container::Unknown && parseImageFormat(std::wstring_view(req.path).substr(
+                                               std::wstring_view(req.path).find_last_of(L'.') + 1)) == ImageFormat::TGA &&
+        plausibleTgaHeader(reinterpret_cast<const unsigned char*>(head.constData()), static_cast<std::size_t>(head.size()))) {
+        container = Container::Tga;  // magic-less format: only by extension + strict header validation
+    }
     if (container == Container::Unknown) {
         out.decode_failed = true;
         out.error_text = "Unsupported or unrecognized image content";
@@ -419,52 +566,82 @@ ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailReque
         out.error_text = "Malformed image container";
         return out;
     }
-    QBuffer buffer;
-    buffer.setData(stripped ? clean : raw);
-    buffer.open(QIODevice::ReadOnly);
-    QImageReader reader(&buffer, QByteArray(qtFormatName(container)));
-    reader.setDecideFormatFromContent(false);
-    reader.setAutoTransform(true);
-
-    const QByteArray fmt_raw = reader.format();
-    if (!fmt_raw.isEmpty()) {
-        out.fmt = parseImageFormat(platform::utf8ToWide(std::string_view(fmt_raw.constData(), static_cast<std::size_t>(fmt_raw.size()))));
-    }
-
-    const QSize orig = reader.size();
-    if (orig.isValid()) {
-        if (orig.width() <= 0 || orig.height() <= 0 ||
-            orig.width() > kMaxImageDimension || orig.height() > kMaxImageDimension) {
+    QImage decoded;
+    const int target_px = std::max<int>(32, req.bucket_px);
+    if (container == Container::Tga) {
+        // Built-in decoder (Qt's TGA plugin rejects RLE / colour-mapped / footer-less files).
+        std::uint32_t tw = 0;
+        std::uint32_t th = 0;
+        plausibleTgaHeader(reinterpret_cast<const unsigned char*>(raw.constData()), static_cast<std::size_t>(raw.size()), &tw, &th);
+        BudgetLease lease;
+        lease.granted = decodeBudget().acquire(static_cast<std::size_t>(tw) * th * 4U);
+        std::string tga_err;
+        decoded = decodeTga(raw, kMaxImageDimension, &tga_err);
+        if (decoded.isNull()) {
             out.decode_failed = true;
-            out.error_text = "Image dimensions exceed safe decoding limits";
+            out.error_text = tga_err.empty() ? "Malformed TGA image" : tga_err;
             return out;
         }
-        out.orig_width = static_cast<std::uint32_t>(orig.width());
-        out.orig_height = static_cast<std::uint32_t>(orig.height());
-
-        const int target_px = std::max<int>(32, req.bucket_px);
-        if (orig.width() > target_px || orig.height() > target_px) {
-            QSize scaled = orig;
-            scaled.scale(QSize(target_px, target_px), Qt::KeepAspectRatio);
-            reader.setScaledSize(scaled);
-        }
-    }
-
-    QImage decoded = reader.read();
-    if (decoded.isNull()) {
-        out.decode_failed = true;
-        out.error_text = reader.errorString().toStdString();
-        return out;
-    }
-
-    if (out.orig_width == 0 || out.orig_height == 0) {
-        if (decoded.width() > kMaxImageDimension || decoded.height() > kMaxImageDimension) {
-            out.decode_failed = true;
-            out.error_text = "Image dimensions exceed safe decoding limits";
-            return out;
-        }
+        out.fmt = ImageFormat::TGA;
         out.orig_width = static_cast<std::uint32_t>(decoded.width());
         out.orig_height = static_cast<std::uint32_t>(decoded.height());
+        if (decoded.width() > target_px || decoded.height() > target_px) {
+            decoded = decoded.scaled(target_px, target_px, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        }
+    } else {
+        QBuffer buffer;
+        buffer.setData(stripped ? clean : raw);
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader(&buffer, QByteArray(qtFormatName(container)));
+        reader.setDecideFormatFromContent(false);
+        reader.setAutoTransform(true);
+
+        const QByteArray fmt_raw = reader.format();
+        if (!fmt_raw.isEmpty()) {
+            out.fmt = parseImageFormat(platform::utf8ToWide(std::string_view(fmt_raw.constData(), static_cast<std::size_t>(fmt_raw.size()))));
+        }
+
+        const QSize orig = reader.size();
+        if (orig.isValid()) {
+            if (orig.width() <= 0 || orig.height() <= 0 ||
+                orig.width() > kMaxImageDimension || orig.height() > kMaxImageDimension) {
+                out.decode_failed = true;
+                out.error_text = "Image dimensions exceed safe decoding limits";
+                return out;
+            }
+            out.orig_width = static_cast<std::uint32_t>(orig.width());
+            out.orig_height = static_cast<std::uint32_t>(orig.height());
+
+            if (orig.width() > target_px || orig.height() > target_px) {
+                QSize scaled = orig;
+                scaled.scale(QSize(target_px, target_px), Qt::KeepAspectRatio);
+                reader.setScaledSize(scaled);
+            }
+        }
+
+        // Most Qt codecs (PNG, GIF, BMP, WebP) decode at full resolution before scaling, so reserve the
+        // full-size RGBA footprint from the shared budget for the duration of the decode.
+        BudgetLease lease;
+        if (orig.isValid()) {
+            lease.granted = decodeBudget().acquire(static_cast<std::size_t>(orig.width()) *
+                                                   static_cast<std::size_t>(orig.height()) * 4U);
+        }
+        decoded = reader.read();
+        if (decoded.isNull()) {
+            out.decode_failed = true;
+            out.error_text = reader.errorString().toStdString();
+            return out;
+        }
+
+        if (out.orig_width == 0 || out.orig_height == 0) {
+            if (decoded.width() > kMaxImageDimension || decoded.height() > kMaxImageDimension) {
+                out.decode_failed = true;
+                out.error_text = "Image dimensions exceed safe decoding limits";
+                return out;
+            }
+            out.orig_width = static_cast<std::uint32_t>(decoded.width());
+            out.orig_height = static_cast<std::uint32_t>(decoded.height());
+        }
     }
 
     out.has_alpha = decoded.hasAlphaChannel();
@@ -473,6 +650,12 @@ ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailReque
                                         : QImage::Format_RGB32;
     if (decoded.format() != fast_fmt) {
         decoded = decoded.convertToFormat(fast_fmt);
+    }
+    out.dhash = computeDifferenceHash(decoded);
+    out.has_dhash = true;
+    if (const auto c = computeDominantColor(decoded)) {
+        out.dominant_rgb = *c;
+        out.has_color = true;
     }
     out.image = std::move(decoded);
     return out;
@@ -496,6 +679,9 @@ void ThumbnailPipeline::workerLoop(unsigned int worker_index) {
             if (job_queue_.empty()) continue;
             job = job_queue_.top();
             job_queue_.pop();
+            if (job.req.priority == ThumbnailPriority::Background) {
+                background_queued_.fetch_sub(1, std::memory_order_relaxed);
+            }
         }
 
         // Check if identity-keyed cache was already populated while queued
@@ -516,11 +702,47 @@ void ThumbnailPipeline::workerLoop(unsigned int worker_index) {
 
         ThumbnailDecodedItem item;
         if (!already_cached) {
-            item = decodeThumbnailSafe(job.req);
+            LibraryCache* disk = disk_cache_.load(std::memory_order_acquire);
+            const std::string disk_key = disk ? LibraryCache::thumbKey(job.req.identity, job.req.path_cf, job.req.size_bytes,
+                                                                       job.req.mtime_100ns, job.req.bucket_px)
+                                              : std::string{};
+            std::optional<CachedThumbnail> hit;
+            if (disk) hit = disk->getThumbnail(disk_key);
+            if (hit.has_value()) {
+                item.asset_id = job.req.asset_id;
+                item.path_cf = job.req.path_cf;
+                item.bucket_px = job.req.bucket_px;
+                item.identity = job.req.identity;
+                item.image = std::move(hit->image);
+                item.orig_width = hit->meta.width;
+                item.orig_height = hit->meta.height;
+                item.fmt = hit->meta.fmt;
+                item.has_alpha = hit->meta.has_alpha;
+                item.from_disk_cache = true;
+            } else {
+                item = decodeThumbnailSafe(job.req);
+            }
+            item.size_bytes = job.req.size_bytes;
+            item.mtime_100ns = job.req.mtime_100ns;
             if (!item.decode_failed && !item.image.isNull()) {
                 const ThumbCacheKey store_key = ThumbCacheKey::fromIdentity(
                     item.identity, item.path_cf, job.req.size_bytes, job.req.mtime_100ns, item.bucket_px);
                 putCacheInternal(store_key, item.image);
+            }
+            if (disk && !item.from_disk_cache) {
+                CachedImageMeta meta;
+                meta.width = item.orig_width;
+                meta.height = item.orig_height;
+                meta.fmt = item.fmt;
+                meta.has_alpha = item.has_alpha;
+                meta.decode_failed = item.decode_failed;
+                meta.header_probed = !item.decode_failed;
+                meta.has_dhash = item.has_dhash;
+                meta.dhash = item.dhash;
+                meta.has_color = item.has_color;
+                meta.dominant_rgb = item.dominant_rgb;
+                if (!item.decode_failed && !item.image.isNull()) disk->putThumbnail(disk_key, item.image, meta);
+                if (!item.path_cf.empty()) disk->putMeta(item.path_cf, job.req.size_bytes, job.req.mtime_100ns, meta);
             }
         }
 

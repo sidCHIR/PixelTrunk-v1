@@ -250,7 +250,8 @@ void OperationCoordinator::workerLoop() {
                     emit operationFinished(prog, outcome);
                     if (now_idle) {
                         if (thumbnails_) thumbnails_->setHeavyMutationActive(false);
-                        if (watcher_) watcher_->resume(false);
+                        // Resume with emit: external changes that arrived during the operation must not be lost.
+                        if (watcher_) watcher_->resume(true);
                         emit busyChanged(false);
                     }
                 }

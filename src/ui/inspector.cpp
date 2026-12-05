@@ -83,7 +83,11 @@ void PreviewCanvas::setAsset(const AssetEntry* asset) {
         cached_preview_ = pipeline_->lookupCached(*asset, kInspectorBucketPx);
         if (cached_preview_.isNull()) {
             // Fall back immediately to any already-decoded card thumbnail while 512px decodes asynchronously
-            cached_preview_ = pipeline_->lookupCached(*asset, 256);
+            for (const std::uint16_t b : {std::uint16_t{384}, std::uint16_t{256}, std::uint16_t{160}}) {
+                cached_preview_ = pipeline_->lookupCached(*asset, b);
+                if (!cached_preview_.isNull()) break;
+            }
+            // Selecting an asset is an explicit request, so online-only cloud files are fetched here.
             if (!asset->decode_failed) {
                 ThumbnailRequest req;
                 req.asset_id = asset->id;
@@ -484,6 +488,40 @@ void InspectorPanel::notifyThumbnailsReady() {
     canvas_->notifyThumbnailsReady();
 }
 
+void InspectorPanel::showDimsAndFormat(const AssetEntry& a) {
+    const QString fmt_label = QString::fromLatin1(imageFormatLabel(a.fmt.load()));
+    if (a.decode_failed) {
+        val_dims_->setText(QStringLiteral("Unavailable (invalid image)"));
+        val_format_->setText(QStringLiteral("%1 · Unreadable").arg(fmt_label));
+        return;
+    }
+    const std::uint32_t w = a.width.load();
+    const std::uint32_t h = a.height.load();
+    if (w > 0 && h > 0) {
+        val_dims_->setText(QStringLiteral("%1 × %2 px").arg(w).arg(h));
+    } else if (a.online_only) {
+        val_dims_->setText(QStringLiteral("Cloud file (not downloaded)"));
+    } else if (a.header_probed) {
+        val_dims_->setText(QStringLiteral("Unknown"));
+    } else {
+        val_dims_->setText(QStringLiteral("Reading…"));
+    }
+    val_format_->setText(QStringLiteral("%1 · %2")
+                             .arg(fmt_label)
+                             .arg(a.has_alpha ? QStringLiteral("RGBA Alpha") : QStringLiteral("RGB Opaque")));
+}
+
+void InspectorPanel::refreshMetadataIfShowing(
+    const std::vector<AssetId>& updated_ids,
+    const std::vector<AssetEntry>& selected_assets) {
+    if (selected_ids_.size() != 1 || selected_assets.size() != 1) return;
+    const AssetId shown = selected_ids_.front();
+    if (selected_assets.front().id != shown) return;
+    if (std::find(updated_ids.begin(), updated_ids.end(), shown) == updated_ids.end()) return;
+    last_single_asset_ = selected_assets.front();
+    showDimsAndFormat(selected_assets.front());
+}
+
 void InspectorPanel::setSelection(
     const std::vector<AssetEntry>& selected_assets,
     const std::vector<CollectionItem>& all_collections) {
@@ -569,17 +607,7 @@ void InspectorPanel::setSelection(
         filename_lbl_->setText(insertZeroWidthBreaks(
             QString::fromUtf8(a.name_utf8.data(), static_cast<qsizetype>(a.name_utf8.size()))));
 
-        if (a.decode_failed) {
-            val_dims_->setText(QStringLiteral("Unavailable (invalid image)"));
-            val_format_->setText(QStringLiteral("%1 · Unreadable").arg(QString::fromLatin1(imageFormatLabel(a.fmt))));
-        } else {
-            val_dims_->setText((a.width > 0 && a.height > 0)
-                                   ? QStringLiteral("%1 × %2 px").arg(a.width).arg(a.height)
-                                   : QStringLiteral("Probing..."));
-            val_format_->setText(QStringLiteral("%1 · %2")
-                                     .arg(QString::fromLatin1(imageFormatLabel(a.fmt)))
-                                     .arg(a.has_alpha ? QStringLiteral("RGBA Alpha") : QStringLiteral("RGB Opaque")));
-        }
+        showDimsAndFormat(a);
         val_size_->setText(QString::fromStdString(formatByteSize(a.size_bytes)));
         if (prefs_.display_relative_paths_in_inspector) {
             const std::wstring norm_path = platform::normalizeSeparators(a.path);

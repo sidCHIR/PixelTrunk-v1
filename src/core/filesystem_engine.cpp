@@ -376,7 +376,7 @@ std::optional<FolderTreeSnapshot> FilesystemEngine::captureFolderTree(
             const std::wstring_view name(wfd.cFileName);
             if (name == L"." || name == L"..") continue;
             const std::wstring child = cur + L"\\" + std::wstring(name);
-            if (platform::hasReparseAttribute(wfd.dwFileAttributes)) {
+            if (platform::isLinkReparse(wfd.dwFileAttributes, wfd.dwReserved0)) {
                 failed = true;
                 if (error_out) *error_out = "Links/reparse points inside folder tree are refused: " + platform::wideToUtf8(child);
                 break;
@@ -1071,7 +1071,7 @@ OperationOutcome FilesystemEngine::executeSingleFileRename(
         }
         const std::filesystem::path cand_leaf(new_leaf_name);
         if (cand_leaf.stem().empty() || !isSupportedImageExtension(new_leaf_name)) {
-            out.message = "Source asset filenames must retain a supported image extension (.png, .jpg, .jpeg, .webp, .bmp, .gif).";
+            out.message = "Source asset filenames must retain a supported image extension (.png, .jpg, .jpeg, .webp, .bmp, .gif, .tga).";
             return out;
         }
     }
@@ -1469,7 +1469,7 @@ OperationOutcome FilesystemEngine::renameWorkspaceRoot(
 
     const DWORD old_attrs = GetFileAttributesW(platform::toExtendedPath(*c_old).c_str());
     if (old_attrs == INVALID_FILE_ATTRIBUTES || (old_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
-        platform::hasReparseAttribute(old_attrs)) {
+        platform::pathIsLinkReparse(*c_old, old_attrs)) {
         out.message = "Workspace path is not an accessible directory.";
         return out;
     }
@@ -1508,7 +1508,7 @@ OperationOutcome FilesystemEngine::renameWorkspaceRoot(
     if (!case_only) {
         const DWORD old_rec_attrs = GetFileAttributesW(platform::toExtendedPath(old_rec).c_str());
         if (old_rec_attrs != INVALID_FILE_ATTRIBUTES) {
-            if ((old_rec_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 || platform::hasReparseAttribute(old_rec_attrs)) {
+            if ((old_rec_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 || platform::pathIsLinkReparse(old_rec, old_rec_attrs)) {
                 out.message = "Existing recovery storage is not a plain directory; Workspace rename refused (nothing changed).";
                 return out;
             }
@@ -2159,7 +2159,14 @@ bool FilesystemEngine::exportAssetsCsv(
     const std::vector<AssetEntry>& assets,
     std::wstring_view output_csv_path,
     std::string* error_out) {
-    auto csvEscape = [](std::string_view s) -> std::string {
+    auto csvEscape = [](std::string_view raw) -> std::string {
+        // CSV/formula injection hardening (OWASP): a filename such as "=HYPERLINK(...)" or "+cmd|..." would
+        // be evaluated by Excel/LibreOffice when the export is opened. Prefix such cells with an apostrophe.
+        std::string s(raw);
+        if (!s.empty() && (s.front() == '=' || s.front() == '+' || s.front() == '-' || s.front() == '@' ||
+                           s.front() == '\t' || s.front() == '\r')) {
+            s.insert(s.begin(), '\'');
+        }
         bool need_quotes = false;
         for (char c : s) {
             if (c == ',' || c == '"' || c == '\r' || c == '\n') {
@@ -2167,7 +2174,7 @@ bool FilesystemEngine::exportAssetsCsv(
                 break;
             }
         }
-        if (!need_quotes) return std::string(s);
+        if (!need_quotes) return s;
         std::string out = "\"";
         for (char c : s) {
             if (c == '"') out += "\"\"";
@@ -2186,7 +2193,7 @@ bool FilesystemEngine::exportAssetsCsv(
     for (const auto& a : assets) {
         std::uint32_t w = a.width;
         std::uint32_t h = a.height;
-        if (w == 0 || h == 0) {
+        if ((w == 0 || h == 0) && !a.online_only) {
             const auto probe = DirectoryScanner::probeImageHeaderFast(a.path);
             if (probe.ok) {
                 w = probe.width;

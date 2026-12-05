@@ -81,3 +81,25 @@ flowchart TD
 5. **Zero content hashing on `Ctrl+X` or same-volume rename/move**: `Ctrl+X` records 128-bit NTFS `FILE_ID_128` + volume serial + timestamps + byte size in milliseconds; same-volume `FileRenameInfoEx` preserves the exact MFT entry, streams, and bytes without copying payload data.
 6. **Zero thumbnail regeneration on Rename or Same-Volume Move**: Thumbnail cache keys use `FileIdentity` rather than file path strings.
 7. **Zero full-library rescans after own mutations**: Completed operations apply exact delta updates to `AssetIndex` and `MetadataRepository`, keeping 10,000+ asset views instantaneous.
+
+---
+
+## 4. v1.1 Additions
+
+| # | Subsystem | Location | Responsibility |
+|---|---|---|---|
+| 13 | **Header Probe Service** | `src/core/header_probe_service.*` | Background (cache-first) reading of dimensions/alpha/format for every indexed asset. Refines the live snapshot in place; never reads cloud placeholders. Replaces the GUI-thread probing of v1.0. |
+| 14 | **Library Cache** | `src/core/library_cache.*` | Persistent, self-invalidating SQLite store (`cache/library_cache.db`) for thumbnails (LRU, 512 MB cap) and image metadata incl. perceptual hash and dominant colour. Batched background writer; corrupt files are discarded and rebuilt. |
+| 15 | **Incremental Scanner** | `src/core/incremental_scan.*` | Turns watcher change sets into a new raw scan by re-listing only affected folders (and walking new subtrees). Falls back to a full scan on overflow, root changes, unavailable roots or unlistable folders. |
+| 16 | **Search Query** | `src/core/search_query.*` | Parser/matcher for the search-box query language (`w>64 ext:png is:alpha color:red #ui -shadow …`). Plain text keeps v1.0 semantics. |
+| 17 | **Credits / Provenance** | `src/core/credits.*`, schema v3 in `metadata_repository.*` | Source pack licensing records, Workspace provenance (rekeyed with every rename/move/reconnect), credits generation. |
+| 18 | **TGA Decoder** | `src/core/tga_decoder.*` | Bounds-checked decoder for all standard TGA variants (fuzz-tested); used instead of Qt's restrictive TGA plugin. |
+| 19 | **Quick Look** | `src/ui/quick_look.*` | Pixel-perfect viewer, sprite-sheet animator and GIF player with a single joined background loader. |
+| 20 | **Diagnostics** | `src/platform/diagnostics_log.*` | Rotating log file and crash minidumps under `<data dir>\logs`. |
+
+### Corrections to section 3 (as of v1.1)
+
+* **Reparse handling:** only *link* reparse points (name surrogates: symlinks, junctions, mount points; plus AppExecLinks) are rejected. Cloud Files/OneDrive placeholders, deduplicated and WOF-compressed files are ordinary entries (v1.0 rejected every reparse point and silently lost OneDrive trees).
+* **Change handling:** v1.0 performed a full rescan for every watcher event despite the description in subsystem 10. v1.1 reconciles incrementally (subsystem 15) and coalesces watcher-triggered scans instead of cancelling the running one.
+* **Decoded metadata:** `AssetEntry` decoded fields (`width`, `height`, `has_alpha`, `fmt`, `header_probed`, `decode_failed`, `dhash`, `dominant_rgb`) are `Relaxed<T>` atomics refined in place on the published snapshot; identity changes still publish a new generation. Sorting snapshots these values first so comparators stay consistent.
+* **Directory enumeration:** `enumerateDirectoryEntries` falls back from `FileIdExtdDirectoryInfo` → `FileIdBothDirectoryInfo` → `FindFirstFileExW` and never reports a partially listed directory as complete; the scanner walks trees with a small worker pool and sorts output deterministically.

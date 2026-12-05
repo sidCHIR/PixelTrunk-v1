@@ -6,6 +6,30 @@
 
 namespace iao {
 
+std::string makeNaturalSortKey(std::string_view folded_utf8) {
+    std::string key;
+    key.reserve(folded_utf8.size() + 8);
+    std::size_t i = 0;
+    while (i < folded_utf8.size()) {
+        const char c = folded_utf8[i];
+        if (c >= '0' && c <= '9') {
+            std::size_t j = i;
+            while (j < folded_utf8.size() && folded_utf8[j] >= '0' && folded_utf8[j] <= '9') ++j;
+            std::size_t k = i;
+            while (k + 1 < j && folded_utf8[k] == '0') ++k;  // strip leading zeros, keep a single "0"
+            const std::size_t len = std::min<std::size_t>(j - k, 255);
+            key.push_back('0');
+            key.push_back(static_cast<char>(len));
+            key.append(folded_utf8.substr(k, len));
+            i = j;
+        } else {
+            key.push_back(c);
+            ++i;
+        }
+    }
+    return key;
+}
+
 const FolderEntry* IndexSnapshot::findFolderByPath(std::wstring_view path) const {
     const std::wstring cf = platform::caseFold(platform::normalizeSeparators(path));
     const auto it = folder_by_path_cf.find(cf);
@@ -249,11 +273,18 @@ std::shared_ptr<const IndexSnapshot> AssetIndex::rebuildFromScan(
         ae.has_alpha = ra.has_alpha;
         ae.header_probed = ra.header_probed;
         ae.identity = ra.identity;
+        ae.online_only = ra.online_only;
+        ae.decode_failed = ra.decode_failed;
+        ae.has_dhash = ra.has_dhash;
+        ae.dhash = ra.dhash;
+        ae.has_color = ra.has_color;
+        ae.dominant_rgb = ra.dominant_rgb;
         ae.path = norm;
         ae.path_cf = cf;
         ae.name = ra.name;
         ae.name_utf8 = platform::wideToUtf8(ra.name);
         ae.name_folded_utf8 = platform::wideToUtf8(platform::caseFold(ra.name));
+        ae.natural_key = makeNaturalSortKey(ae.name_folded_utf8);
 
         // Reuse stable AssetId & decoded header metadata from previous snapshot if unchanged
         if (prev && prev->project_id == next->project_id) {
@@ -266,7 +297,16 @@ std::shared_ptr<const IndexSnapshot> AssetIndex::rebuildFromScan(
                         ae.has_alpha = old->has_alpha;
                         ae.fmt = old->fmt;
                         ae.header_probed = true;
-                        ae.decode_failed = old->decode_failed;
+                    }
+                    // A file that failed to decode keeps that state until its bytes change.
+                    ae.decode_failed = old->decode_failed.load() || ae.decode_failed.load();
+                    if (!ae.has_dhash && old->has_dhash) {
+                        ae.dhash = old->dhash;
+                        ae.has_dhash = true;
+                    }
+                    if (!ae.has_color && old->has_color) {
+                        ae.dominant_rgb = old->dominant_rgb;
+                        ae.has_color = true;
                     }
                     if (!ae.identity.valid && old->identity.valid) {
                         ae.identity = old->identity;
@@ -326,43 +366,101 @@ std::vector<AssetId> AssetIndex::applyDecodedMetadataPatches(const std::vector<D
     std::vector<AssetId> updated;
     if (patches.empty()) return updated;
 
-    std::unique_lock<std::shared_mutex> lock(mutex_);
-    auto next = std::make_shared<IndexSnapshot>(*current_);
-    bool any_changed = false;
+    // Readers hold the shared lock only to copy the shared_ptr; in-place refinement uses relaxed atomics.
+    std::shared_ptr<const IndexSnapshot> cur;
+    {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        cur = current_;
+    }
+    if (!cur) return updated;
 
+    std::vector<std::pair<std::size_t, FileIdentity>> identity_updates;
     for (const auto& p : patches) {
-        std::size_t idx = next->assets.size();
+        std::size_t idx = cur->assets.size();
         if (p.asset_id != kInvalidAssetId) {
-            if (auto it = next->asset_idx_by_id.find(p.asset_id); it != next->asset_idx_by_id.end()) {
+            if (auto it = cur->asset_idx_by_id.find(p.asset_id); it != cur->asset_idx_by_id.end()) {
                 idx = it->second;
             }
         }
-        if (idx >= next->assets.size() && !p.path_cf.empty()) {
-            if (auto it = next->asset_idx_by_path_cf.find(p.path_cf); it != next->asset_idx_by_path_cf.end()) {
+        if (idx >= cur->assets.size() && !p.path_cf.empty()) {
+            if (auto it = cur->asset_idx_by_path_cf.find(p.path_cf); it != cur->asset_idx_by_path_cf.end()) {
                 idx = it->second;
             }
         }
-        if (idx >= next->assets.size()) continue;
+        if (idx >= cur->assets.size()) continue;
 
-        auto& ae = next->assets[idx];
-        ae.header_probed = true;
-        ae.decode_failed = p.decode_failed;
+        const AssetEntry& ae = cur->assets[idx];
+        // Ignore results decoded for an older version of the file (it changed while the job was queued).
+        if (p.identity.valid && ae.identity.valid && !p.identity.sameObject(ae.identity)) continue;
+
         if (!p.decode_failed) {
-            if (p.width > 0) ae.width = p.width;
-            if (p.height > 0) ae.height = p.height;
-            if (p.fmt != ImageFormat::Unknown) ae.fmt = p.fmt;
-            ae.has_alpha = p.has_alpha;
+            if (p.fmt != ImageFormat::Unknown) ae.fmt.store(p.fmt);
+            ae.has_alpha.store(p.has_alpha);
+            if (p.height > 0) ae.height.store(p.height);
+            if (p.width > 0) ae.width.store(p.width);
+            if (p.has_dhash) {
+                ae.dhash.store(p.dhash);
+                ae.has_dhash.store(true);
+            }
+            if (p.has_color) {
+                ae.dominant_rgb.store(p.dominant_rgb);
+                ae.has_color.store(true);
+            }
         }
-        if (p.identity.valid) {
-            ae.identity = p.identity;
+        ae.decode_failed.store(p.decode_failed);
+        ae.header_probed.store(true);
+        if (p.identity.valid && !ae.identity.valid) {
+            identity_updates.emplace_back(idx, p.identity);
         }
         updated.push_back(ae.id);
-        any_changed = true;
     }
 
-    if (any_changed) {
-        next->generation = next_generation_.fetch_add(1, std::memory_order_relaxed);
-        current_ = std::move(next);
+    if (!identity_updates.empty()) {
+        // Identity feeds cache keys and undo verification: publish it through a new snapshot generation.
+        std::unique_lock<std::shared_mutex> lock(mutex_);
+        if (current_ == cur) {
+            auto next = std::make_shared<IndexSnapshot>(*current_);
+            for (const auto& [idx, id] : identity_updates) {
+                if (idx < next->assets.size()) next->assets[idx].identity = id;
+            }
+            next->generation = next_generation_.fetch_add(1, std::memory_order_relaxed);
+            current_ = std::move(next);
+        }
+    }
+    return updated;
+}
+
+std::vector<AssetId> AssetIndex::applyHeaderPatches(const std::vector<HeaderPatch>& patches) {
+    std::vector<AssetId> updated;
+    if (patches.empty()) return updated;
+    std::shared_ptr<const IndexSnapshot> cur;
+    {
+        std::shared_lock<std::shared_mutex> lock(mutex_);
+        cur = current_;
+    }
+    if (!cur) return updated;
+    updated.reserve(patches.size());
+    for (const auto& p : patches) {
+        const AssetEntry* ae = cur->findAsset(p.asset_id);
+        if (ae == nullptr) continue;
+        if (ae->size_bytes != p.expected_size || ae->mtime_100ns != p.expected_mtime_100ns) continue;  // stale
+        if (p.ok) {
+            if (p.fmt != ImageFormat::Unknown) ae->fmt.store(p.fmt);
+            ae->has_alpha.store(p.has_alpha);
+            ae->height.store(p.height);
+            ae->width.store(p.width);
+        }
+        if (p.decode_failed) ae->decode_failed.store(true);
+        if (p.has_dhash) {
+            ae->dhash.store(p.dhash);
+            ae->has_dhash.store(true);
+        }
+        if (p.has_color) {
+            ae->dominant_rgb.store(p.dominant_rgb);
+            ae->has_color.store(true);
+        }
+        ae->header_probed.store(true);
+        updated.push_back(ae->id);
     }
     return updated;
 }
