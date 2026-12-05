@@ -88,14 +88,45 @@
 - **Missing credits** smart list: Workspace assets whose creator or licence is unknown.
 - Metadata schema v4 (notes, recently used); older databases upgrade automatically.
 
+### New — wave 2
+
+- **N3 Audio:** WAV, OGG, MP3 and FLAC are indexed with waveform thumbnails. Space opens a listening window: it plays
+  straight away, Space stops/starts, L loops, ←/→ step through the sounds in the view, clicking the waveform plays from
+  that point. Inspector shows length, sample rate and channels. Filter *Audio* or search `is:audio`.
+- **N4 Fonts:** TTF and OTF are indexed with "Aa" specimens. Space opens a font preview: type game text (e.g.
+  `HP 100/100 • ₹50`) and see it at 8–72 px; characters the font lacks are shown as □ and listed. Search `is:font`.
+- **N5 ZIP packs** (*Actions → Browse a ZIP Pack*): see the archive tree, preview images, tick only what you need and
+  import it with or without its folders. Unsafe paths ("zip slip") are refused and nothing is ever overwritten.
+- **N1 Named clips** in Quick Look's sprite-sheet mode: *Save clip…* (`walk 0-5`) and pick a clip to play just those
+  frames at its own FPS; clips are remembered per sheet.
+- **N2 Tileset test canvas** (*Tools → Tileset Test Canvas*): paint a small map with the tiles, fill it with one tile to
+  spot seams, toggle the grid, zoom, save the map as PNG.
+- **N8 Rules** (*Actions → Organise with Rules*): "if the folder contains *Footsteps*, tag #sfx", "if the type is audio,
+  add to collection *SFX*". Preview shows how many assets match and a sample before you apply; rules are saved per project.
+- **N9 Naming rule on export:** each engine link can rename files as they are sent (e.g. `spr_{name}`).
+- **N11 External editors:** *Tools → Open in Editor* (`Ctrl+Shift+E`) remembers an editor per file type (Aseprite,
+  Krita, Blender…); the thumbnail refreshes when you save. The Inspector's *Original* row says whether a Workspace copy
+  is unchanged or edited since it was imported from its Source.
+- **N12 Search all projects** (*Actions*): find files by name, `#tag` or note across every project; double-click opens
+  the project and shows the file.
+- **B5 Import summary:** before an import, see new files, name clashes, size and free disk space, then keep both, skip
+  clashes or cancel.
+- **B10 Game backdrop** in Quick Look: preview a sprite over a screenshot of your game.
+- **B15 Restore a backup** (*Actions → Restore Project from Backup*): restores the Workspace into a folder you choose,
+  recreates the project with its tags, notes and credits (paths rewritten to the new location) and lists any Source
+  packs that need reconnecting.
+- Libraries: miniz (ZIP), stb_vorbis, dr_wav, dr_mp3, dr_flac (all MIT / public domain).
+
 ### Tests
 
-- New `test_v2` suite (24 tests): rename patterns and collisions, engine detection and reference paths, send policies,
+- New `test_v2` suite (31 tests): rename patterns and collisions, engine detection and reference paths, send policies,
   link persistence, GLB/FBX/OBJ loading and corrupt files, rendering, scanner + search, Dropbox config parsing,
   backups, preference migration, accent contrast, fonts and the selection bar.
 - Wave 1 adds notes/tags/recent persistence, atlas determinism and overlap checks, SpriteFrames output, nine-slice
   corners, validation rules and contact sheets.
-- Full suite under Wine: 102 passed, 3 skipped, 2 failed. The 2 failures are the same Wine-only cases as v1.0/v1.1
+- Wave 2 adds audio decoding and waveforms, font coverage, ZIP reading and zip-slip protection, rules, backup restore,
+  cross-project search and export renaming.
+- Full suite under Wine: 109 passed, 3 skipped, 2 failed. The 2 failures are the same Wine-only cases as v1.0/v1.1
   (a locked-directory ACL and a shutdown-timing check).
 
 ## 1.1.0 — 2026-12-05

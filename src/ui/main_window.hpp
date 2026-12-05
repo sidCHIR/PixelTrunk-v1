@@ -120,6 +120,9 @@ public:
     void showEngineMenu(const std::wstring& engine_root, const QPoint& global_pos);
     void refreshEngines();
     void runTool(const QString& id);
+    void actionOpenInEditor(bool choose_editor);
+    void actionRestoreFromBackup();
+    void updateOriginInfo();
     void showRecent(RecentKind kind);
     void showMissingCredits();
     void showPathSet(const std::vector<std::wstring>& paths, const std::string& label);

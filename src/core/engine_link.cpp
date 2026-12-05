@@ -1,4 +1,5 @@
 #include "core/engine_link.hpp"
+#include "core/rename_pattern.hpp"
 #include "platform/windows_platform.hpp"
 
 #include <QFile>
@@ -229,6 +230,18 @@ EngineSendResult sendToEngine(const EngineLink& link, const std::vector<EngineSe
             continue;
         }
         fs::path dst = dst_dir / src.filename();
+        if (!link.rename_pattern.empty()) {
+            RenamePatternOptions ro;
+            ro.pattern = link.rename_pattern;
+            RenameTokenValues tv;
+            tv.stem = src.stem().wstring();
+            tv.folder = src.parent_path().filename().wstring();
+            tv.index = copied + skipped + 1;
+            std::string perr;
+            if (auto stem = expandRenamePattern(ro, tv, &perr); stem && platform::validateWindowsLeafName(*stem + src.extension().wstring(), nullptr)) {
+                dst = dst_dir / (*stem + src.extension().wstring());
+            }
+        }
         std::error_code e3;
         if (fs::exists(dst, e3)) {
             if (link.collision == EngineCollision::Skip) {
@@ -355,6 +368,7 @@ bool EngineLinkStore::load() {
                         : col == QStringLiteral("keep_both") ? EngineCollision::KeepBoth
                                                              : EngineCollision::Replace;
             l.is_default = o.value(QStringLiteral("default")).toBool(false);
+            l.rename_pattern = o.value(QStringLiteral("rename_pattern")).toString().toStdWString();
             if (!l.project_root.empty()) v.push_back(std::move(l));
         }
         links_[it.key().toStdString()] = std::move(v);
@@ -378,6 +392,7 @@ bool EngineLinkStore::save(std::string* error_out) const {
                                                   : l.collision == EngineCollision::KeepBoth ? QStringLiteral("keep_both")
                                                                                              : QStringLiteral("replace"));
             o.insert(QStringLiteral("default"), l.is_default);
+            o.insert(QStringLiteral("rename_pattern"), QString::fromStdWString(l.rename_pattern));
             arr.append(o);
         }
         projects.insert(QString::fromStdString(pid), arr);

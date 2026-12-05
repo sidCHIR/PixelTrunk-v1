@@ -104,6 +104,7 @@ private:
     QComboBox* layout_ = nullptr;
     QComboBox* collision_ = nullptr;
     QCheckBox* default_ = nullptr;
+    QLineEdit* rename_ = nullptr;
 };
 
 }  // namespace iao::ui

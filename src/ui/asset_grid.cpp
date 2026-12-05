@@ -35,6 +35,12 @@ QColor formatBadgeColor(ImageFormat fmt) noexcept {
         case ImageFormat::GLTF: return QColor(0x84, 0xCC, 0x16, 230);
         case ImageFormat::FBX:  return QColor(0xEC, 0x48, 0x99, 230);
         case ImageFormat::OBJ:  return QColor(0x06, 0xB6, 0xD4, 230);
+        case ImageFormat::WAV:
+        case ImageFormat::OGG:
+        case ImageFormat::MP3:
+        case ImageFormat::FLAC: return QColor(0x0E, 0xA5, 0xE9, 230);
+        case ImageFormat::TTF:
+        case ImageFormat::OTF:  return QColor(0xA8, 0x55, 0xF7, 230);
         default:                return QColor(0x47, 0x55, 0x69, 220);
     }
 }
@@ -851,13 +857,17 @@ void AssetGridPanel::showContextMenu(const QPoint& pos) {
                 if (!shortcut.isEmpty()) a->setShortcut(QKeySequence(shortcut));
                 connect(a, &QAction::triggered, this, [this, id]() { emit toolRequested(id); });
             };
-            const bool single_image = selected.size() == 1 && !isModelFormat(selected[0].fmt.load());
+            const bool single_image = selected.size() == 1 && !isNonImageFormat(selected[0].fmt.load());
             tool(QStringLiteral("Add to Selection Tray"), QStringLiteral("tray_add"), true, QStringLiteral("Ctrl+T"));
             tool(QStringLiteral("Compare Side by Side"), QStringLiteral("compare"), selected.size() >= 2 && selected.size() <= 4);
             tool(QStringLiteral("Export Contact Sheet..."), QStringLiteral("contact_sheet"), true);
             tool(QStringLiteral("Build Atlas..."), QStringLiteral("atlas"), selected.size() >= 2);
             tool(QStringLiteral("Godot SpriteFrames from Sheet..."), QStringLiteral("sprite_frames"), single_image);
             tool(QStringLiteral("Nine-slice Tester..."), QStringLiteral("nine_slice"), single_image);
+            tool(QStringLiteral("Tileset Test Canvas..."), QStringLiteral("tileset"), single_image);
+            tools->addSeparator();
+            tool(QStringLiteral("Open in Editor"), QStringLiteral("open_editor"), true, QStringLiteral("Ctrl+Shift+E"));
+            tool(QStringLiteral("Choose Editor for This Type..."), QStringLiteral("choose_editor"), true);
             tool(QStringLiteral("Validate Against a Rule..."), QStringLiteral("validate"), true);
         }
         QMenu* ref_menu = menu.addMenu(renderIcon(QStringLiteral("copy"), 14, tokens_.icon_secondary),

@@ -3,6 +3,13 @@
 #include "ui/selection_bar.hpp"
 #include "ui/feature_dialogs.hpp"
 #include "ui/tool_dialogs.hpp"
+#include "ui/media_dialogs.hpp"
+#include "core/library_ops.hpp"
+#include <QFileInfo>
+#include <QProcess>
+#include <QThreadPool>
+#include <QPointer>
+#include <QSettings>
 #include "core/asset_tools.hpp"
 #include "platform/cloud_folders.hpp"
 
@@ -640,6 +647,7 @@ void MainWindow::buildUi() {
     connect(selection_bar_, &SelectionBar::clearClicked, this, [this]() { grid_panel_->restoreSelectedAssetIds({}); });
     connect(grid_panel_, &AssetGridPanel::selectionChangedSignal, this, [this]() {
         selection_bar_->setSelectionCount(grid_panel_->selectedAssetIds().size());
+        updateOriginInfo();
         const auto snap = asset_index_.snapshot();
         inspector_->setSelection(
             grid_panel_->selectedAssets(),
@@ -1987,6 +1995,86 @@ void MainWindow::runTool(const QString& id) {
         }
         ValidationDialog dlg(std::move(assets), tokens_, this);
         dlg.exec();
+    } else if (id == QStringLiteral("tileset")) {
+        if (selected.size() != 1) return;
+        const QImage img = load(selected[0]);
+        if (img.isNull()) return;
+        const int guess = (img.width() % 32 == 0 && img.height() % 32 == 0 && img.width() >= 128) ? 32 : 16;
+        TilesetCanvasDialog dlg(img, QSize(guess, guess), tokens_, this);
+        dlg.exec();
+    } else if (id == QStringLiteral("open_editor")) {
+        actionOpenInEditor(false);
+    } else if (id == QStringLiteral("choose_editor")) {
+        actionOpenInEditor(true);
+    } else if (id == QStringLiteral("rules")) {
+        if (!p) return;
+        const std::string pid = p->id;
+        QSettings st;
+        const QString key = QStringLiteral("rules/") + QString::fromStdString(pid);
+        auto snap = asset_index_.snapshot();
+        RulesDialog dlg(
+            orgRulesFromJson(st.value(key).toString().toStdString()),
+            [snap](const OrgRule& r) {
+                std::pair<int, std::vector<std::wstring>> out{0, {}};
+                if (!snap) return out;
+                const auto m = orgRuleMatches(r, snap->assets);
+                out.first = static_cast<int>(m.size());
+                for (std::size_t i = 0; i < std::min<std::size_t>(12, m.size()); ++i) out.second.push_back(m[i]->path);
+                return out;
+            },
+            [this, snap, pid](const OrgRule& r) {
+                if (!snap || r.target.empty()) return 0;
+                std::vector<std::wstring> paths;
+                for (const AssetEntry* a : orgRuleMatches(r, snap->assets)) paths.push_back(a->path);
+                if (paths.empty()) return 0;
+                if (r.action == OrgRule::Action::AddTag) {
+                    metadata_repo_.addTagBulk(pid, paths, r.target);
+                } else {
+                    std::string cid;
+                    for (const auto& c : metadata_repo_.listCollections(pid)) {
+                        if (c.name == r.target) cid = c.id;
+                    }
+                    if (cid.empty()) {
+                        if (auto c = metadata_repo_.createCollection(pid, r.target, "#5BC8FF")) cid = c->id;
+                    }
+                    if (cid.empty()) return 0;
+                    metadata_repo_.addToCollectionBulk(pid, paths, cid);
+                }
+                return static_cast<int>(paths.size());
+            },
+            tokens_, this);
+        dlg.exec();
+        st.setValue(key, QString::fromStdString(orgRulesToJson(dlg.rules())));
+        refreshMetadataOnly();
+    } else if (id == QStringLiteral("search_all")) {
+        std::vector<CrossProjectRoot> roots;
+        for (const auto& pr : registry_.projects()) {
+            roots.push_back({pr.id, pr.name, pr.workspace, false});
+            for (const auto& s2 : pr.sources) roots.push_back({pr.id, pr.name, s2, true});
+        }
+        auto* dlg = new CrossProjectSearchDialog(roots, metadata_repo_, tokens_, this);
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        connect(dlg, &CrossProjectSearchDialog::openRequested, this, [this](const std::string& pid, const std::wstring& path) {
+            if (!registry_.active() || registry_.activeId() != pid) activateProjectById(pid, false);
+            platform::revealInExplorer(path);
+            setStatusMessage(QStringLiteral("Found in project: %1").arg(QString::fromStdWString(path)));
+        });
+        dlg->open();
+    } else if (id == QStringLiteral("zip")) {
+        const QString zip = QFileDialog::getOpenFileName(this, QStringLiteral("Browse a ZIP pack"), QString(), QStringLiteral("ZIP archives (*.zip)"));
+        if (zip.isEmpty()) return;
+        std::wstring dest = p ? p->workspace : std::wstring();
+        if (const auto snap = asset_index_.snapshot()) {
+            if (const FolderEntry* f = snap->findFolder(current_folder_id_); f && f->scope == ScopeKind::Workspace) dest = f->path;
+        }
+        ZipBrowserDialog dlg(QDir::toNativeSeparators(zip).toStdWString(), dest, tokens_, this);
+        if (dlg.exec() == QDialog::Accepted) {
+            if (p) metadata_repo_.recordRecent(p->id, RecentKind::Imported, dlg.written());
+            requestAsyncProjectScan(dlg.written());
+            setStatusMessage(QStringLiteral("Imported %1 file(s) from the pack.").arg(dlg.written().size()));
+        }
+    } else if (id == QStringLiteral("restore")) {
+        actionRestoreFromBackup();
     } else if (id == QStringLiteral("clean_tags")) {
         if (!p) return;
         const std::string pid = p->id;
@@ -2001,6 +2089,111 @@ void MainWindow::runTool(const QString& id) {
         dlg.exec();
         if (dlg.changes() > 0) refreshMetadataOnly();
     }
+}
+
+void MainWindow::actionOpenInEditor(bool choose) {
+    const auto selected = grid_panel_->selectedAssets();
+    if (selected.empty()) return;
+    const std::wstring& path = selected.front().path;
+    QString ext = QString::fromStdWString(std::filesystem::path(path).extension().wstring()).toLower();
+    QSettings st;
+    const QString key = QStringLiteral("editors/") + ext.mid(1);
+    QString exe = st.value(key).toString();
+    if (choose || exe.isEmpty() || !QFileInfo::exists(exe)) {
+        exe = QFileDialog::getOpenFileName(this, QStringLiteral("Choose the editor for %1 files (e.g. Aseprite, Krita, Blender)").arg(ext),
+                                           exe, QStringLiteral("Programs (*.exe)"));
+        if (exe.isEmpty()) return;
+        st.setValue(key, exe);
+    }
+    int opened = 0;
+    for (const auto& a : selected) {
+        if (opened >= 12) break;
+        if (QProcess::startDetached(exe, {QString::fromStdWString(a.path)})) ++opened;
+    }
+    // The folder watcher refreshes the thumbnail as soon as the editor saves.
+    setStatusMessage(opened ? QStringLiteral("Opened %1 file(s) in %2. PixelTrunk refreshes them when you save.")
+                                  .arg(opened).arg(QFileInfo(exe).completeBaseName())
+                            : QStringLiteral("Couldn't start %1.").arg(exe));
+}
+
+void MainWindow::actionRestoreFromBackup() {
+    const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Choose a backup folder (it contains manifest.json)"));
+    if (dir.isEmpty()) return;
+    const BackupManifest m = readBackupManifest(QDir::toNativeSeparators(dir).toStdWString());
+    if (!m.ok) {
+        NoticeDialog::showNotice(this, QStringLiteral("Restore"), QString::fromStdString(m.error), tokens_);
+        return;
+    }
+    const QString target = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("Where should the Workspace of '%1' be restored? (an empty folder)").arg(QString::fromStdString(m.project_name)));
+    if (target.isEmpty()) return;
+    const std::wstring ws = platform::normalizeSeparators(QDir::toNativeSeparators(target).toStdWString());
+    // Copy files first, then create the project and bring back its metadata (rewritten to the new location).
+    EngineProgressSink sink;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    const auto out = restoreWorkspaceFiles(m, ws, &sink);
+    QApplication::restoreOverrideCursor();
+    std::vector<std::wstring> sources, missing;
+    for (const auto& s : m.linked_sources) {
+        std::error_code ec;
+        (std::filesystem::is_directory(s, ec) ? sources : missing).push_back(s);
+    }
+    std::string err;
+    const std::string name = m.project_name.empty() ? "Restored project" : m.project_name + " (restored)";
+    if (!createAndActivateProject(name, ws, sources, &err)) {
+        NoticeDialog::showNotice(this, QStringLiteral("Restore"), QString::fromStdString(err), tokens_);
+        return;
+    }
+    const std::string pid = registry_.activeId();
+    const std::wstring db = (std::filesystem::path(m.backup_dir) / L"metadata.db").wstring();
+    if (metadata_repo_.restoreProjectDb(pid, db, &err)) {
+        MetadataPathUpdate up;
+        up.kind = "workspace_reconnect";
+        up.old_path = m.workspace_root;
+        up.new_path = ws;
+        metadata_repo_.applyPathUpdates(pid, {up});
+    }
+    requestAsyncProjectScan();
+    QString msg = QString::fromStdString(out.message);
+    if (!missing.empty()) {
+        QStringList l;
+        for (const auto& s : missing) l << QString::fromStdWString(s);
+        msg += QStringLiteral("\n\nThese Source packs weren't found on this PC; reconnect them from Sources when they're available:\n") +
+               l.join(QLatin1Char('\n'));
+    }
+    NoticeDialog::showNotice(this, QStringLiteral("Project restored"), msg, tokens_);
+}
+
+void MainWindow::updateOriginInfo() {
+    inspector_->setOriginInfo({});
+    const auto sel = grid_panel_->selectedAssets();
+    const ProjectEntry* p = registry_.active();
+    if (sel.size() != 1 || !p || sel[0].scope != ScopeKind::Workspace) return;
+    const auto origin = metadata_repo_.getAssetOrigin(p->id, sel[0].path);
+    if (!origin) return;
+    const QString name = QString::fromStdWString(std::filesystem::path(origin->source_path).filename().wstring());
+    inspector_->setOriginInfo(QStringLiteral("%1 · checking…").arg(name));
+    QPointer<MainWindow> self(this);
+    const std::wstring a = sel[0].path, b = origin->source_path;
+    const AssetId id = sel[0].id;
+    QThreadPool::globalInstance()->start([self, a, b, name, id]() {
+        std::error_code ec;
+        QString state;
+        if (!std::filesystem::exists(b, ec)) {
+            state = QStringLiteral("%1 · original no longer in its pack").arg(name);
+        } else {
+            const bool same_size = std::filesystem::file_size(a, ec) == std::filesystem::file_size(b, ec);
+            std::string e1, e2;
+            const bool same = same_size && platform::sha256FileHex(a, &e1) == platform::sha256FileHex(b, &e2);
+            state = same ? QStringLiteral("%1 · unchanged since import").arg(name)
+                         : QStringLiteral("%1 · edited since import (differs from the Source)").arg(name);
+        }
+        QMetaObject::invokeMethod(qApp, [self, state, id]() {
+            if (!self) return;
+            const auto now = self->grid_panel_->selectedAssetIds();
+            if (now.size() == 1 && now[0] == id) self->inspector_->setOriginInfo(state);
+        }, Qt::QueuedConnection);
+    });
 }
 
 void MainWindow::actionAddCloudSource() {
@@ -2706,12 +2899,28 @@ void MainWindow::actionDropExternalFiles(FolderId explicit_dest_id, const std::v
     }
 
     CollisionChoice policy = CollisionChoice::RenameCopy;
-    if (!plan->collisions.empty()) {
-        policy = promptCollisionChoice(this, plan->destination_dir, plan->collisions);
-        if (policy == CollisionChoice::Cancel) {
+    // B5: show what will happen (new files, clashes, size, free space) before anything is copied.
+    if (plan->eligible_sources.size() > 1 || !plan->collisions.empty() || !plan->pre_errors.empty()) {
+        ImportSummary sum;
+        sum.conflicts = static_cast<int>(plan->collisions.size());
+        sum.new_files = static_cast<int>(plan->eligible_sources.size()) - sum.conflicts;
+        sum.skipped = static_cast<int>(plan->pre_errors.size());
+        sum.bytes = plan->total_bytes;
+        sum.conflict_pairs = plan->collisions;
+        sum.destination = QString::fromStdWString(std::filesystem::path(plan->destination_dir).filename().wstring());
+        std::error_code sec;
+        sum.free_bytes = std::filesystem::space(plan->destination_dir, sec).available;
+        for (std::size_t i = 0; i < std::min<std::size_t>(5, plan->pre_errors.size()); ++i) {
+            sum.problems.push_back(platform::wideToUtf8(std::filesystem::path(plan->pre_errors[i].path).filename().wstring()) + ": " +
+                                   plan->pre_errors[i].error);
+        }
+        ImportSummaryDialog dlg(sum, tokens_, this);
+        dlg.exec();
+        if (dlg.choice() == ImportSummaryDialog::Choice::Cancel) {
             setStatusMessage(QStringLiteral("Copy cancelled — destination unchanged."));
             return;
         }
+        policy = dlg.choice() == ImportSummaryDialog::Choice::SkipExisting ? CollisionChoice::SkipExisting : CollisionChoice::RenameCopy;
     }
 
     OperationCoordinator::TaskSpec spec;
@@ -3227,9 +3436,15 @@ void MainWindow::showActionsDropdown() {
     a_val->setEnabled(p != nullptr);
     connect(a_val, &QAction::triggered, this, [this]() { runTool(QStringLiteral("validate")); });
 
+    m.addAction(QStringLiteral("Organise with Rules..."), this, [this]() { runTool(QStringLiteral("rules")); })->setEnabled(p != nullptr);
+    m.addAction(QStringLiteral("Search All Projects..."), this, [this]() { runTool(QStringLiteral("search_all")); });
+    m.addAction(QStringLiteral("Browse a ZIP Pack..."), this, [this]() { runTool(QStringLiteral("zip")); })->setEnabled(p != nullptr);
+
     QAction* a_cloud = m.addAction(QStringLiteral("Back up Project to Cloud or Folder..."));
     a_cloud->setEnabled(p != nullptr);
     connect(a_cloud, &QAction::triggered, this, &MainWindow::actionBackupToCloud);
+
+    m.addAction(QStringLiteral("Restore Project from Backup..."), this, [this]() { runTool(QStringLiteral("restore")); });
 
     QAction* a_cloud_src = m.addAction(QStringLiteral("Add Cloud Folder as Source..."));
     a_cloud_src->setEnabled(p != nullptr);
@@ -3353,6 +3568,27 @@ std::wstring MainWindow::sourceRootOf(const std::wstring& path) const {
 void MainWindow::actionQuickLook() {
     const auto sel = grid_panel_->selectedAssetIds();
     if (grid_model_->rowCount() == 0) return;
+    {
+        const auto chosen = grid_panel_->selectedAssets();
+        if (!chosen.empty() && isAudioFormat(chosen.front().fmt.load())) {
+            std::vector<std::wstring> sounds;
+            int start = 0;
+            for (const auto& a : grid_model_->visibleAssetsCopy()) {
+                if (!isAudioFormat(a.fmt.load())) continue;
+                if (a.id == chosen.front().id) start = static_cast<int>(sounds.size());
+                sounds.push_back(a.path);
+            }
+            AudioPreviewDialog dlg(sounds, start, tokens_, this);
+            dlg.exec();
+            if (const ProjectEntry* p = registry_.active()) metadata_repo_.recordRecent(p->id, RecentKind::Viewed, {chosen.front().path});
+            return;
+        }
+        if (!chosen.empty() && isFontFormat(chosen.front().fmt.load())) {
+            FontPreviewDialog dlg(chosen.front().path, tokens_, this);
+            dlg.exec();
+            return;
+        }
+    }
     std::vector<AssetEntry> sequence = grid_model_->visibleAssetsCopy();
     int index = 0;
     if (!sel.empty()) index = std::max(0, grid_model_->rowForAssetId(sel.front()));

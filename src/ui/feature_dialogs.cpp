@@ -355,6 +355,10 @@ EngineLinkDialog::EngineLinkDialog(const EngineLink& link, bool is_new, const Th
     collision_->addItem(QStringLiteral("Skip it"));
     collision_->setCurrentIndex(link.collision == EngineCollision::KeepBoth ? 1 : link.collision == EngineCollision::Skip ? 2 : 0);
     form->addRow(QStringLiteral("If a file exists"), collision_);
+    rename_ = new QLineEdit(QString::fromStdWString(link.rename_pattern), this);
+    rename_->setPlaceholderText(QStringLiteral("Keep names  (or e.g. spr_{name}, {folder}_{name})"));
+    rename_->setAccessibleName(QStringLiteral("Naming rule when sending"));
+    form->addRow(QStringLiteral("Rename on send"), rename_);
     root->addLayout(form);
 
     default_ = new QCheckBox(QStringLiteral("Use as the default “Send to” engine for this project"), this);
@@ -385,6 +389,7 @@ EngineLink EngineLinkDialog::result() const {
                 : collision_->currentIndex() == 2 ? EngineCollision::Skip
                                                   : EngineCollision::Replace;
     l.is_default = default_->isChecked();
+    l.rename_pattern = rename_->text().trimmed().toStdWString();
     return l;
 }
 

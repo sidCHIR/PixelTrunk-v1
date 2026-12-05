@@ -216,7 +216,8 @@ void AssetGridModel::rebuildVisibleList() {
     }
 
     ImageFormat target_fmt = ImageFormat::Unknown;
-    const int kind_filter = filter_.fmt == "KIND_IMAGE" ? 1 : filter_.fmt == "KIND_MODEL" ? 2 : 0;
+    const int kind_filter = filter_.fmt == "KIND_IMAGE" ? 1 : filter_.fmt == "KIND_MODEL" ? 2 : filter_.fmt == "KIND_AUDIO" ? 3
+                          : filter_.fmt == "KIND_FONT" ? 4 : 0;
     if (filter_.fmt != "ALL" && !filter_.fmt.empty() && kind_filter == 0) {
         target_fmt = parseImageFormat(platform::utf8ToWide(filter_.fmt));
     }
@@ -280,7 +281,9 @@ void AssetGridModel::rebuildVisibleList() {
         } else if (target_fmt != ImageFormat::Unknown && a.fmt != target_fmt) {
             continue;
         }
-        if (kind_filter == 1 && isModelFormat(a.fmt.load())) continue;
+        if (kind_filter == 1 && isNonImageFormat(a.fmt.load())) continue;
+        if (kind_filter == 3 && !isAudioFormat(a.fmt.load())) continue;
+        if (kind_filter == 4 && !isFontFormat(a.fmt.load())) continue;
         if (kind_filter == 2 && !isModelFormat(a.fmt.load())) continue;
 
         // Explicit tag dropdown filter

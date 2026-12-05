@@ -37,6 +37,7 @@ struct EngineLink {
     EngineFolderLayout layout = EngineFolderLayout::KeepStructure;
     EngineCollision collision = EngineCollision::Replace;
     bool is_default = false;
+    std::wstring rename_pattern;  // N9: optional naming rule on export, e.g. L"spr_{name}" ({name} {n:03} {folder} …)
 };
 
 // Looks at a folder (and its parents, up to 8 levels) for a Godot, Unity or Unreal project.

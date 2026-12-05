@@ -72,6 +72,8 @@ public:
 
     QString displayedLocationText() const;
     void setEngineTarget(const QString& engine_label);  // empty hides "Send to …"
+    // N11: "Copied from <pack file> · edited since import" (empty hides the row)
+    void setOriginInfo(const QString& text);
     std::wstring copyPathValue() const noexcept { return current_copy_path_; }
 
 signals:
@@ -95,6 +97,7 @@ private:
     void showDimsAndFormat(const AssetEntry& a);
     void showPathRows(const AssetEntry& a);
     void showModelFacts(const AssetEntry& a);
+    void showMediaFacts(const AssetEntry& a);
     void applyFileInfoVisibility(bool single);
     void requestHash(const AssetEntry& a);
     std::wstring relativeDisplayFor(const AssetEntry& a) const;
@@ -132,6 +135,8 @@ private:
     QLabel* key_size_ = nullptr;
     QLabel* key_modified_ = nullptr;
     QLabel* key_hash_ = nullptr;
+    QLabel* key_origin_ = nullptr;
+    QLabel* val_origin_ = nullptr;
     QPushButton* btn_copy_rel_ = nullptr;
     QPlainTextEdit* note_edit_ = nullptr;
     QTimer note_timer_;
@@ -140,6 +145,8 @@ private:
     QHash<QString, QString> hash_cache_;
     QHash<QString, std::pair<ModelInfo, QString>> model_cache_;
     QString model_pending_key_;
+    QHash<QString, std::pair<QString, QString>> media_cache_;
+    QString media_pending_key_;
     QLabel* key_dims_ = nullptr;
     QLabel* key_format_ = nullptr;
     QPushButton* btn_copy_path_ = nullptr;

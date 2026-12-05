@@ -33,7 +33,7 @@ FilterBar::FilterBar(QWidget* parent)
     search_input_ = new QLineEdit(primary_row_);
     search_input_->setMinimumWidth(90);
     search_input_->setClearButtonEnabled(true);
-    search_input_->setPlaceholderText(QStringLiteral("Search sprites and models… try is:3d  w>32  #enemy"));
+    search_input_->setPlaceholderText(QStringLiteral("Search sprites, models, sounds… try is:3d  is:audio  w>32  #enemy"));
     row->addWidget(search_input_, 1);
 
     format_combo_ = new QComboBox(primary_row_);
@@ -42,6 +42,8 @@ FilterBar::FilterBar(QWidget* parent)
     format_combo_->addItem(QStringLiteral("All types"), QStringLiteral("ALL"));
     format_combo_->addItem(QStringLiteral("Images (2D)"), QStringLiteral("KIND_IMAGE"));
     format_combo_->addItem(QStringLiteral("3D models"), QStringLiteral("KIND_MODEL"));
+    format_combo_->addItem(QStringLiteral("Audio"), QStringLiteral("KIND_AUDIO"));
+    format_combo_->addItem(QStringLiteral("Fonts"), QStringLiteral("KIND_FONT"));
     format_combo_->insertSeparator(format_combo_->count());
     format_combo_->addItem(QStringLiteral("PNG"), QStringLiteral("PNG"));
     format_combo_->addItem(QStringLiteral("JPG"), QStringLiteral("JPG"));

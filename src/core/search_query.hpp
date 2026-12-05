@@ -61,7 +61,8 @@ private:
     std::optional<bool> alpha_;
     std::optional<bool> cloud_;
     std::optional<bool> broken_;
-    std::optional<bool> model_;  // is:model / is:3d  vs  is:image / is:2d
+    std::optional<bool> model_;  // is:model / is:3d
+    int kind_ = 0;               // 1 image (is:2d), 3 audio (is:audio), 4 font (is:font)
     enum class Orientation : std::uint8_t { Any, Square, Landscape, Portrait };
     Orientation orientation_ = Orientation::Any;
     std::optional<std::string> color_name_;

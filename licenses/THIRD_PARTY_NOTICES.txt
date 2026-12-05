@@ -116,3 +116,9 @@ Copyright (c) 2018-2021 Johannes Kuhlmann. MIT License (see third_party/cgltf/LI
 
 ufbx — single-source-file FBX / OBJ loader
 Copyright (c) 2020 Samuli Raivio. MIT License or Public Domain (see third_party/ufbx/LICENSE).
+
+miniz — zlib/ZIP library. Copyright 2013-2014 RAD Game Tools and Valve Software, 2010-2014 Rich Geldreich and
+Tenacious Software LLC. MIT License (see third_party/miniz/LICENSE).
+
+stb_vorbis — Ogg Vorbis decoder by Sean Barrett. MIT License or public domain.
+dr_wav, dr_mp3, dr_flac — audio decoders by David Reid. Public domain (Unlicense) or MIT No Attribution.

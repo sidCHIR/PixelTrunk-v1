@@ -1,6 +1,10 @@
 // Tests for the v2.0 features: rename patterns, engine links (Godot / Unity / Unreal),
 // 3D models (GLB / FBX / OBJ), cloud folders + project backup, and the new preferences.
 #include "core/asset_tools.hpp"
+#include "core/audio.hpp"
+#include "core/font_preview.hpp"
+#include "core/library_ops.hpp"
+#include "core/zip_pack.hpp"
 #include "core/directory_scanner.hpp"
 #include "core/metadata_repository.hpp"
 #include "core/engine_link.hpp"
@@ -20,6 +24,7 @@
 #include "ui/theme.hpp"
 
 #include <QApplication>
+#include <QBuffer>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonDocument>
@@ -30,10 +35,13 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 
 #include "model_fixtures.inc"
+#include "font_fixture.inc"
+#include "miniz.h"
 
 using namespace iao;
 using namespace iao::ui;
@@ -591,6 +599,207 @@ private slots:
         // First tile is integer-scaled pixel art (16 -> 64): its centre has the sprite colour.
         const int tile_y = 14 + 44;
         QCOMPARE(QColor(sheet.pixel(14 + 32, tile_y + 32)), QColor(0, 120, 200));
+    }
+
+
+    // ---------------------------------------------------------------- Wave 2
+    void audioDecodeAndWaveform() {
+        QTemporaryDir tmp;
+        const std::wstring b = base(tmp);
+        // 0.5 s, 22050 Hz, mono, 16-bit sine
+        const int rate = 22050, n = rate / 2;
+        std::string wav = "RIFF";
+        auto u32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) wav.push_back(static_cast<char>((v >> (8 * i)) & 0xFF)); };
+        auto u16 = [&](std::uint16_t v) { wav.push_back(static_cast<char>(v & 0xFF)); wav.push_back(static_cast<char>(v >> 8)); };
+        u32(36 + n * 2);
+        wav += "WAVEfmt ";
+        u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
+        wav += "data";
+        u32(n * 2);
+        for (int i = 0; i < n; ++i) u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(12000 * std::sin(i * 2 * 3.14159 * 440 / rate))));
+        writeText(b + L"\\beep.wav", wav);
+        AudioClip clip;
+        std::string err;
+        QVERIFY2(decodeAudio(b + L"\\beep.wav", &clip, &err), err.c_str());
+        QCOMPARE(clip.sample_rate, rate);
+        QCOMPARE(clip.channels, 1);
+        QVERIFY(std::abs(clip.seconds() - 0.5) < 0.01);
+        QVERIFY(clip.format.find("16-bit") != std::string::npos);
+        const QImage w = renderWaveform(clip, 200, 60, Qt::cyan);
+        QCOMPARE(w.size(), QSize(200, 60));
+        QVERIFY(qAlpha(w.pixel(100, 30)) > 0);   // centre line drawn
+        QCOMPARE(qAlpha(w.pixel(100, 1)), 0);     // 12000/32768 never reaches the top
+        writeText(b + L"\\bad.ogg", "OggS but not really");
+        QVERIFY(!decodeAudio(b + L"\\bad.ogg", &clip, &err));
+        writeText(b + L"\\bad.mp3", std::string(64, 'x'));
+        QVERIFY(!decodeAudio(b + L"\\bad.mp3", &clip, &err));
+        // Thumbnail pipeline and search filters treat audio as audio
+        ThumbnailRequest req;
+        req.path = b + L"\\beep.wav";
+        req.bucket_px = 128;
+        if (auto id = platform::queryFileIdentity(req.path)) { req.identity = *id; req.size_bytes = id->size_bytes; }
+        const auto item = ThumbnailPipeline::decodeThumbnailSafe(req);
+        QVERIFY2(!item.decode_failed, item.error_text.c_str());
+        QCOMPARE(int(item.fmt), int(ImageFormat::WAV));
+        AssetEntry snd;
+        snd.fmt.store(ImageFormat::OGG);
+        QVERIFY(SearchQuery::parse("is:audio").matches(snd));
+        QVERIFY(!SearchQuery::parse("is:2d").matches(snd));
+    }
+
+    void fontPreviewAndMissingGlyphs() {
+        QTemporaryDir tmp;
+        const std::wstring f = base(tmp) + L"\\geist.ttf";
+        writeBytes(f, geist_ttf, geist_ttf_len);
+        FontInfo fi;
+        std::string err;
+        QVERIFY2(readFontInfo(f, &fi, &err), err.c_str());
+        QCOMPARE(fi.family, QStringLiteral("Geist"));
+        QVERIFY(fi.glyph_count > 200);
+        QString missing;
+        const QImage img = renderFontSample(f, QStringLiteral("HP 100 ✈ 漢"), 24, Qt::white, &missing);
+        QVERIFY(!img.isNull());
+        QVERIFY(missing.contains(QChar(0x6F22)));  // no CJK in Geist
+        QVERIFY(!missing.contains(QLatin1Char('H')));
+        QVERIFY(!renderFontThumbnail(f, 128, Qt::white).isNull());
+        writeText(base(tmp) + L"\\bad.ttf", "nope");
+        QVERIFY(!readFontInfo(base(tmp) + L"\\bad.ttf", &fi, &err));
+    }
+
+    void zipBrowseAndSafeExtract() {
+        QTemporaryDir tmp;
+        const std::wstring b = base(tmp);
+        mz_zip_archive zw{};
+        const std::string zip_path = QString::fromStdWString(b + L"\\pack.zip").toUtf8().toStdString();
+        QVERIFY(mz_zip_writer_init_heap(&zw, 0, 0));
+        QImage img(4, 4, QImage::Format_ARGB32);
+        img.fill(Qt::red);
+        QByteArray png;
+        QBuffer buf(&png);
+        buf.open(QIODevice::WriteOnly);
+        img.save(&buf, "PNG");
+        QVERIFY(mz_zip_writer_add_mem(&zw, "tiles/grass.png", png.constData(), static_cast<size_t>(png.size()), MZ_BEST_SPEED));
+        QVERIFY(mz_zip_writer_add_mem(&zw, "readme.txt", "hi", 2, MZ_BEST_SPEED));
+        QVERIFY(mz_zip_writer_add_mem(&zw, "../evil.png", png.constData(), static_cast<size_t>(png.size()), MZ_BEST_SPEED));
+        void* mem = nullptr;
+        size_t mem_size = 0;
+        QVERIFY(mz_zip_writer_finalize_heap_archive(&zw, &mem, &mem_size));
+        writeBytes(b + L"\\pack.zip", mem, mem_size);
+        mz_zip_writer_end(&zw);
+
+        ZipPack z;
+        std::string err;
+        QVERIFY2(z.open(b + L"\\pack.zip", &err), err.c_str());
+        QCOMPARE(z.entries().size(), std::size_t(3));
+        auto bytes = z.read("tiles/grass.png");
+        QVERIFY(bytes.has_value());
+        QCOMPARE(QImage::fromData(*bytes).size(), QSize(4, 4));
+        std::vector<std::string> errors;
+        auto written = z.extract({"tiles/grass.png", "../evil.png"}, b + L"\\ws", true, &errors);
+        QCOMPARE(written.size(), std::size_t(1));
+        QCOMPARE(errors.size(), std::size_t(1));  // zip slip refused
+        QVERIFY(fs::exists(b + L"\\ws\\tiles\\grass.png"));
+        QVERIFY(!fs::exists(b + L"\\evil.png"));
+        written = z.extract({"tiles/grass.png"}, b + L"\\ws", true);  // never overwrites
+        QVERIFY(written[0].ends_with(L"grass (2).png"));
+        QVERIFY(!ZipPack::safeRelativePath("C:/x.png"));
+        QVERIFY(!ZipPack::safeRelativePath("/abs.png"));
+        QVERIFY(!ZipPack::safeRelativePath("a/../../b.png"));
+        QVERIFY(!ZipPack::safeRelativePath("file.png:ads"));
+        QCOMPARE(QString::fromStdWString(*ZipPack::safeRelativePath("a/./b/c.png")), QStringLiteral("a\\b\\c.png"));
+        writeText(b + L"\\bad.zip", "PK but broken");
+        QVERIFY(!z.open(b + L"\\bad.zip", &err));
+    }
+
+    void orgRulesMatchAndSerialise() {
+        AssetEntry a;
+        a.path = L"C:\\ws\\Audio\\Footsteps\\step_01.wav";
+        a.name_folded_utf8 = "step_01.wav";
+        a.fmt.store(ImageFormat::WAV);
+        AssetEntry ui;
+        ui.path = L"C:\\ws\\UI\\button.png";
+        ui.name_folded_utf8 = "button.png";
+        ui.fmt.store(ImageFormat::PNG);
+        OrgRule r;
+        r.value = "footsteps";
+        QVERIFY(orgRuleMatches(r, a));
+        QVERIFY(!orgRuleMatches(r, ui));
+        r.condition = OrgRule::Condition::ExtensionIs;
+        r.value = ".png";
+        QVERIFY(orgRuleMatches(r, ui));
+        r.condition = OrgRule::Condition::TypeIs;
+        r.value = "audio";
+        QVERIFY(orgRuleMatches(r, a));
+        r.enabled = false;
+        QVERIFY(!orgRuleMatches(r, a));
+        r.enabled = true;
+        r.action = OrgRule::Action::AddToCollection;
+        r.target = "SFX";
+        const auto round = orgRulesFromJson(orgRulesToJson({r}));
+        QCOMPARE(round.size(), std::size_t(1));
+        QCOMPARE(int(round[0].condition), int(OrgRule::Condition::TypeIs));
+        QCOMPARE(int(round[0].action), int(OrgRule::Action::AddToCollection));
+        QVERIFY(describeOrgRule(r).find("collection") != std::string::npos);
+    }
+
+    void backupRestoreRoundTrip() {
+        QTemporaryDir tmp;
+        const std::wstring b = base(tmp);
+        writeText(b + L"\\ws\\a.png", "A");
+        writeText(b + L"\\ws\\sub\\b.png", "B");
+        fs::create_directories(b + L"\\dest");
+        ProjectBackupOptions o;
+        o.destination_root = b + L"\\dest";
+        o.project_name = "Quest";
+        o.workspace_root = b + L"\\ws";
+        o.source_roots = {b + L"\\packs_missing"};
+        o.timestamp = "t1";
+        std::wstring dir;
+        QVERIFY(writeProjectBackup(o, [](const std::wstring& db, std::string*) { std::ofstream(fs::path(db)) << "x"; return true; }, nullptr, &dir).ok);
+        const auto m = readBackupManifest(dir);
+        QVERIFY2(m.ok, m.error.c_str());
+        QCOMPARE(QString::fromStdString(m.project_name), QStringLiteral("Quest"));
+        QCOMPARE(m.linked_sources.size(), std::size_t(1));
+        writeText(b + L"\\restored\\a.png", "already here");
+        const auto out = restoreWorkspaceFiles(m, b + L"\\restored");
+        QVERIFY2(out.ok, out.message.c_str());
+        QCOMPARE(out.completed.size(), std::size_t(1));
+        QCOMPARE(out.skipped.size(), std::size_t(1));  // existing file kept
+        QVERIFY(fs::exists(b + L"\\restored\\sub\\b.png"));
+        QVERIFY(!readBackupManifest(b + L"\\ws").ok);
+    }
+
+    void crossProjectSearchFindsNamesTagsNotes() {
+        QTemporaryDir tmp;
+        const std::wstring b = base(tmp);
+        writeText(b + L"\\p1\\fx\\explosion_big.png", "x");
+        writeText(b + L"\\p1\\fx\\smoke.png", "x");
+        writeText(b + L"\\p2\\chars\\slime.png", "x");
+        writeText(b + L"\\p2\\notes.txt", "x");
+        MetadataRepository repo(b + L"\\meta");
+        QVERIFY(repo.addTag("p2", b + L"\\p2\\chars\\slime.png", "enemy"));
+        QVERIFY(repo.setNote("p1", b + L"\\p1\\fx\\smoke.png", "use for the boss explosion"));
+        std::vector<CrossProjectRoot> roots = {{"p1", "One", b + L"\\p1", false}, {"p2", "Two", b + L"\\p2", true}};
+        auto hits = searchAcrossProjects(roots, "explosion", repo);
+        QCOMPARE(hits.size(), std::size_t(2));  // by name and by note
+        hits = searchAcrossProjects(roots, "#enemy", repo);
+        QCOMPARE(hits.size(), std::size_t(1));
+        QCOMPARE(QString::fromStdString(hits[0].project_name), QStringLiteral("Two"));
+        QVERIFY(hits[0].is_source);
+        QVERIFY(searchAcrossProjects(roots, "notes", repo).empty());  // .txt isn't an asset
+    }
+
+    void engineRenameOnSend() {
+        QTemporaryDir tmp;
+        const std::wstring b = base(tmp);
+        writeText(b + L"\\godot\\project.godot", "config/name=\"G\"\n");
+        writeText(b + L"\\ws\\Hero Walk.png", "x");
+        auto link = detectEngineProject(b + L"\\godot");
+        QVERIFY(link.has_value());
+        link->rename_pattern = L"spr_{name}";
+        auto r = sendToEngine(*link, {{b + L"\\ws\\Hero Walk.png", L""}});
+        QCOMPARE(r.written.size(), std::size_t(1));
+        QVERIFY(r.written[0].ends_with(L"spr_Hero Walk.png"));
     }
 
     // ---------------------------------------------------------------- cloud + backup

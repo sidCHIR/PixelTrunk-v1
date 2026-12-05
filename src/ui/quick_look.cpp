@@ -9,6 +9,12 @@
 #include <QFile>
 #include <QHBoxLayout>
 #include <QImageReader>
+#include <QSignalBlocker>
+#include <QRegularExpression>
+#include <QComboBox>
+#include <QInputDialog>
+#include <QFileDialog>
+#include <QSettings>
 #include <QLocale>
 #include "core/model_render.hpp"
 #include <filesystem>
@@ -251,6 +257,16 @@ void QuickLookCanvas::paintEvent(QPaintEvent*) {
         case Background::Dark: p.fillRect(r, QColor(18, 18, 20)); break;
         case Background::Light: p.fillRect(r, QColor(240, 240, 236)); break;
         case Background::Custom: p.fillRect(r, custom_bg_); break;
+        case Background::Scene:
+            if (!scene_.isNull()) {
+                // Fill the window with the screenshot at its own pixel scale (cropped, centred).
+                const QSizeF sz = QSizeF(scene_.size()).scaled(r.size(), Qt::KeepAspectRatioByExpanding);
+                p.setRenderHint(QPainter::SmoothPixmapTransform, false);
+                p.drawImage(QRectF(r.center().x() - sz.width() / 2, r.center().y() - sz.height() / 2, sz.width(), sz.height()), scene_);
+            } else {
+                p.fillRect(r, QColor(18, 18, 20));
+            }
+            break;
     }
     const QImage& img = currentImage();
     if (img.isNull()) {
@@ -353,6 +369,10 @@ QuickLookDialog::QuickLookDialog(QWidget* parent) : QDialog(parent) {
     btn_bg_->setToolTip(QStringLiteral("Cycle background: checker / dark / light / custom (B)"));
     btn_bg_->setFocusPolicy(Qt::NoFocus);
     tl->addWidget(btn_bg_);
+    btn_backdrop_ = new QPushButton(QStringLiteral("Game backdrop…"), top);
+    btn_backdrop_->setToolTip(QStringLiteral("Preview the sprite on top of a screenshot of your game"));
+    btn_backdrop_->setFocusPolicy(Qt::NoFocus);
+    tl->addWidget(btn_backdrop_);
     btn_sheet_ = mkBtn(QStringLiteral("Sprite sheet"), QStringLiteral("Animate as a sprite sheet (A)"));
     root->addWidget(top);
 
@@ -378,6 +398,13 @@ QuickLookDialog::QuickLookDialog(QWidget* parent) : QDialog(parent) {
     spin_fw_ = mkSpin(QStringLiteral("Frame W"), 1, 4096, 32);
     spin_fh_ = mkSpin(QStringLiteral("H"), 1, 4096, 32);
     spin_fps_ = mkSpin(QStringLiteral("FPS"), 1, 60, 8);
+    clip_combo_ = new QComboBox(sheet_bar_);
+    clip_combo_->setAccessibleName(QStringLiteral("Animation clip"));
+    clip_combo_->setFocusPolicy(Qt::ClickFocus);
+    sl->addWidget(clip_combo_);
+    btn_save_clip_ = new QPushButton(QStringLiteral("Save clip…"), sheet_bar_);
+    btn_save_clip_->setFocusPolicy(Qt::NoFocus);
+    sl->addWidget(btn_save_clip_);
     frame_lbl_ = new QLabel(sheet_bar_);
     frame_lbl_->setProperty("role", QStringLiteral("muted"));
     sl->addSpacing(8);
@@ -387,6 +414,11 @@ QuickLookDialog::QuickLookDialog(QWidget* parent) : QDialog(parent) {
     sheet_bar_->setVisible(false);
 
     canvas_ = new QuickLookCanvas(this);
+    {
+        QSettings st;
+        const QString f = st.value(QStringLiteral("quicklook/backdrop")).toString();
+        if (!f.isEmpty()) canvas_->setSceneImage(QImage(f));
+    }
     root->addWidget(canvas_, 1);
 
     connect(btn_fit_, &QPushButton::clicked, this, [this]() { canvas_->setZoom(0); });
@@ -402,8 +434,42 @@ QuickLookDialog::QuickLookDialog(QWidget* parent) : QDialog(parent) {
         btn_8x_->setChecked(z == 8);
     });
     connect(btn_bg_, &QPushButton::clicked, this, [this]() {
-        const int next = (static_cast<int>(canvas_->background()) + 1) % 4;
+        const int count = canvas_->hasScene() ? 5 : 4;
+        const int next = (static_cast<int>(canvas_->background()) + 1) % count;
         canvas_->setBackground(static_cast<QuickLookCanvas::Background>(next));
+    });
+    connect(btn_backdrop_, &QPushButton::clicked, this, [this]() {
+        QSettings st;
+        const QString start = st.value(QStringLiteral("quicklook/backdrop")).toString();
+        const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Choose a screenshot of your game"), start,
+                                                       QStringLiteral("Images (*.png *.jpg *.jpeg *.bmp *.webp)"));
+        if (f.isEmpty()) return;
+        QImage img(f);
+        if (img.isNull()) return;
+        st.setValue(QStringLiteral("quicklook/backdrop"), f);
+        canvas_->setSceneImage(img);
+        canvas_->setBackground(QuickLookCanvas::Background::Scene);
+    });
+    connect(clip_combo_, &QComboBox::currentIndexChanged, this, [this](int) { applyClip(); });
+    connect(btn_save_clip_, &QPushButton::clicked, this, [this]() {
+        bool ok = false;
+        const QString range = QInputDialog::getText(this, QStringLiteral("Save clip"),
+                                                    QStringLiteral("Clip name and frames, e.g.  walk 0-5  (frames count from 0):"),
+                                                    QLineEdit::Normal, QStringLiteral("idle 0-3"), &ok);
+        if (!ok) return;
+        const QRegularExpression re(QStringLiteral("^\\s*(\\S+)\\s+(\\d+)\\s*-\\s*(\\d+)\\s*$"));
+        const auto m = re.match(range);
+        if (!m.hasMatch()) return;
+        Clip c;
+        c.name = m.captured(1);
+        c.first = m.captured(2).toInt();
+        c.count = std::max(1, m.captured(3).toInt() - c.first + 1);
+        c.fps = spin_fps_->value();
+        std::erase_if(clips_, [&](const Clip& x) { return x.name == c.name; });
+        clips_.push_back(c);
+        saveClips();
+        loadClips();
+        clip_combo_->setCurrentText(c.name);
     });
     connect(btn_sheet_, &QPushButton::toggled, this, [this](bool) { applySheetMode(); });
     connect(spin_fw_, &QSpinBox::valueChanged, this, [this](int) { applySheetMode(); });
@@ -489,6 +555,7 @@ void QuickLookDialog::showSequence(std::vector<AssetEntry> sequence, int index) 
 }
 
 void QuickLookDialog::loadCurrent() {
+    loadClips();
     if (sequence_.empty()) {
         canvas_->clear(QStringLiteral("Nothing selected"));
         return;
@@ -521,13 +588,57 @@ void QuickLookDialog::applySheetMode() {
         canvas_->setFrames(gif_frames_, gif_delays_);
         canvas_->setPlaying(true);
     } else if (sheet) {
-        canvas_->setFrames(sliceSpriteSheet(still_, spin_fw_->value(), spin_fh_->value()), {});
+        auto frames = sliceSpriteSheet(still_, spin_fw_->value(), spin_fh_->value());
+        const int ci = clip_combo_->currentIndex() - 1;  // 0 = "All frames"
+        if (ci >= 0 && static_cast<std::size_t>(ci) < clips_.size() && !frames.empty()) {
+            const Clip& c = clips_[static_cast<std::size_t>(ci)];
+            const int a = std::clamp(c.first, 0, static_cast<int>(frames.size()) - 1);
+            const int b = std::clamp(c.first + c.count, a + 1, static_cast<int>(frames.size()));
+            frames = std::vector<QImage>(frames.begin() + a, frames.begin() + b);
+        }
+        canvas_->setFrames(std::move(frames), {});
         canvas_->setFps(spin_fps_->value());
         canvas_->setPlaying(true);
     } else if (!still_.isNull()) {
         canvas_->setFrames({still_}, {});
     }
     syncLabels();
+}
+
+void QuickLookDialog::loadClips() {
+    clips_.clear();
+    QSignalBlocker b(clip_combo_);
+    clip_combo_->clear();
+    clip_combo_->addItem(QStringLiteral("All frames"));
+    if (sequence_.empty()) return;
+    QSettings st;
+    const QString key = QStringLiteral("clips/") + QString::fromStdWString(sequence_[static_cast<std::size_t>(index_)].path_cf).toUtf8().toHex();
+    for (const QString& line : st.value(key).toStringList()) {
+        const QStringList f = line.split(QLatin1Char('|'));
+        if (f.size() != 6) continue;
+        Clip c{f[0], f[1].toInt(), f[2].toInt(), f[3].toInt()};
+        clips_.push_back(c);
+        clip_combo_->addItem(c.name);
+    }
+}
+
+void QuickLookDialog::saveClips() {
+    if (sequence_.empty()) return;
+    QSettings st;
+    const QString key = QStringLiteral("clips/") + QString::fromStdWString(sequence_[static_cast<std::size_t>(index_)].path_cf).toUtf8().toHex();
+    QStringList lines;
+    for (const auto& c : clips_)
+        lines << QStringLiteral("%1|%2|%3|%4|%5|%6").arg(c.name).arg(c.first).arg(c.count).arg(c.fps).arg(spin_fw_->value()).arg(spin_fh_->value());
+    st.setValue(key, lines);
+}
+
+void QuickLookDialog::applyClip() {
+    const int ci = clip_combo_->currentIndex() - 1;
+    if (ci >= 0 && static_cast<std::size_t>(ci) < clips_.size()) {
+        QSignalBlocker b(spin_fps_);
+        spin_fps_->setValue(clips_[static_cast<std::size_t>(ci)].fps);
+    }
+    applySheetMode();
 }
 
 void QuickLookDialog::syncLabels() {

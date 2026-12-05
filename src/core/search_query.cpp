@@ -175,7 +175,9 @@ SearchQuery SearchQuery::parse(std::string_view utf8) {
                 if (val == "cloud") { q.cloud_ = true; continue; }
                 if (val == "broken" || val == "unreadable") { q.broken_ = true; continue; }
                 if (val == "model" || val == "3d" || val == "mesh") { q.model_ = true; continue; }
-                if (val == "image" || val == "2d" || val == "sprite") { q.model_ = false; continue; }
+                if (val == "image" || val == "2d" || val == "sprite") { q.kind_ = 1; continue; }
+                if (val == "audio" || val == "sound" || val == "sfx") { q.kind_ = 3; continue; }
+                if (val == "font") { q.kind_ = 4; continue; }
                 if (val == "square") { q.orientation_ = Orientation::Square; continue; }
                 if (val == "landscape" || val == "wide") { q.orientation_ = Orientation::Landscape; continue; }
                 if (val == "portrait" || val == "tall") { q.orientation_ = Orientation::Portrait; continue; }
@@ -229,7 +231,7 @@ SearchQuery SearchQuery::parse(std::string_view utf8) {
 
 bool SearchQuery::empty() const noexcept {
     return words_.empty() && excluded_.empty() && tags_.empty() && path_terms_.empty() && formats_.empty() &&
-           width_.empty() && height_.empty() && size_.empty() && !favorite_ && !alpha_ && !cloud_ && !broken_ && !model_ &&
+           width_.empty() && height_.empty() && size_.empty() && !favorite_ && !alpha_ && !cloud_ && !broken_ && !model_ && kind_ == 0 &&
            orientation_ == Orientation::Any && !color_name_ && !color_rgb_;
 }
 
@@ -263,6 +265,9 @@ bool SearchQuery::matches(const AssetEntry& a, std::string_view folder_path_cf_u
     if (cloud_ && a.online_only != *cloud_) return false;
     if (broken_ && a.decode_failed.load() != *broken_) return false;
     if (model_ && isModelFormat(a.fmt.load()) != *model_) return false;
+    if (kind_ == 1 && isNonImageFormat(a.fmt.load())) return false;
+    if (kind_ == 3 && !isAudioFormat(a.fmt.load())) return false;
+    if (kind_ == 4 && !isFontFormat(a.fmt.load())) return false;
     if (!size_.empty()) {
         for (const auto& t : size_) {
             if (!t.test(a.size_bytes)) return false;

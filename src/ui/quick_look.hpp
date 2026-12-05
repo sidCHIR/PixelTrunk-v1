@@ -16,6 +16,7 @@
 #include <vector>
 
 class QLabel;
+class QComboBox;
 class QPushButton;
 class QSpinBox;
 class QToolButton;
@@ -42,7 +43,7 @@ QSize guessFrameSize(const QImage& sheet);
 class QuickLookCanvas : public QWidget {
     Q_OBJECT
 public:
-    enum class Background : std::uint8_t { Checker, Dark, Light, Custom };
+    enum class Background : std::uint8_t { Checker, Dark, Light, Custom, Scene };
 
     explicit QuickLookCanvas(QWidget* parent = nullptr);
     void setTokens(const ThemeTokens& tokens);
@@ -55,6 +56,9 @@ public:
     void setBackground(Background bg);
     Background background() const noexcept { return bg_; }
     void setCustomBackground(const QColor& c) { custom_bg_ = c; update(); }
+    // B10: a screenshot of the game behind the sprite, so it can be judged at real size in context.
+    void setSceneImage(const QImage& img) { scene_ = img; update(); }
+    bool hasScene() const noexcept { return !scene_.isNull(); }
     void setPlaying(bool playing);
     bool isPlaying() const noexcept { return playing_; }
     void setFps(int fps);
@@ -85,6 +89,7 @@ private:
     bool playing_ = false;
     Background bg_ = Background::Checker;
     QColor custom_bg_ = QColor(40, 60, 40);
+    QImage scene_;
     QString message_;
     QPointF pan_;
     QPoint drag_origin_;
@@ -113,6 +118,15 @@ protected:
     void closeEvent(QCloseEvent* e) override;
 
 private:
+    void loadClips();
+    void saveClips();
+    void applyClip();
+    QComboBox* clip_combo_ = nullptr;
+    QPushButton* btn_save_clip_ = nullptr;
+    QPushButton* btn_backdrop_ = nullptr;
+    // N1: named clips per sprite sheet: name -> (first frame, frame count, fps)
+    struct Clip { QString name; int first = 0; int count = 1; int fps = 8; };
+    std::vector<Clip> clips_;
     QString model_summary_;
     void loadCurrent();
     void loaderLoop();

@@ -41,11 +41,24 @@ enum class ImageFormat : std::uint8_t {
     GLTF,
     FBX,
     OBJ,
+    // v2.0 wave 2: audio (waveform thumbnails, playback) and fonts (glyph previews)
+    WAV,
+    OGG,
+    MP3,
+    FLAC,
+    TTF,
+    OTF,
 };
 
 inline bool isModelFormat(ImageFormat fmt) noexcept {
     return fmt == ImageFormat::GLB || fmt == ImageFormat::GLTF || fmt == ImageFormat::FBX || fmt == ImageFormat::OBJ;
 }
+inline bool isAudioFormat(ImageFormat fmt) noexcept {
+    return fmt == ImageFormat::WAV || fmt == ImageFormat::OGG || fmt == ImageFormat::MP3 || fmt == ImageFormat::FLAC;
+}
+inline bool isFontFormat(ImageFormat fmt) noexcept { return fmt == ImageFormat::TTF || fmt == ImageFormat::OTF; }
+// True for formats that are not pixel images (no width/height, own preview).
+inline bool isNonImageFormat(ImageFormat fmt) noexcept { return isModelFormat(fmt) || isAudioFormat(fmt) || isFontFormat(fmt); }
 
 inline const char* imageFormatLabel(ImageFormat fmt) noexcept {
     switch (fmt) {
@@ -59,6 +72,12 @@ inline const char* imageFormatLabel(ImageFormat fmt) noexcept {
         case ImageFormat::GLTF: return "GLTF";
         case ImageFormat::FBX:  return "FBX";
         case ImageFormat::OBJ:  return "OBJ";
+        case ImageFormat::WAV:  return "WAV";
+        case ImageFormat::OGG:  return "OGG";
+        case ImageFormat::MP3:  return "MP3";
+        case ImageFormat::FLAC: return "FLAC";
+        case ImageFormat::TTF:  return "TTF";
+        case ImageFormat::OTF:  return "OTF";
         default:                return "IMG";
     }
 }
@@ -80,6 +99,12 @@ inline ImageFormat parseImageFormat(std::wstring_view ext_or_name) noexcept {
     if (low == L"gltf") return ImageFormat::GLTF;
     if (low == L"fbx") return ImageFormat::FBX;
     if (low == L"obj") return ImageFormat::OBJ;
+    if (low == L"wav") return ImageFormat::WAV;
+    if (low == L"ogg") return ImageFormat::OGG;
+    if (low == L"mp3") return ImageFormat::MP3;
+    if (low == L"flac") return ImageFormat::FLAC;
+    if (low == L"ttf") return ImageFormat::TTF;
+    if (low == L"otf") return ImageFormat::OTF;
     return ImageFormat::Unknown;
 }
 

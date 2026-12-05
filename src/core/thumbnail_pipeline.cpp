@@ -1,5 +1,7 @@
 #include "core/thumbnail_pipeline.hpp"
 #include "core/model_render.hpp"
+#include "core/audio.hpp"
+#include "core/font_preview.hpp"
 #include "core/library_cache.hpp"
 #include "core/tga_decoder.hpp"
 #include "platform/windows_platform.hpp"
@@ -523,6 +525,29 @@ ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailReque
     if (effective_size == 0) {
         out.decode_failed = true;
         out.error_text = "Zero-byte image file";
+        return out;
+    }
+
+    // Audio: waveform thumbnail. Fonts: "Aa" specimen.
+    if (const ImageFormat media_fmt = parseImageFormat(std::wstring_view(req.path).substr(std::wstring_view(req.path).find_last_of(L'.') + 1));
+        isAudioFormat(media_fmt) || isFontFormat(media_fmt)) {
+        std::string media_err;
+        const int px = std::clamp<int>(req.bucket_px, 64, 512);
+        QImage rendered;
+        if (isAudioFormat(media_fmt)) {
+            AudioClip clip;
+            if (decodeAudio(req.path, &clip, &media_err, 120.0)) rendered = renderWaveform(clip, px, px / 2, QColor(0x5B, 0xC8, 0xFF));
+        } else {
+            rendered = renderFontThumbnail(req.path, px, QColor(0x9A, 0xA3, 0xAD), &media_err);
+        }
+        if (rendered.isNull()) {
+            out.decode_failed = true;
+            out.error_text = media_err.empty() ? "Could not read the file" : media_err;
+            return out;
+        }
+        out.fmt = media_fmt;
+        out.has_alpha = true;
+        out.image = std::move(rendered);
         return out;
     }
 

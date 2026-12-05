@@ -83,6 +83,16 @@ else()
     target_compile_options(iao_ufbx PRIVATE -w -O2)
 endif()
 
+# Audio decoders (WAV / OGG / MP3 / FLAC) and ZIP reading (v2.0 wave 2)
+add_library(iao_media STATIC
+    third_party/miniz/miniz.c third_party/miniz/miniz_tdef.c third_party/miniz/miniz_tinfl.c third_party/miniz/miniz_zip.c
+    src/core/audio_decode_impl.c)
+target_include_directories(iao_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniz ${CMAKE_CURRENT_SOURCE_DIR}/third_party/audio)
+target_compile_definitions(iao_media PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
+if(NOT MSVC)
+    target_compile_options(iao_media PRIVATE -w -O2)
+endif()
+
 # ---------------------------------------------------------------------------
 # Embedded SQLite 3.54.1 Amalgamation (Static C Target, Zero External .dll)
 # ---------------------------------------------------------------------------
@@ -148,6 +158,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/asset_index.cpp")
         src/core/model_loader.cpp
         src/core/model_render.cpp
         src/core/asset_tools.cpp
+        src/core/audio.cpp
+        src/core/zip_pack.cpp
+        src/core/font_preview.cpp
+        src/core/library_ops.cpp
         src/core/credits.hpp
         src/core/filesystem_watcher.cpp
         src/core/filesystem_watcher.hpp
@@ -184,6 +198,8 @@ target_link_libraries(iao_core PUBLIC
     iao_build_flags
     iao_sqlite
     iao_ufbx
+    iao_media
+    winmm
     Qt6::Core
     Qt6::Gui
     Qt6::Network
@@ -229,6 +245,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
         src/ui/quick_look.cpp
         src/ui/selection_bar.cpp
         src/ui/tool_dialogs.cpp
+        src/ui/media_dialogs.cpp
         src/ui/quick_look.hpp
         src/ui/feature_dialogs.cpp
         src/ui/feature_dialogs.hpp

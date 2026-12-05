@@ -1221,11 +1221,13 @@ bool MetadataRepository::applyPathUpdates(
                            "UNION SELECT asset_path FROM collection_assets WHERE lower(asset_path) LIKE ? "
                            "UNION SELECT path FROM hidden_items WHERE path_cf LIKE ? "
                            "UNION SELECT asset_path FROM asset_origins WHERE asset_path_cf LIKE ? "
-                           "UNION SELECT source_path FROM asset_origins WHERE source_path_cf LIKE ?;",
+                           "UNION SELECT source_path FROM asset_origins WHERE source_path_cf LIKE ? "
+                           "UNION SELECT asset_path FROM asset_notes WHERE asset_path_cf LIKE ? "
+                           "UNION SELECT asset_path FROM recent_items WHERE asset_path_cf LIKE ?;",
                            error_out)) {
                 return false;
             }
-            for (int bi = 1; bi <= 6; ++bi) q.bindText(bi, pattern);
+            for (int bi = 1; bi <= 8; ++bi) q.bindText(bi, pattern);
             while (sqlite3_step(q.stmt) == SQLITE_ROW) {
                 matched_paths.push_back(q.colText(0));
             }

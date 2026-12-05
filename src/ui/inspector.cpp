@@ -1,5 +1,7 @@
 #include "ui/inspector.hpp"
 #include "core/model_loader.hpp"
+#include "core/audio.hpp"
+#include "core/font_preview.hpp"
 #include <QLocale>
 #include "platform/windows_platform.hpp"
 #include "ui/icons.hpp"
@@ -345,6 +347,10 @@ InspectorPanel::InspectorPanel(ThumbnailPipeline* pipeline, QWidget* parent)
         mgrid->addWidget(key_out, row, 0, Qt::AlignTop);
         mgrid->addWidget(host, row, 1);
     };
+    addMetaRow(7, QStringLiteral("Original"), val_origin_);
+    key_origin_ = qobject_cast<QLabel*>(mgrid->itemAtPosition(7, 0)->widget());
+    key_origin_->setVisible(false);
+    val_origin_->setVisible(false);
     addPathRow(5, QStringLiteral("Full path"), key_location_, val_location_, btn_copy_path_);
     addPathRow(6, QStringLiteral("Relative"), key_relative_, val_relative_, btn_copy_rel_);
     connect(btn_copy_path_, &QPushButton::clicked, this, [this]() {
@@ -523,6 +529,12 @@ void InspectorPanel::setAppearance(const ThemeTokens& tokens, const UserPreferen
     }
 }
 
+void InspectorPanel::setOriginInfo(const QString& text) {
+    key_origin_->setVisible(!text.isEmpty());
+    val_origin_->setVisible(!text.isEmpty());
+    val_origin_->setText(text);
+}
+
 void InspectorPanel::setEngineTarget(const QString& engine_label) {
     btn_send_engine_->setVisible(!engine_label.isEmpty());
     btn_send_engine_->setText(QStringLiteral("Send to %1").arg(engine_label));
@@ -626,6 +638,10 @@ void InspectorPanel::showDimsAndFormat(const AssetEntry& a) {
         showModelFacts(a);
         return;
     }
+    if (isAudioFormat(a.fmt.load()) || isFontFormat(a.fmt.load())) {
+        showMediaFacts(a);
+        return;
+    }
     if (a.decode_failed) {
         val_dims_->setText(QStringLiteral("Unavailable (invalid image)"));
         val_format_->setText(QStringLiteral("%1 · Unreadable").arg(fmt_label));
@@ -690,6 +706,55 @@ void InspectorPanel::showModelFacts(const AssetEntry& a) {
             if (!self) return;
             self->model_cache_.insert(key, {info, qerr});
             if (self->model_pending_key_ == key) apply(info, qerr);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void InspectorPanel::showMediaFacts(const AssetEntry& a) {
+    const bool audio = isAudioFormat(a.fmt.load());
+    key_dims_->setText(audio ? QStringLiteral("Length") : QStringLiteral("Typeface"));
+    key_format_->setText(QStringLiteral("Format"));
+    const QString key = QString::fromStdWString(a.path) + QLatin1Char('|') + QString::number(a.mtime_100ns);
+    if (auto it = media_cache_.find(key); it != media_cache_.end()) {
+        val_dims_->setText(it->first);
+        val_format_->setText(it->second);
+        return;
+    }
+    val_dims_->setText(QStringLiteral("Reading…"));
+    val_format_->setText(QString::fromLatin1(imageFormatLabel(a.fmt.load())));
+    media_pending_key_ = key;
+    QPointer<InspectorPanel> self(this);
+    const std::wstring path = a.path;
+    QThreadPool::globalInstance()->start([self, key, path, audio]() {
+        QString dims, fmt;
+        std::string err;
+        if (audio) {
+            AudioClip clip;
+            if (decodeAudio(path, &clip, &err)) {
+                const double s = clip.seconds();
+                dims = s < 60 ? QStringLiteral("%1 s").arg(s, 0, 'f', 2)
+                              : QStringLiteral("%1:%2").arg(int(s) / 60).arg(int(s) % 60, 2, 10, QLatin1Char('0'));
+                fmt = QStringLiteral("%1 · %2 Hz · %3").arg(QString::fromStdString(clip.format)).arg(clip.sample_rate)
+                          .arg(clip.channels == 1 ? QStringLiteral("mono") : clip.channels == 2 ? QStringLiteral("stereo") : QStringLiteral("%1 ch").arg(clip.channels));
+            }
+        } else {
+            FontInfo fi;
+            if (readFontInfo(path, &fi, &err)) {
+                dims = QStringLiteral("%1 %2").arg(fi.family, fi.style);
+                fmt = QStringLiteral("%1 characters covered (Latin, symbols…)").arg(fi.glyph_count);
+            }
+        }
+        if (dims.isEmpty()) {
+            dims = QStringLiteral("Unreadable");
+            fmt = QString::fromStdString(err);
+        }
+        QMetaObject::invokeMethod(qApp, [self, key, dims, fmt]() {
+            if (!self) return;
+            self->media_cache_.insert(key, {dims, fmt});
+            if (self->media_pending_key_ == key) {
+                self->val_dims_->setText(dims);
+                self->val_format_->setText(fmt);
+            }
         }, Qt::QueuedConnection);
     });
 }
