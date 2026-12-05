@@ -1,0 +1,107 @@
+================================================================================
+PIXELTRUNK v1.0.0 - THIRD-PARTY SOFTWARE NOTICES AND LICENSES
+================================================================================
+
+PixelTrunk v1.0.0 (Windows x64)
+Official distributor page and contact: https://chirsid.itch.io/pixeltrunk
+
+PixelTrunk statically embeds SQLite and dynamically links the Qt 6.8.3 shared
+libraries listed below. The Microsoft Visual C++ runtime DLLs are shipped
+application-local. Nothing else is bundled. This file lists exactly what is in
+this folder.
+
+--------------------------------------------------------------------------------
+1. Qt 6.8.3 (msvc2022_64) - GNU LGPL version 3
+--------------------------------------------------------------------------------
+Copyright (C) The Qt Company Ltd. and other contributors. https://www.qt.io/
+Qt is a registered trademark of The Qt Company Ltd.
+
+Shipped, UNMODIFIED, official Qt Company binary builds (Authenticode signed
+by "The Qt Company Oy"):
+
+  From the qtbase module:
+    Qt6Core.dll, Qt6Gui.dll, Qt6Widgets.dll, Qt6Network.dll
+    platforms/qwindows.dll, styles/qmodernwindowsstyle.dll
+    imageformats/qgif.dll, imageformats/qico.dll, imageformats/qjpeg.dll
+  From the qtsvg module:
+    Qt6Svg.dll, iconengines/qsvgicon.dll
+      (Qt6Svg and qsvgicon render PixelTrunk's own built-in interface icons only.
+       The SVG *image format plugin* (imageformats/qsvg.dll) is NOT shipped, and
+       PixelTrunk never passes user files to an SVG decoder.)
+  From the qtimageformats module:
+    imageformats/qwebp.dll
+
+Qt is licensed under the GNU Lesser General Public License version 3 (LGPLv3),
+with the GNU General Public License version 3 (GPLv3) it incorporates by
+reference. Full texts:
+    licenses/LGPL_3_0.txt
+    licenses/GPL_3_0.txt
+
+YOUR RIGHTS UNDER THE LGPLv3 (summary; the license texts are authoritative)
+  * PixelTrunk is a "Combined Work" that uses the Qt libraries ONLY through
+    dynamic linking (shared .dll files in this folder). You may replace any of
+    the Qt DLLs/plugins listed above with a modified or self-built version of Qt
+    that is binary-compatible (Qt 6.8.x, MSVC 2022 x64), and PixelTrunk will use
+    it: it loads them from its own folder at start-up.
+  * The terms under which PixelTrunk is provided do not restrict modification of
+    the Qt libraries contained in this package, nor reverse engineering of the
+    application for the purpose of debugging such modifications.
+  * You may obtain the Corresponding Source of the exact Qt libraries shipped
+    here, and instructions for replacing them, as described in
+    licenses/LGPL_SOURCE_OFFER_AND_RELINKING.txt
+  * Qt 6.8.3 source code is also available from the Qt Project:
+    https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
+
+--------------------------------------------------------------------------------
+2. Libraries bundled inside the Qt binaries
+--------------------------------------------------------------------------------
+Exact versions as recorded by Qt 6.8.3 (src/3rdparty/*/qt_attribution.json).
+Complete license texts: licenses/LICENSE_QT_BUNDLED_LIBRARIES.txt
+
+  libpng 1.6.47        (libpng License / PNG Reference Library v2)
+                       Copyright (c) 1995-2025 The PNG Reference Library Authors
+  zlib 1.3.1           (zlib License)  Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler
+  FreeType 2.13.3      (FreeType Project License; GPLv2 alternative not used)
+                       Portions copyright (C) 1996-2024 The FreeType Project (www.freetype.org)
+  HarfBuzz 10.4.0      (Old MIT)  Copyright (C) 2010-2022 Google, Inc. and others
+  libjpeg-turbo 3.1.0  (IJG License and BSD-3-Clause)
+                       This software is based in part on the work of the Independent JPEG Group.
+  libwebp 1.5.0        (BSD-3-Clause)  Copyright (c) 2010, Google Inc.
+                       (inside imageformats/qwebp.dll)
+  PCRE2 10.45          (BSD-3-Clause with PCRE2 binary-like packages exception; SLJIT BSD-2-Clause)
+                       Copyright (c) 1997-2024 University of Cambridge; (c) 2009-2024 Zoltan Herczeg
+  double-conversion 3.3.0 (BSD-3-Clause)  Copyright 2006-2012, the V8 project authors
+  Other small components compiled into Qt (ICC profile data, easing functions,
+  TinyCBOR, BLAKE2, RFC 6234, D3D12/Vulkan Memory Allocator, IAccessible2):
+  see licenses/LICENSE_QT_BUNDLED_LIBRARIES.txt.
+
+--------------------------------------------------------------------------------
+3. SQLite 3.54.1 (amalgamation, statically linked into PixelTrunk.exe)
+--------------------------------------------------------------------------------
+The author or authors of SQLite dedicate any and all copyright interest in
+SQLite to the public domain. https://www.sqlite.org/copyright.html
+
+--------------------------------------------------------------------------------
+4. Microsoft Visual C++ 2022 Runtime (x64), application-local
+--------------------------------------------------------------------------------
+Copyright (c) Microsoft Corporation. All rights reserved.
+Files: vcruntime140.dll, vcruntime140_1.dll, vcruntime140_threads.dll,
+msvcp140.dll, msvcp140_1.dll, msvcp140_2.dll, msvcp140_atomic_wait.dll,
+msvcp140_codecvt_ids.dll, concrt140.dll (version 14.44.x, Microsoft-signed,
+unmodified, from the Visual C++ Redistributable files of Visual Studio 2022
+Build Tools). Redistributed as "Distributable Code" under the Microsoft
+Software License Terms for Visual Studio / Build Tools. These files are not
+LGPL and are not covered by the LGPL rights above.
+
+--------------------------------------------------------------------------------
+5. Fonts and artwork
+--------------------------------------------------------------------------------
+PixelTrunk uses the fonts already installed on your Windows system; no fonts are
+bundled. The application's interface icons are drawn in code or are the built-in
+SVG icons described in section 1.
+
+--------------------------------------------------------------------------------
+NO WARRANTY
+--------------------------------------------------------------------------------
+THE THIRD-PARTY COMPONENTS ARE PROVIDED "AS IS" UNDER THEIR RESPECTIVE LICENSES,
+WITHOUT WARRANTY OF ANY KIND. See the license texts for details.

@@ -1,0 +1,57 @@
+================================================================================
+PIXELTRUNK v1.0.0 - LGPLv3 SOURCE OFFER, CORRESPONDING SOURCE AND RELINKING
+================================================================================
+
+Distributor / contact page: https://chirsid.itch.io/pixeltrunk
+(Use the comments or contact options on that page to make a request.)
+
+WHICH LIBRARIES THIS COVERS
+  The Qt 6.8.3 libraries shipped in this folder (see THIRD_PARTY_NOTICES.txt,
+  section 1): Qt6Core, Qt6Gui, Qt6Widgets, Qt6Network, Qt6Svg and the plugins
+  platforms/qwindows, styles/qmodernwindowsstyle, iconengines/qsvgicon,
+  imageformats/qgif, qico, qjpeg, qwebp. They are the official, UNMODIFIED
+  binary builds published by The Qt Company. PixelTrunk's distributor has made
+  NO modifications to Qt.
+
+1. WHERE TO GET THE CORRESPONDING SOURCE
+   (a) The same page that provides this application,
+       https://chirsid.itch.io/pixeltrunk , offers a second download next to the
+       application ZIP:
+           PixelTrunk_v1.0.0_LGPL_Corresponding_Source.zip
+       It contains the exact Qt 6.8.3 source archives for the shipped libraries
+       (qtbase, qtsvg, qtimageformats), their official checksums, the SHA-256
+       of every shipped Qt binary, the recorded Qt build configuration, and
+       step-by-step instructions (README_SOURCE.txt).
+   (b) Written offer: for at least three (3) years from the date you received
+       this application, and for as long as the application is offered, the
+       distributor will give any third party, on request via the contact page
+       above, a copy of that Corresponding Source on a durable medium or by
+       download, at no more than the cost of physically performing the transfer
+       (no charge for download).
+   (c) The same unmodified sources are published by the Qt Project at
+       https://download.qt.io/archive/qt/6.8/6.8.3/submodules/
+
+2. HOW TO REPLACE THE Qt LIBRARIES (modify / relink)
+   PixelTrunk.exe links the Qt libraries dynamically by file name and loads them
+   from the folder it runs in (it restricts DLL search to its own folder and
+   System32). To use your own build of Qt:
+     1. Build Qt 6.8.x for Windows x64 with MSVC 2022 from the source archives
+        (see Qt documentation "Building Qt 6 from Source"; use the same
+        modules: qtbase, qtsvg, qtimageformats; shared libraries, release).
+     2. Copy PixelTrunk to a writable folder.
+     3. Replace the DLLs/plugins listed above with yours, keeping file names and
+        sub-folders (Qt6Core.dll, platforms\qwindows.dll, ...). The build must
+        be binary-compatible (same Qt minor series 6.8, same MSVC ABI).
+     4. Start PixelTrunk.exe. No re-linking of PixelTrunk.exe is required.
+   If a replacement is incompatible, PixelTrunk may fail to start; restore the
+   original DLLs from the ZIP.
+
+3. DEBUGGING AND REVERSE ENGINEERING
+   The terms under which PixelTrunk is provided do not restrict modification of
+   the Qt libraries contained in this package, nor reverse engineering of the
+   application for the purpose of debugging such modifications (LGPLv3
+   section 4).
+
+4. LICENSE TEXTS
+   licenses/LGPL_3_0.txt, licenses/GPL_3_0.txt, licenses/THIRD_PARTY_NOTICES.txt,
+   licenses/LICENSE_QT_BUNDLED_LIBRARIES.txt

@@ -1,0 +1,9 @@
+<RCC>
+    <qresource prefix="/">
+        <file>assets/app_icon.ico</file>
+        <file>assets/app_icon.png</file>
+        <file>assets/check.svg</file>
+        <file>assets/chevron_down_dark.svg</file>
+        <file>assets/chevron_down_light.svg</file>
+    </qresource>
+</RCC>

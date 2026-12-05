@@ -1,0 +1,69 @@
+# Ignore local hermetic toolchains, build trees, and disposable test artifacts
+/toolchain/
+/build/
+/build-*/
+/dist/
+/out/
+
+# CMake & Ninja
+CMakeCache.txt
+CMakeFiles/
+CMakeScripts/
+Testing/
+Makefile
+cmake_install.cmake
+install_manifest.txt
+compile_commands.json
+CTestTestfile.cmake
+_deps/
+*.ninja
+.ninja_deps
+.ninja_log
+
+# Qt
+*.moc
+moc_*.cpp
+moc_*.h
+qrc_*.cpp
+ui_*.h
+*.autosave
+CMakeLists.txt.user*
+
+# C++ / MSVC / MinGW / Clang
+*.obj
+*.o
+*.a
+*.lib
+*.dll
+*.exe
+*.exp
+*.ilk
+*.pdb
+*.idb
+*.pch
+*.ipch
+
+# IDEs & Editors
+/.vs/
+/.vscode/
+/.idea/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+
+# Databases, logs & temp files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.log
+*.tmp
+*.bak
+__pycache__/
+
+# Private development documentation
+/REMEDIATION_PROGRESS.md
+/MIGRATION_STATUS.md
+/docs/SECURITY_AND_LICENSING_AUDIT.md
+/docs/DATA_MIGRATION_AND_ROLLBACK.md

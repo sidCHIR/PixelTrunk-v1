@@ -1,0 +1,10 @@
+@echo off
+set "PROJ_ROOT=%~dp0.."
+for %%I in ("%PROJ_ROOT%") do set "PROJ_ROOT=%%~fI"
+set "VCToolsRoot=%PROJ_ROOT%\toolchain\msvc\VC\Tools\MSVC\14.44.35207"
+set "WinSdkRoot=%PROJ_ROOT%\toolchain\msvc\Windows Kits\10"
+set "WinSdkVer=10.0.22621.0"
+set "QT_ROOT=%PROJ_ROOT%\toolchain\Qt\6.8.3\msvc2022_64"
+set "PATH=%VCToolsRoot%\bin\Hostx64\x64;%WinSdkRoot%\bin\%WinSdkVer%\x64;%QT_ROOT%\bin;%USERPROFILE%\scoop\apps\cmake\current\bin;%USERPROFILE%\scoop\apps\ninja\current;%PATH%"
+set "INCLUDE=%VCToolsRoot%\include;%WinSdkRoot%\Include\%WinSdkVer%\ucrt;%WinSdkRoot%\Include\%WinSdkVer%\shared;%WinSdkRoot%\Include\%WinSdkVer%\um;%WinSdkRoot%\Include\%WinSdkVer%\winrt;%WinSdkRoot%\Include\%WinSdkVer%\cppwinrt"
+set "LIB=%VCToolsRoot%\lib\x64;%WinSdkRoot%\Lib\%WinSdkVer%\ucrt\x64;%WinSdkRoot%\Lib\%WinSdkVer%\um\x64"

@@ -1,0 +1,228 @@
+cmake_minimum_required(VERSION 3.26)
+cmake_policy(SET CMP0141 NEW)
+set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
+
+project(IndieAssetOrganizerNative
+    VERSION 1.0.0
+    DESCRIPTION "PixelTrunk — Indie Asset Organizer"
+    LANGUAGES C CXX RC
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+set(CMAKE_AUTOMOC ON)
+set(CMAKE_AUTORCC ON)
+set(CMAKE_AUTOUIC OFF)
+
+# Require 64-bit Windows target
+if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "IndieAssetOrganizerNative targets 64-bit Windows (x64).")
+endif()
+
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Svg Network Test)
+
+# ---------------------------------------------------------------------------
+# Compiler & Linker Hardening + Optimization Flags
+# ---------------------------------------------------------------------------
+add_library(iao_build_flags INTERFACE)
+target_compile_definitions(iao_build_flags INTERFACE
+    UNICODE
+    _UNICODE
+    NOMINMAX
+    WIN32_LEAN_AND_MEAN
+    _CRT_SECURE_NO_WARNINGS
+    QT_NO_CAST_FROM_BYTEARRAY
+    QT_USE_QSTRINGBUILDER
+)
+
+if(MSVC)
+    target_compile_options(iao_build_flags INTERFACE
+        /W4
+        /permissive-
+        /utf-8
+        /Zc:__cplusplus
+        /Zc:inline
+        /EHsc
+        /MP
+        /sdl
+        /guard:cf
+        $<$<CONFIG:Release>:/O2 /Oi /Ot /GL /Gw>
+    )
+    target_link_options(iao_build_flags INTERFACE
+        /DYNAMICBASE
+        /HIGHENTROPYVA
+        /NXCOMPAT
+        /CETCOMPAT
+        /guard:cf
+        $<$<CONFIG:Release>:/LTCG /OPT:REF /OPT:ICF>
+    )
+endif()
+
+# ---------------------------------------------------------------------------
+# Embedded SQLite 3.54.1 Amalgamation (Static C Target, Zero External .dll)
+# ---------------------------------------------------------------------------
+add_library(iao_sqlite STATIC
+    third_party/sqlite3/sqlite3.c
+)
+target_include_directories(iao_sqlite PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/sqlite3
+)
+target_compile_definitions(iao_sqlite PRIVATE
+    SQLITE_THREADSAFE=2
+    SQLITE_DEFAULT_MEMSTATUS=0
+    SQLITE_DEFAULT_WAL_SYNCHRONOUS=1
+    SQLITE_LIKE_DOESNT_MATCH_BLOBS=1
+    SQLITE_MAX_EXPR_DEPTH=0
+    SQLITE_OMIT_DEPRECATED=1
+    SQLITE_OMIT_LOAD_EXTENSION=1
+    SQLITE_OMIT_SHARED_CACHE=1
+    SQLITE_USE_ALLOCA=1
+    SQLITE_ENABLE_FTS5=1
+    SQLITE_ENABLE_JSON1=1
+)
+if(MSVC)
+    target_compile_options(iao_sqlite PRIVATE /W0 $<$<CONFIG:Release>:/O2 /GL>)
+endif()
+
+# ---------------------------------------------------------------------------
+# Core & Platform Library (iao_core)
+# ---------------------------------------------------------------------------
+set(IAO_CORE_SOURCES
+    src/platform/windows_platform.cpp
+    src/platform/single_instance.cpp
+)
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/project_registry.cpp")
+    list(APPEND IAO_CORE_SOURCES
+        src/core/project_registry.cpp
+        src/core/preferences_store.cpp
+        src/core/metadata_repository.cpp
+        src/core/data_migrator.cpp
+    )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/asset_index.cpp")
+    list(APPEND IAO_CORE_SOURCES
+        src/core/asset_index.cpp
+        src/core/directory_scanner.cpp
+        src/core/filesystem_watcher.cpp
+        src/core/filesystem_watcher.hpp
+    )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/thumbnail_pipeline.cpp")
+    list(APPEND IAO_CORE_SOURCES
+        src/core/thumbnail_pipeline.cpp
+        src/core/thumbnail_pipeline.hpp
+    )
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/filesystem_engine.cpp")
+    list(APPEND IAO_CORE_SOURCES
+        src/core/recovery_journal.cpp
+        src/core/filesystem_engine.cpp
+        src/core/undo_manager.cpp
+        src/core/operation_coordinator.cpp
+        src/core/operation_coordinator.hpp
+    )
+endif()
+
+add_library(iao_core STATIC
+    ${IAO_CORE_SOURCES}
+    src/platform/single_instance.hpp
+)
+target_include_directories(iao_core PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(iao_core PUBLIC
+    iao_build_flags
+    iao_sqlite
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Network
+    bcrypt
+    ole32
+    shell32
+    shlwapi
+    advapi32
+    user32
+)
+
+# ---------------------------------------------------------------------------
+# Native Qt 6 Widgets Presentation Library (iao_ui) & Main Executable
+# ---------------------------------------------------------------------------
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
+    add_library(iao_ui STATIC
+        resources/resources.qrc
+        src/ui/theme.cpp
+        src/ui/theme.hpp
+        src/ui/icons.cpp
+        src/ui/icons.hpp
+        src/ui/motion.cpp
+        src/ui/motion.hpp
+        src/ui/flow_layout.cpp
+        src/ui/flow_layout.hpp
+        src/ui/presentation_models.cpp
+        src/ui/presentation_models.hpp
+        src/ui/breadcrumbs.cpp
+        src/ui/breadcrumbs.hpp
+        src/ui/filter_bar.cpp
+        src/ui/filter_bar.hpp
+        src/ui/asset_grid.cpp
+        src/ui/asset_grid.hpp
+        src/ui/sidebar.cpp
+        src/ui/sidebar.hpp
+        src/ui/inspector.cpp
+        src/ui/inspector.hpp
+        src/ui/dialogs.cpp
+        src/ui/dialogs.hpp
+        src/ui/main_window.cpp
+        src/ui/main_window.hpp
+    )
+    target_link_libraries(iao_ui PUBLIC
+        iao_core
+        Qt6::Widgets
+        Qt6::Svg
+    )
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
+        add_executable(PixelTrunk WIN32
+            src/main.cpp
+            resources/app.rc
+        )
+        target_link_libraries(PixelTrunk PRIVATE iao_ui)
+    endif()
+endif()
+
+# ---------------------------------------------------------------------------
+# Automated CTest Suites & Native Benchmark Harness
+# ---------------------------------------------------------------------------
+enable_testing()
+
+macro(iao_add_test target_name src_file link_target)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${src_file}")
+        add_executable(${target_name} ${src_file})
+        target_link_libraries(${target_name} PRIVATE ${link_target} Qt6::Test)
+        add_test(NAME ${target_name} COMMAND ${target_name} -o -,txt)
+        set_tests_properties(${target_name} PROPERTIES
+            TIMEOUT 60
+            ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_FORCE_STDERR_LOGGING=1"
+        )
+    endif()
+endmacro()
+
+iao_add_test(test_data_layer      tests/test_data_layer.cpp      iao_core)
+iao_add_test(test_scanner_index   tests/test_scanner_index.cpp   iao_core)
+iao_add_test(test_thumbnails      tests/test_thumbnails.cpp      iao_core)
+iao_add_test(test_fs_undo_journal tests/test_fs_undo_journal.cpp iao_core)
+
+if(TARGET iao_ui)
+    iao_add_test(test_ui_and_integration tests/test_ui_and_integration.cpp iao_ui)
+    iao_add_test(test_security_hardening tests/test_security_hardening.cpp iao_ui)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/bench_main.cpp")
+        add_executable(iao_bench bench/bench_main.cpp)
+        target_link_libraries(iao_bench PRIVATE iao_ui)
+    endif()
+endif()
