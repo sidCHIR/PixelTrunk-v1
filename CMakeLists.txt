@@ -3,7 +3,7 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 2.2.0
+    VERSION 2.2.1
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
     LANGUAGES C CXX RC
 )
@@ -101,8 +101,10 @@ endif()
 # Audio decoders (WAV / OGG / MP3 / FLAC) and ZIP reading (v2.0 wave 2)
 add_library(iao_media STATIC
     third_party/miniz/miniz.c third_party/miniz/miniz_tdef.c third_party/miniz/miniz_tinfl.c third_party/miniz/miniz_zip.c
-    src/core/audio_decode_impl.c)
-target_include_directories(iao_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniz ${CMAKE_CURRENT_SOURCE_DIR}/third_party/audio)
+    src/core/audio_decode_impl.c
+    third_party/zstd/zstddeclib.c)
+target_include_directories(iao_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/miniz ${CMAKE_CURRENT_SOURCE_DIR}/third_party/audio
+                           ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zstd)
 target_compile_definitions(iao_media PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
 if(NOT MSVC)
     target_compile_options(iao_media PRIVATE -w -O2)
@@ -181,6 +183,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/asset_index.cpp")
         src/core/extra_formats.cpp
         src/core/engine_sync.cpp
         src/core/edition.cpp
+        src/core/blend_loader.cpp
         src/core/export_profiles.cpp
         src/core/online_drive.cpp
         src/core/credits.hpp
@@ -327,6 +330,8 @@ if(TARGET iao_ui)
     iao_add_test(test_v2 tests/test_v2.cpp iao_ui)
     iao_add_test(test_v3 tests/test_v3.cpp iao_ui)
     iao_add_test(test_v4 tests/test_v4.cpp iao_ui)
+    iao_add_test(test_blend tests/test_blend.cpp iao_ui)
+    target_compile_definitions(test_blend PRIVATE PT_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/blend")
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/bench_main.cpp")
         add_executable(iao_bench bench/bench_main.cpp)
         target_link_libraries(iao_bench PRIVATE iao_ui)

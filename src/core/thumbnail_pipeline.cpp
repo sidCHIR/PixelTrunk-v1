@@ -1,4 +1,5 @@
 #include "core/thumbnail_pipeline.hpp"
+#include "core/blend_loader.hpp"
 #include "core/model_render.hpp"
 #include "core/audio.hpp"
 #include "core/extra_formats.hpp"
@@ -661,6 +662,14 @@ ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailReque
         isModelFormat(ext_fmt)) {
         std::string model_err;
         QImage rendered = renderModelThumbnail(req.path, std::clamp<int>(req.bucket_px, 64, 512), &model_err);
+        if (rendered.isNull() && ext_fmt == ImageFormat::BLEND) {
+            // No mesh we can draw (curves, geometry nodes…): use the preview Blender saved in the file.
+            const QImage embedded = blendEmbeddedThumbnail(req.path);
+            if (!embedded.isNull()) {
+                const int px = std::clamp<int>(req.bucket_px, 64, 512);
+                rendered = embedded.scaled(px, px, Qt::KeepAspectRatio, Qt::SmoothTransformation).convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            }
+        }
         if (rendered.isNull()) {
             out.decode_failed = true;
             out.error_text = model_err.empty() ? "Could not read the 3D model" : model_err;

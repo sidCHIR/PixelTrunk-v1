@@ -35,6 +35,7 @@ QColor formatBadgeColor(ImageFormat fmt) noexcept {
         case ImageFormat::GLTF: return QColor(0x84, 0xCC, 0x16, 230);
         case ImageFormat::FBX:  return QColor(0xEC, 0x48, 0x99, 230);
         case ImageFormat::OBJ:  return QColor(0x06, 0xB6, 0xD4, 230);
+        case ImageFormat::BLEND: return QColor(0xEA, 0x76, 0x00, 230);  // Blender orange
         case ImageFormat::WAV:
         case ImageFormat::OGG:
         case ImageFormat::MP3:

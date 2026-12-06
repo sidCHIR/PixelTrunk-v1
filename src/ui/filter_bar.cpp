@@ -54,6 +54,7 @@ FilterBar::FilterBar(QWidget* parent)
     format_combo_->addItem(QStringLiteral("GLB / glTF"), QStringLiteral("GLB"));
     format_combo_->addItem(QStringLiteral("FBX"), QStringLiteral("FBX"));
     format_combo_->addItem(QStringLiteral("OBJ"), QStringLiteral("OBJ"));
+    format_combo_->addItem(QStringLiteral("Blender (.blend)"), QStringLiteral("BLEND"));
     row->addWidget(format_combo_);
 
     sort_combo_ = new QComboBox(primary_row_);

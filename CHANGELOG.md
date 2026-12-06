@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.2.1 — 2026-12-06
+
+### Fixed — Blender files were invisible
+
+`.blend` files weren't indexed at all, so a Blender scene in a project folder didn't show up in PixelTrunk.
+
+- **Blender scenes are now 3D models:** indexed, searchable (`ext:blend`, `is:3d`, *Blender (.blend)* in the type
+  filter), with a rendered thumbnail, the Quick Look turntable, wireframe view and Inspector facts (Blender version,
+  triangles, vertices, meshes, materials, actions). No Blender installation is needed.
+- Read directly from the file: Blender 2.63 to 5.x mesh layouts (MVert/MPoly, named attribute layers, Blender 5's
+  AttributeStorage), object location/rotation/scale and parents, material viewport colours per face. Plain, gzip and
+  zstd-compressed files, including Blender 5's new file header.
+- Not evaluated: modifiers (subdivision, mirror, booleans…), curves, text, metaballs and geometry nodes. A file with
+  no readable mesh shows the preview Blender saved inside it instead of an error.
+- Sending a `.blend` to Godot or Unity works as before (both import .blend through Blender); Unreal can't import
+  .blend, so it is reported and left out.
+- Damaged files are refused cleanly (bounds-checked reader, fuzzed in the tests). New third-party code: the zstd
+  decoder (BSD).
+- Tests: `test_blend` (9 tests) with fixtures saved by Blender 4.2 and 5.3.
+
 ## 2.2.0 — 2026-12-06
 
 Finishes the partly built items from the 45-feature plan and the engine and cloud gaps.

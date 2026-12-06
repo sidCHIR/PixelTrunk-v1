@@ -1,4 +1,5 @@
 #include "core/model_loader.hpp"
+#include "core/blend_loader.hpp"
 #include "platform/windows_platform.hpp"
 
 #include <QByteArray>
@@ -284,7 +285,7 @@ bool loadUfbx(const std::wstring& path, bool obj, ModelInfo* info, ModelGeometry
 bool isModelExtension(std::wstring_view ext) noexcept {
     std::wstring e(ext);
     std::transform(e.begin(), e.end(), e.begin(), ::towlower);
-    return e == L".glb" || e == L".gltf" || e == L".fbx" || e == L".obj";
+    return e == L".glb" || e == L".gltf" || e == L".fbx" || e == L".obj" || e == L".blend";
 }
 
 bool loadModel(const std::wstring& path, ModelInfo* info, ModelGeometry* g, std::string* err, std::size_t max_triangles) {
@@ -296,6 +297,8 @@ bool loadModel(const std::wstring& path, ModelInfo* info, ModelGeometry* g, std:
         ok = loadGltf(path, ext == L".glb", info, g, err);
     } else if (ext == L".fbx" || ext == L".obj") {
         ok = loadUfbx(path, ext == L".obj", info, g, err);
+    } else if (ext == L".blend") {
+        ok = loadBlend(path, info, g, err);
     } else {
         if (err) *err = "Not a supported 3D model format.";
         return false;

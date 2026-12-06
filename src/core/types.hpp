@@ -56,10 +56,13 @@ enum class ImageFormat : std::uint8_t {
     SVG,
     TIFF,
     ICO,
+    // v2.3: Blender scenes (read directly, see core/blend_loader)
+    BLEND,
 };
 
 inline bool isModelFormat(ImageFormat fmt) noexcept {
-    return fmt == ImageFormat::GLB || fmt == ImageFormat::GLTF || fmt == ImageFormat::FBX || fmt == ImageFormat::OBJ;
+    return fmt == ImageFormat::GLB || fmt == ImageFormat::GLTF || fmt == ImageFormat::FBX || fmt == ImageFormat::OBJ ||
+           fmt == ImageFormat::BLEND;
 }
 inline bool isAudioFormat(ImageFormat fmt) noexcept {
     return fmt == ImageFormat::WAV || fmt == ImageFormat::OGG || fmt == ImageFormat::MP3 || fmt == ImageFormat::FLAC;
@@ -98,6 +101,7 @@ inline const char* imageFormatLabel(ImageFormat fmt) noexcept {
         case ImageFormat::SVG:  return "SVG";
         case ImageFormat::TIFF: return "TIFF";
         case ImageFormat::ICO:  return "ICO";
+        case ImageFormat::BLEND: return "BLEND";
         default:                return "IMG";
     }
 }
@@ -132,6 +136,7 @@ inline ImageFormat parseImageFormat(std::wstring_view ext_or_name) noexcept {
     if (low == L"svg") return ImageFormat::SVG;
     if (low == L"tif" || low == L"tiff") return ImageFormat::TIFF;
     if (low == L"ico") return ImageFormat::ICO;
+    if (low == L"blend") return ImageFormat::BLEND;
     return ImageFormat::Unknown;
 }
 

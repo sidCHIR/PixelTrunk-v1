@@ -19,6 +19,11 @@ PixelTrunk is a native Windows desktop application built with C++20, Qt 6 Widget
 Build either with `-DPIXELTRUNK_EDITION=FREE` or `-DPIXELTRUNK_EDITION=PRO`. Online backup needs your own app
 registrations: see [docs/ONLINE_BACKUP_SETUP.md](docs/ONLINE_BACKUP_SETUP.md).
 
+## New in v2.2.1
+
+- **Blender (.blend) files** show up as 3D models with rendered thumbnails and a Quick Look turntable, read directly
+  from the file (Blender 2.63 to 5.x, compressed or not). No Blender install needed.
+
 ## New in v2.2
 
 - **Credits:** licence file per pack, and per-asset credit exceptions.

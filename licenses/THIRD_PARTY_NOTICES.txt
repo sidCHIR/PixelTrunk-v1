@@ -122,3 +122,6 @@ Tenacious Software LLC. MIT License (see third_party/miniz/LICENSE).
 
 stb_vorbis — Ogg Vorbis decoder by Sean Barrett. MIT License or public domain.
 dr_wav, dr_mp3, dr_flac — audio decoders by David Reid. Public domain (Unlicense) or MIT No Attribution.
+
+Zstandard (zstd) 1.5.7, decompressor only — reads Blender's compressed .blend files. Copyright (c) Meta Platforms, Inc.
+and affiliates. BSD 3-Clause License (see third_party/zstd/LICENSE). https://github.com/facebook/zstd

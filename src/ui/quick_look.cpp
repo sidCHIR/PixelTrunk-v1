@@ -1,5 +1,7 @@
 #include "ui/quick_look.hpp"
 
+#include "core/blend_loader.hpp"
+
 #include "core/thumbnail_pipeline.hpp"
 #include "platform/windows_platform.hpp"
 #include "ui/icons.hpp"
@@ -75,6 +77,13 @@ QuickLookFrames decodeForQuickLook(const std::wstring& path) {
         ModelInfo info;
         std::string err;
         if (!loadModel(path, &info, &g, &err, 250000) || g.indices.empty()) {
+            if (const QImage thumb = blendEmbeddedThumbnail(path); !thumb.isNull()) {  // .blend without a readable mesh
+                out.frames.push_back(thumb.scaled(thumb.size() * 3, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+                out.model_summary = QStringLiteral("%1 · preview saved by Blender (%2)")
+                                        .arg(QString::fromStdString(info.format.empty() ? std::string("Blender") : info.format),
+                                             QString::fromStdString(err));
+                return out;
+            }
             out.error = err.empty() ? "The model has no triangles to draw" : err;
             return out;
         }

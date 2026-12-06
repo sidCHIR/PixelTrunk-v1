@@ -33,7 +33,7 @@ struct ModelGeometry {
 
 bool isModelExtension(std::wstring_view ext_lower_with_dot) noexcept;
 
-// Loads a .glb / .gltf / .fbx / .obj file.  `geometry` may be null when only the facts are wanted.
+// Loads a .glb / .gltf / .fbx / .obj / .blend file.  `geometry` may be null when only the facts are wanted.
 // At most `max_triangles` triangles are kept in `geometry` (evenly sampled) so huge scenes stay fast.
 bool loadModel(const std::wstring& path, ModelInfo* info, ModelGeometry* geometry, std::string* error_out = nullptr,
                std::size_t max_triangles = 300000);
