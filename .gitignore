@@ -67,3 +67,4 @@ __pycache__/
 /MIGRATION_STATUS.md
 /docs/SECURITY_AND_LICENSING_AUDIT.md
 /docs/DATA_MIGRATION_AND_ROLLBACK.md
+packaging/cloud_apps.json
