@@ -209,6 +209,11 @@ bool MetadataRepository::ensureMigrated(sqlite3* db, std::string* error_out) {
             return false;
         }
     }
+    if (ver < 5) {
+        if (!migrateToV5(db, error_out) || !execSql(db, "PRAGMA user_version = 5;", error_out)) {
+            return false;
+        }
+    }
     return tx.commit(error_out);
 }
 
@@ -274,6 +279,98 @@ bool MetadataRepository::migrateToV4(sqlite3* db, std::string* error_out) {
     if (!st.prepare(db, "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (4, ?);", error_out)) return false;
     st.bindText(1, platform::currentUtcIso8601());
     return sqlite3_step(st.stmt) == SQLITE_DONE;
+}
+
+// v5 (PixelTrunk 2.2): a licence file per pack and per-asset credit exceptions (B1). Additive.
+bool MetadataRepository::migrateToV5(sqlite3* db, std::string* error_out) {
+    bool has_col = false;
+    {
+        ScopedStmt q;
+        if (q.prepare(db, "PRAGMA table_info(source_packs);")) {
+            while (sqlite3_step(q.stmt) == SQLITE_ROW) has_col = has_col || q.colText(1) == "license_file";
+        }
+    }
+    if (!has_col && !execSql(db, "ALTER TABLE source_packs ADD COLUMN license_file TEXT NOT NULL DEFAULT '';", error_out)) return false;
+    static constexpr const char* kSchemaV5 = R"SQL(
+        CREATE TABLE IF NOT EXISTS asset_credits (
+            asset_path TEXT PRIMARY KEY,
+            asset_path_cf TEXT NOT NULL,
+            creator TEXT NOT NULL DEFAULT '',
+            license TEXT NOT NULL DEFAULT '',
+            credit_line TEXT NOT NULL DEFAULT '',
+            updated_at TEXT NOT NULL
+        );
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_asset_credits_cf ON asset_credits(asset_path_cf);
+    )SQL";
+    if (!execSql(db, kSchemaV5, error_out)) return false;
+    ScopedStmt st;
+    if (!st.prepare(db, "INSERT OR IGNORE INTO schema_migrations (version, applied_at) VALUES (5, ?);", error_out)) return false;
+    st.bindText(1, platform::currentUtcIso8601());
+    return sqlite3_step(st.stmt) == SQLITE_DONE;
+}
+
+bool MetadataRepository::setAssetCreditOverride(std::string_view project_id, const AssetCreditOverride& ov, std::string* error_out) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3* db = openOrGetConnectionLocked(project_id, error_out);
+    if (db == nullptr) return false;
+    const std::string path = platform::wideToUtf8(normalizeDbAssetPath(ov.asset_path));
+    if (path.empty()) {
+        if (error_out) *error_out = "An asset path is required.";
+        return false;
+    }
+    ScopedStmt st;
+    if (ov.empty()) {
+        if (!st.prepare(db, "DELETE FROM asset_credits WHERE asset_path_cf = ?;", error_out)) return false;
+        st.bindText(1, platform::caseFoldUtf8(path));
+    } else {
+        if (!st.prepare(db,
+                        "INSERT INTO asset_credits (asset_path, asset_path_cf, creator, license, credit_line, updated_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(asset_path_cf) DO UPDATE SET asset_path = excluded.asset_path, "
+                        "creator = excluded.creator, license = excluded.license, credit_line = excluded.credit_line, "
+                        "updated_at = excluded.updated_at;",
+                        error_out)) {
+            return false;
+        }
+        st.bindText(1, path);
+        st.bindText(2, platform::caseFoldUtf8(path));
+        st.bindText(3, ov.creator);
+        st.bindText(4, ov.license);
+        st.bindText(5, ov.credit_line);
+        st.bindText(6, platform::currentUtcIso8601());
+    }
+    if (sqlite3_step(st.stmt) != SQLITE_DONE) {
+        if (error_out) *error_out = sqlite3_errmsg(db);
+        return false;
+    }
+    return true;
+}
+
+std::unordered_map<std::wstring, AssetCreditOverride> MetadataRepository::getAssetCreditOverrides(std::string_view project_id,
+                                                                                                  std::string* error_out) {
+    std::unordered_map<std::wstring, AssetCreditOverride> out;
+    std::lock_guard<std::mutex> lock(mutex_);
+    sqlite3* db = openOrGetConnectionLocked(project_id, error_out);
+    if (db == nullptr) return out;
+    ScopedStmt st;
+    if (!st.prepare(db, "SELECT asset_path, creator, license, credit_line, updated_at FROM asset_credits;", error_out)) return out;
+    while (sqlite3_step(st.stmt) == SQLITE_ROW) {
+        AssetCreditOverride o;
+        o.asset_path = platform::utf8ToWide(st.colText(0));
+        o.creator = st.colText(1);
+        o.license = st.colText(2);
+        o.credit_line = st.colText(3);
+        o.updated_at = st.colText(4);
+        out[platform::caseFold(o.asset_path)] = std::move(o);
+    }
+    return out;
+}
+
+std::optional<AssetCreditOverride> MetadataRepository::getAssetCreditOverride(std::string_view project_id, std::wstring_view asset_path,
+                                                                              std::string* error_out) {
+    auto all = getAssetCreditOverrides(project_id, error_out);
+    const auto it = all.find(platform::caseFold(normalizeDbAssetPath(asset_path)));
+    if (it == all.end()) return std::nullopt;
+    return it->second;
 }
 
 bool MetadataRepository::setNote(std::string_view project_id, std::wstring_view asset_path, std::string_view note, std::string* error_out) {
@@ -1139,6 +1236,8 @@ bool MetadataRepository::rekeyAssetPathInTx(
                      {new_utf8, new_cf, old_cf}) &&
            runUpdate("UPDATE OR REPLACE recent_items SET asset_path = ?, asset_path_cf = ? WHERE asset_path_cf = ?;",
                      {new_utf8, new_cf, old_cf}) &&
+           runUpdate("UPDATE OR REPLACE asset_credits SET asset_path = ?, asset_path_cf = ? WHERE asset_path_cf = ?;",
+                     {new_utf8, new_cf, old_cf}) &&
            // v3 provenance follows the Workspace file, and its reference follows a renamed Source file.
            runUpdate("UPDATE OR REPLACE asset_origins SET asset_path = ?, asset_path_cf = ? WHERE asset_path_cf = ?;",
                      {temp_p, temp_p, old_cf}) &&
@@ -1223,11 +1322,12 @@ bool MetadataRepository::applyPathUpdates(
                            "UNION SELECT asset_path FROM asset_origins WHERE asset_path_cf LIKE ? "
                            "UNION SELECT source_path FROM asset_origins WHERE source_path_cf LIKE ? "
                            "UNION SELECT asset_path FROM asset_notes WHERE asset_path_cf LIKE ? "
-                           "UNION SELECT asset_path FROM recent_items WHERE asset_path_cf LIKE ?;",
+                           "UNION SELECT asset_path FROM recent_items WHERE asset_path_cf LIKE ? "
+                           "UNION SELECT asset_path FROM asset_credits WHERE asset_path_cf LIKE ?;",
                            error_out)) {
                 return false;
             }
-            for (int bi = 1; bi <= 8; ++bi) q.bindText(bi, pattern);
+            for (int bi = 1; bi <= 9; ++bi) q.bindText(bi, pattern);
             while (sqlite3_step(q.stmt) == SQLITE_ROW) {
                 matched_paths.push_back(q.colText(0));
             }
@@ -1278,7 +1378,7 @@ std::vector<SourcePackInfo> MetadataRepository::listSourcePacks(std::string_view
     if (db == nullptr) return out;
     ScopedStmt st;
     if (!st.prepare(db,
-                    "SELECT root, pack_name, creator, version, url, license, credit_line, notes, updated_at "
+                    "SELECT root, pack_name, creator, version, url, license, credit_line, notes, updated_at, license_file "
                     "FROM source_packs ORDER BY root_cf;",
                     error_out)) {
         return out;
@@ -1294,6 +1394,7 @@ std::vector<SourcePackInfo> MetadataRepository::listSourcePacks(std::string_view
         p.credit_line = st.colText(6);
         p.notes = st.colText(7);
         p.updated_at = st.colText(8);
+        p.license_file = platform::utf8ToWide(st.colText(9));
         out.push_back(std::move(p));
     }
     return out;
@@ -1320,11 +1421,11 @@ bool MetadataRepository::upsertSourcePack(std::string_view project_id, const Sou
     ScopedStmt st;
     if (!st.prepare(db,
                     "INSERT INTO source_packs (root_cf, root, pack_name, creator, version, url, license, credit_line, "
-                    "notes, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "notes, updated_at, license_file) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(root_cf) DO UPDATE SET root = excluded.root, pack_name = excluded.pack_name, "
                     "creator = excluded.creator, version = excluded.version, url = excluded.url, "
                     "license = excluded.license, credit_line = excluded.credit_line, notes = excluded.notes, "
-                    "updated_at = excluded.updated_at;",
+                    "updated_at = excluded.updated_at, license_file = excluded.license_file;",
                     error_out)) {
         return false;
     }
@@ -1338,6 +1439,7 @@ bool MetadataRepository::upsertSourcePack(std::string_view project_id, const Sou
     st.bindText(8, info.credit_line);
     st.bindText(9, info.notes);
     st.bindText(10, platform::currentUtcIso8601());
+    st.bindText(11, platform::wideToUtf8(info.license_file));
     if (sqlite3_step(st.stmt) != SQLITE_DONE) {
         if (error_out) *error_out = sqlite3_errmsg(db);
         return false;

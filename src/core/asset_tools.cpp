@@ -1,4 +1,9 @@
 #include "core/asset_tools.hpp"
+#include <cstdio>
+#include <cctype>
+#include <set>
+#include <QDateTime>
+#include <QCryptographicHash>
 #include "core/thumbnail_pipeline.hpp"
 #include "platform/windows_platform.hpp"
 
@@ -244,6 +249,171 @@ int SpriteSheetLayout::columns() const noexcept {
 int SpriteSheetLayout::rows() const noexcept {
     if (frame_h <= 0) return 0;
     return std::max(0, (image_h - 2 * margin + spacing) / (frame_h + spacing));
+}
+
+namespace {
+bool validateClips(const SpriteSheetLayout& L, const std::vector<SpriteClip>& clips, std::string* err) {
+    const int total = L.columns() * L.rows();
+    if (total <= 0) {
+        if (err) *err = "The frame size doesn't fit the image.";
+        return false;
+    }
+    if (clips.empty()) {
+        if (err) *err = "Add at least one clip.";
+        return false;
+    }
+    for (const auto& c : clips) {
+        if (c.first_frame < 0 || c.frame_count <= 0 || c.first_frame + c.frame_count > total) {
+            if (err) *err = "Clip \"" + c.name + "\" uses frames past the end of the sheet (" + std::to_string(total) + " frames).";
+            return false;
+        }
+    }
+    return true;
+}
+
+// Deterministic 32-hex id (so re-exporting gives the same sprite ids and diffs stay clean).
+std::string hexId(const std::string& seed) {
+    const QByteArray h = QCryptographicHash::hash(QByteArray::fromStdString(seed), QCryptographicHash::Md5).toHex();
+    return h.toStdString();
+}
+
+std::string yamlName(std::string n) {
+    for (char& c : n)
+        if (c == ':' || c == '#' || c == '\'' || c == '"' || c == '\n') c = '_';
+    return n;
+}
+}  // namespace
+
+std::string unityMetaGuid(const std::string& meta) {
+    static const QRegularExpression re(QStringLiteral("(?m)^guid:\\s*([0-9a-fA-F]{32})\\s*$"));
+    const auto m = re.match(QString::fromStdString(meta));
+    return m.hasMatch() ? m.captured(1).toLower().toStdString() : std::string();
+}
+
+std::optional<UnitySheetExport> unitySpriteSheetExport(const std::string& stem, const SpriteSheetLayout& L,
+                                                      const std::vector<SpriteClip>& clips, const std::string& existing_meta,
+                                                      int ppu, std::string* err) {
+    if (!validateClips(L, clips, err)) return std::nullopt;
+    UnitySheetExport out;
+    out.guid = unityMetaGuid(existing_meta);
+    if (out.guid.empty()) out.guid = hexId("pixeltrunk-texture:" + stem + ":" + std::to_string(QDateTime::currentMSecsSinceEpoch()));
+    const int cols = L.columns(), rows = L.rows(), total = cols * rows;
+    auto fileId = [](int frame) { return 21300000LL + 2LL * frame; };  // Unity's classic sprite file ids
+    auto spriteName = [&](int f) { return yamlName(stem) + "_" + std::to_string(f); };
+
+    std::ostringstream m;
+    m << "fileFormatVersion: 2\nguid: " << out.guid << "\nTextureImporter:\n";
+    m << "  internalIDToNameTable:\n";
+    for (int f = 0; f < total; ++f) m << "  - first:\n      213: " << fileId(f) << "\n    second: " << spriteName(f) << "\n";
+    m << "  externalObjects: {}\n  serializedVersion: 12\n";
+    m << "  mipmaps:\n    mipMapMode: 0\n    enableMipMap: 0\n    sRGBTexture: 1\n";
+    m << "  isReadable: 0\n  textureFormat: 1\n  maxTextureSize: 2048\n  textureSettings:\n    serializedVersion: 2\n"
+         "    filterMode: 0\n    aniso: 1\n    mipBias: 0\n    wrapU: 1\n    wrapV: 1\n    wrapW: 1\n";
+    m << "  nPOTScale: 0\n  lightmap: 0\n  compressionQuality: 50\n  spriteMode: 2\n  spriteExtrude: 1\n  spriteMeshType: 0\n"
+         "  alignment: 0\n  spritePivot: {x: 0.5, y: 0.5}\n  spritePixelsToUnits: " << ppu << "\n"
+         "  spriteBorder: {x: 0, y: 0, z: 0, w: 0}\n  spriteGenerateFallbackPhysicsShape: 1\n  alphaUsage: 1\n"
+         "  alphaIsTransparency: 1\n  textureType: 8\n  textureShape: 1\n";
+    m << "  platformSettings:\n  - serializedVersion: 3\n    buildTarget: DefaultTexturePlatform\n    maxTextureSize: 2048\n"
+         "    resizeAlgorithm: 0\n    textureFormat: -1\n    textureCompression: 0\n    compressionQuality: 50\n"
+         "    crunchedCompression: 0\n    allowsAlphaSplitting: 0\n    overridden: 0\n";
+    m << "  spriteSheet:\n    serializedVersion: 2\n    sprites:\n";
+    for (int f = 0; f < total; ++f) {
+        const int cx = f % cols, cy = f / cols;
+        const int x = L.margin + cx * (L.frame_w + L.spacing);
+        const int y_top = L.margin + cy * (L.frame_h + L.spacing);
+        const int y = L.image_h - y_top - L.frame_h;  // bottom-left origin
+        m << "    - serializedVersion: 2\n      name: " << spriteName(f) << "\n      rect:\n        serializedVersion: 2\n"
+          << "        x: " << x << "\n        y: " << y << "\n        width: " << L.frame_w << "\n        height: " << L.frame_h << "\n"
+          << "      alignment: 0\n      pivot: {x: 0.5, y: 0.5}\n      border: {x: 0, y: 0, z: 0, w: 0}\n      outline: []\n"
+          << "      physicsShape: []\n      tessellationDetail: 0\n      bones: []\n      spriteID: " << hexId(out.guid + ":" + std::to_string(f))
+          << "\n      internalID: " << fileId(f) << "\n      vertices: []\n      indices: \n      edges: []\n      weights: []\n";
+    }
+    m << "    outline: []\n    physicsShape: []\n    bones: []\n    spriteID: \n    internalID: 0\n    vertices: []\n    indices: \n"
+         "    edges: []\n    weights: []\n    secondaryTextures: []\n    nameFileIdTable:\n";
+    for (int f = 0; f < total; ++f) m << "      " << spriteName(f) << ": " << fileId(f) << "\n";
+    m << "  spritePackingTag: \n  pSDRemoveMatte: 0\n  userData: \n  assetBundleName: \n  assetBundleVariant: \n";
+    out.meta = m.str();
+
+    for (const auto& c : clips) {
+        const double fps = c.fps > 0 ? c.fps : 12.0;
+        std::ostringstream a;
+        auto ref = [&](int f) { return "{fileID: " + std::to_string(fileId(f)) + ", guid: " + out.guid + ", type: 3}"; };
+        a << "%YAML 1.1\n%TAG !u! tag:unity3d.com,2011:\n--- !u!74 &7400000\nAnimationClip:\n  m_ObjectHideFlags: 0\n"
+             "  m_CorrespondingSourceObject: {fileID: 0}\n  m_PrefabInstance: {fileID: 0}\n  m_PrefabAsset: {fileID: 0}\n";
+        a << "  m_Name: " << yamlName(c.name) << "\n  serializedVersion: 7\n  m_Legacy: 0\n  m_Compressed: 0\n  m_UseHighQualityCurve: 1\n"
+             "  m_RotationCurves: []\n  m_CompressedRotationCurves: []\n  m_EulerCurves: []\n  m_PositionCurves: []\n"
+             "  m_ScaleCurves: []\n  m_FloatCurves: []\n  m_PPtrCurves:\n  - curve:\n";
+        for (int k = 0; k < c.frame_count; ++k) {
+            char t[32];
+            std::snprintf(t, sizeof(t), "%.6g", k / fps);
+            a << "    - time: " << t << "\n      value: " << ref(c.first_frame + k) << "\n";
+        }
+        // Hold the last frame for its full duration (Unity samples the last key at the clip's end).
+        {
+            char t[32];
+            std::snprintf(t, sizeof(t), "%.6g", c.frame_count / fps);
+            a << "    - time: " << t << "\n      value: " << ref(c.first_frame + c.frame_count - 1) << "\n";
+        }
+        a << "    attribute: m_Sprite\n    path: \n    classID: 212\n    script: {fileID: 0}\n";
+        a << "  m_SampleRate: " << fps << "\n  m_WrapMode: 0\n";
+        a << "  m_Bounds:\n    m_Center: {x: 0, y: 0, z: 0}\n    m_Extent: {x: 0, y: 0, z: 0}\n";
+        a << "  m_ClipBindingConstant:\n    genericBindings:\n    - serializedVersion: 2\n      path: 0\n      attribute: 0\n"
+             "      script: {fileID: 0}\n      typeID: 212\n      customType: 23\n      isPPtrCurve: 1\n      isIntCurve: 0\n"
+             "      isSerializeReferenceCurve: 0\n    pptrCurveMapping:\n";
+        for (int k = 0; k < c.frame_count; ++k) a << "    - " << ref(c.first_frame + k) << "\n";
+        a << "    - " << ref(c.first_frame + c.frame_count - 1) << "\n";
+        char stop[32];
+        std::snprintf(stop, sizeof(stop), "%.6g", c.frame_count / fps);
+        a << "  m_AnimationClipSettings:\n    serializedVersion: 2\n    m_AdditiveReferencePoseClip: {fileID: 0}\n"
+             "    m_AdditiveReferencePoseTime: 0\n    m_StartTime: 0\n    m_StopTime: " << stop << "\n    m_OrientationOffsetY: 0\n"
+             "    m_Level: 0\n    m_CycleOffset: 0\n    m_HasAdditiveReferencePose: 0\n    m_LoopTime: " << (c.loop ? 1 : 0) << "\n"
+             "    m_LoopBlend: 0\n    m_LoopBlendOrientation: 0\n    m_LoopBlendPositionY: 0\n    m_LoopBlendPositionXZ: 0\n"
+             "    m_KeepOriginalOrientation: 0\n    m_KeepOriginalPositionY: 1\n    m_KeepOriginalPositionXZ: 0\n    m_HeightFromFeet: 0\n"
+             "    m_Mirror: 0\n";
+        a << "  m_EditorCurves: []\n  m_EulerEditorCurves: []\n  m_HasGenericRootTransform: 0\n  m_HasMotionFloatCurves: 0\n  m_Events: []\n";
+        std::string file = c.name.empty() ? std::string("clip") : c.name;
+        for (char& ch : file)
+            if (std::string_view("<>:\"/\\|?*").find(ch) != std::string_view::npos) ch = '_';
+        out.clips.emplace_back(file + ".anim", a.str());
+    }
+    return out;
+}
+
+std::string paper2dSpriteSheetJson(const std::string& image, const SpriteSheetLayout& L, const std::vector<SpriteClip>& clips, std::string* err) {
+    if (!validateClips(L, clips, err)) return {};
+    const int cols = L.columns();
+    QJsonObject frames;
+    std::set<int> done;
+    auto add = [&](int f, const std::string& name) {
+        const int cx = f % cols, cy = f / cols;
+        const int x = L.margin + cx * (L.frame_w + L.spacing), y = L.margin + cy * (L.frame_h + L.spacing);
+        QJsonObject fr{{QStringLiteral("x"), x}, {QStringLiteral("y"), y}, {QStringLiteral("w"), L.frame_w}, {QStringLiteral("h"), L.frame_h}};
+        QJsonObject src{{QStringLiteral("x"), 0}, {QStringLiteral("y"), 0}, {QStringLiteral("w"), L.frame_w}, {QStringLiteral("h"), L.frame_h}};
+        frames.insert(QString::fromStdString(name),
+                      QJsonObject{{QStringLiteral("frame"), fr},
+                                  {QStringLiteral("rotated"), false},
+                                  {QStringLiteral("trimmed"), false},
+                                  {QStringLiteral("spriteSourceSize"), src},
+                                  {QStringLiteral("sourceSize"), QJsonObject{{QStringLiteral("w"), L.frame_w}, {QStringLiteral("h"), L.frame_h}}},
+                                  {QStringLiteral("pivot"), QJsonObject{{QStringLiteral("x"), 0.5}, {QStringLiteral("y"), 0.5}}}});
+    };
+    for (const auto& c : clips) {
+        for (int k = 0; k < c.frame_count; ++k) {
+            const int f = c.first_frame + k;
+            if (!done.insert(f).second) continue;
+            char nn[16];
+            std::snprintf(nn, sizeof(nn), "%02d", k);
+            add(f, (c.name.empty() ? std::string("frame") : c.name) + "_" + nn);
+        }
+    }
+    const QJsonObject meta{{QStringLiteral("app"), QStringLiteral("PixelTrunk")},
+                           {QStringLiteral("version"), QStringLiteral("1.0")},
+                           {QStringLiteral("target"), QStringLiteral("paper2d")},
+                           {QStringLiteral("image"), QString::fromStdString(image)},
+                           {QStringLiteral("format"), QStringLiteral("RGBA8888")},
+                           {QStringLiteral("size"), QJsonObject{{QStringLiteral("w"), L.image_w}, {QStringLiteral("h"), L.image_h}}},
+                           {QStringLiteral("scale"), QStringLiteral("1")}};
+    return QJsonDocument(QJsonObject{{QStringLiteral("frames"), frames}, {QStringLiteral("meta"), meta}}).toJson(QJsonDocument::Indented).toStdString();
 }
 
 std::string godotSpriteFramesTres(const std::string& tex, const SpriteSheetLayout& L, const std::vector<SpriteClip>& clips,

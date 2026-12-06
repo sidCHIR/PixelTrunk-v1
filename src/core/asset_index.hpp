@@ -14,6 +14,12 @@
 
 namespace iao {
 
+// The top byte of a stored dominant colour carries the number of distinct opaque colours (N7):
+// 1..254 exact, 255 = "255 or more", 0 = not measured (caches written before 2.2).
+inline constexpr std::uint32_t paletteSizeOf(std::uint32_t packed_rgb) noexcept { return packed_rgb >> 24; }
+inline constexpr std::uint32_t dominantRgbOf(std::uint32_t packed_rgb) noexcept { return packed_rgb & 0xFFFFFFu; }
+
+
 // Relaxed atomic value with value semantics.
 //
 // Decoded image metadata (dimensions, alpha, probe/decode state) is discovered asynchronously long after a
@@ -76,7 +82,7 @@ struct AssetEntry {
     Relaxed<bool> has_dhash{false};
     Relaxed<std::uint64_t> dhash{0};          // perceptual difference hash (visual similarity)
     Relaxed<bool> has_color{false};
-    Relaxed<std::uint32_t> dominant_rgb{0};   // 0xRRGGBB, transparent pixels ignored
+    Relaxed<std::uint32_t> dominant_rgb{0};   // 0xNNRRGGBB: dominant opaque colour + palette size NN (see paletteSizeOf)
     // ---------------------------------------------------------------------------
     std::uint64_t size_bytes = 0;
     std::int64_t mtime_100ns = 0;

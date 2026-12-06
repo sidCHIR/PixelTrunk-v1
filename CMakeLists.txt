@@ -3,7 +3,7 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 2.1.0
+    VERSION 2.2.0
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
     LANGUAGES C CXX RC
 )
@@ -181,6 +181,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/asset_index.cpp")
         src/core/extra_formats.cpp
         src/core/engine_sync.cpp
         src/core/edition.cpp
+        src/core/export_profiles.cpp
         src/core/online_drive.cpp
         src/core/credits.hpp
         src/core/filesystem_watcher.cpp
@@ -325,6 +326,7 @@ if(TARGET iao_ui)
     iao_add_test(test_features tests/test_features.cpp iao_ui)
     iao_add_test(test_v2 tests/test_v2.cpp iao_ui)
     iao_add_test(test_v3 tests/test_v3.cpp iao_ui)
+    iao_add_test(test_v4 tests/test_v4.cpp iao_ui)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/bench_main.cpp")
         add_executable(iao_bench bench/bench_main.cpp)
         target_link_libraries(iao_bench PRIVATE iao_ui)

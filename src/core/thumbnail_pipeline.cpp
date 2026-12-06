@@ -79,6 +79,34 @@ std::optional<std::uint32_t> computeDominantColor(const QImage& image) {
     return (r << 16) | (g << 8) | b;
 }
 
+std::uint32_t computePaletteSize(const QImage& image) {
+    if (image.isNull()) return 0;
+    QImage img = image;
+    if (img.width() * img.height() > 512 * 512) img = img.scaled(512, 512, Qt::KeepAspectRatio, Qt::FastTransformation);
+    if (img.format() != QImage::Format_ARGB32 && img.format() != QImage::Format_RGB32) img = img.convertToFormat(QImage::Format_ARGB32);
+    std::array<std::uint32_t, 256> seen{};  // at most 255 kept, linear probe is plenty for that size
+    std::uint32_t count = 0;
+    for (int y = 0; y < img.height(); ++y) {
+        const QRgb* row = reinterpret_cast<const QRgb*>(img.constScanLine(y));
+        for (int x = 0; x < img.width(); ++x) {
+            if (img.hasAlphaChannel() && qAlpha(row[x]) < 128) continue;
+            const std::uint32_t c = (row[x] & 0xFFFFFFu) | 0x1000000u;  // never 0, so 0 marks an empty slot
+            std::uint32_t h = (c * 2654435761u) >> 24;
+            while (seen[h] != 0 && seen[h] != c) h = (h + 1) & 0xFF;
+            if (seen[h] == c) continue;
+            seen[h] = c;
+            if (++count >= 255) return 255;
+        }
+    }
+    return count;
+}
+
+std::optional<std::uint32_t> computeDominantColorPacked(const QImage& image) {
+    const auto c = computeDominantColor(image);
+    if (!c) return std::nullopt;
+    return *c | (std::max<std::uint32_t>(1, computePaletteSize(image)) << 24);
+}
+
 ThumbCacheKey ThumbCacheKey::fromIdentity(
     const FileIdentity& id,
     std::wstring_view fallback_path_cf,
@@ -597,7 +625,7 @@ ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailReque
         out.has_alpha = decoded.hasAlphaChannel();
         out.dhash = computeDifferenceHash(decoded);
         out.has_dhash = true;
-        if (const auto c = computeDominantColor(decoded)) {
+        if (const auto c = computeDominantColorPacked(decoded)) {
             out.dominant_rgb = *c;
             out.has_color = true;
         }
@@ -642,7 +670,7 @@ ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailReque
         out.has_alpha = true;
         out.dhash = computeDifferenceHash(rendered);
         out.has_dhash = true;
-        if (const auto c = computeDominantColor(rendered)) {
+        if (const auto c = computeDominantColorPacked(rendered)) {
             out.dominant_rgb = *c;
             out.has_color = true;
         }
@@ -778,7 +806,7 @@ ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailReque
     }
     out.dhash = computeDifferenceHash(decoded);
     out.has_dhash = true;
-    if (const auto c = computeDominantColor(decoded)) {
+    if (const auto c = computeDominantColorPacked(decoded)) {
         out.dominant_rgb = *c;
         out.has_color = true;
     }

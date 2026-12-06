@@ -7,6 +7,7 @@
 #include <QDirIterator>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -23,6 +24,7 @@
 #include <windows.h>
 #include <dpapi.h>
 
+#include <algorithm>
 #include <memory>
 
 namespace iao {
@@ -97,6 +99,71 @@ QString encodePathSegments(const QString& path) {
     QStringList parts = path.split(QLatin1Char('/'), Qt::SkipEmptyParts);
     for (auto& p : parts) p = QString::fromLatin1(QUrl::toPercentEncoding(p));
     return parts.join(QLatin1Char('/'));
+}
+
+// Streams a GET (or Dropbox POST) response into `out`. Redirects are followed by hand without the Authorization
+// header: OneDrive's /content answers 302 to a pre-signed download URL that must not receive our token.
+HttpResult httpToFile(const QByteArray& verb0, QNetworkRequest req, QFile& out, const DriveProgress& pr, std::uint64_t& done,
+                      std::uint64_t total, int idle_timeout_ms = 60000) {
+    thread_local std::unique_ptr<QNetworkAccessManager> nam;
+    if (!nam) nam = std::make_unique<QNetworkAccessManager>();
+    QByteArray verb = verb0;
+    HttpResult r;
+    for (int hop = 0; hop < 6; ++hop) {
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+        QNetworkReply* reply = nam->sendCustomRequest(req, verb, QByteArray());
+        QEventLoop loop;
+        QTimer idle;
+        idle.setSingleShot(true);
+        bool write_failed = false;
+        const std::uint64_t done_at_start = done;
+        QObject::connect(&idle, &QTimer::timeout, &loop, &QEventLoop::quit);
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        QObject::connect(reply, &QNetworkReply::readyRead, &loop, [&]() {
+            idle.start(idle_timeout_ms);
+            const int st = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (st != 0 && (st < 200 || st >= 300)) return;  // error / redirect bodies are read at the end
+            const QByteArray chunk = reply->readAll();
+            if (out.write(chunk) != chunk.size()) {
+                write_failed = true;
+                reply->abort();
+                return;
+            }
+            done += static_cast<std::uint64_t>(chunk.size());
+            if (pr.onProgress) pr.onProgress(done, total, out.fileName());
+            if (pr.cancel && pr.cancel->load()) reply->abort();
+        });
+        idle.start(idle_timeout_ms);
+        loop.exec();
+        r = HttpResult{};
+        if (!reply->isFinished()) {
+            reply->abort();
+            r.error = QStringLiteral("The download stalled.");
+        }
+        r.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        r.headers = reply->rawHeaderPairs();
+        if (!(r.status >= 200 && r.status < 300)) r.body = reply->readAll();
+        if (write_failed) r.error = QStringLiteral("Could not write to the disk.");
+        else if (pr.cancel && pr.cancel->load()) r.error = QStringLiteral("Cancelled.");
+        else if (r.error.isEmpty() && reply->error() != QNetworkReply::NoError && r.status == 0) r.error = reply->errorString();
+        const QUrl location = reply->url().resolved(QUrl(QString::fromUtf8(r.header("Location"))));
+        reply->deleteLater();
+        if (r.error.isEmpty() && r.status >= 300 && r.status < 400 && location.isValid() && !r.header("Location").isEmpty()) {
+            if (location.scheme() != QLatin1String("https") && location.scheme() != req.url().scheme()) {
+                r.error = QStringLiteral("Refused an insecure redirect.");
+                return r;
+            }
+            out.seek(0);
+            out.resize(0);
+            done = done_at_start;
+            req = QNetworkRequest(location);  // no Authorization header
+            verb = "GET";
+            continue;
+        }
+        return r;
+    }
+    r.error = QStringLiteral("Too many redirects.");
+    return r;
 }
 
 // ---- per-provider uploads -------------------------------------------------------------------------------------
@@ -237,6 +304,211 @@ bool googleUpload(const DriveAppConfig& cfg, const DriveToken& t, QFile& f, cons
 
 }  // namespace
 
+std::optional<std::vector<DriveEntry>> listDriveFolder(const DriveAppConfig& cfg, DriveToken& t, const QString& folder_id,
+                                                       std::string* err) {
+    std::string local_err;
+    if (!err) err = &local_err;
+    if (!ensureFreshToken(cfg, t, err)) return std::nullopt;
+    std::vector<DriveEntry> out;
+    switch (cfg.provider) {
+        case DriveProvider::Dropbox: {
+            auto req = authed(QUrl(cfg.endpoints.api_base + QStringLiteral("/2/files/list_folder")), t);
+            req.setHeader(QNetworkRequest::ContentTypeHeader, QByteArray("application/json"));
+            QByteArray body = QJsonDocument(QJsonObject{{QStringLiteral("path"), folder_id}, {QStringLiteral("limit"), 2000}}).toJson(QJsonDocument::Compact);
+            for (int page = 0; page < 500; ++page) {
+                auto r = http("POST", req, body);
+                if (!ok(r)) return *err = describe(r, "Dropbox folder"), std::nullopt;
+                const QJsonObject o = QJsonDocument::fromJson(r.body).object();
+                for (const auto& v : o.value(QStringLiteral("entries")).toArray()) {
+                    const QJsonObject e = v.toObject();
+                    const QString tag = e.value(QStringLiteral(".tag")).toString();
+                    if (tag != QLatin1String("file") && tag != QLatin1String("folder")) continue;
+                    DriveEntry d;
+                    d.id = e.value(QStringLiteral("path_display")).toString();
+                    d.name = e.value(QStringLiteral("name")).toString();
+                    d.is_folder = tag == QLatin1String("folder");
+                    d.size = static_cast<std::uint64_t>(e.value(QStringLiteral("size")).toDouble());
+                    d.modified = e.value(QStringLiteral("server_modified")).toString();
+                    out.push_back(std::move(d));
+                }
+                if (!o.value(QStringLiteral("has_more")).toBool()) break;
+                req.setUrl(QUrl(cfg.endpoints.api_base + QStringLiteral("/2/files/list_folder/continue")));
+                body = QJsonDocument(QJsonObject{{QStringLiteral("cursor"), o.value(QStringLiteral("cursor")).toString()}}).toJson(QJsonDocument::Compact);
+            }
+            break;
+        }
+        case DriveProvider::GoogleDrive: {
+            const QString parent = folder_id.isEmpty() ? QStringLiteral("root") : folder_id;
+            QString token_page;
+            for (int page = 0; page < 500; ++page) {
+                QUrl url(cfg.endpoints.api_base + QStringLiteral("/drive/v3/files"));
+                QUrlQuery q;
+                q.addQueryItem(QStringLiteral("q"), QStringLiteral("'%1' in parents and trashed = false").arg(parent));
+                q.addQueryItem(QStringLiteral("fields"), QStringLiteral("nextPageToken,files(id,name,mimeType,size,modifiedTime)"));
+                q.addQueryItem(QStringLiteral("pageSize"), QStringLiteral("1000"));
+                q.addQueryItem(QStringLiteral("orderBy"), QStringLiteral("folder,name"));
+                if (!token_page.isEmpty()) q.addQueryItem(QStringLiteral("pageToken"), token_page);
+                url.setQuery(q);
+                auto r = http("GET", authed(url, t), {});
+                if (!ok(r)) return *err = describe(r, "Google Drive folder"), std::nullopt;
+                const QJsonObject o = QJsonDocument::fromJson(r.body).object();
+                for (const auto& v : o.value(QStringLiteral("files")).toArray()) {
+                    const QJsonObject e = v.toObject();
+                    const QString mime = e.value(QStringLiteral("mimeType")).toString();
+                    const bool folder = mime == QLatin1String("application/vnd.google-apps.folder");
+                    if (!folder && mime.startsWith(QLatin1String("application/vnd.google-apps."))) continue;  // Docs/Sheets: nothing to download
+                    DriveEntry d;
+                    d.id = e.value(QStringLiteral("id")).toString();
+                    d.name = e.value(QStringLiteral("name")).toString();
+                    d.is_folder = folder;
+                    d.size = e.value(QStringLiteral("size")).toString().toULongLong();
+                    d.modified = e.value(QStringLiteral("modifiedTime")).toString();
+                    out.push_back(std::move(d));
+                }
+                token_page = o.value(QStringLiteral("nextPageToken")).toString();
+                if (token_page.isEmpty()) break;
+            }
+            break;
+        }
+        case DriveProvider::OneDrive: {
+            QUrl url(cfg.endpoints.api_base + (folder_id.isEmpty() ? QStringLiteral("/me/drive/root/children")
+                                                                   : QStringLiteral("/me/drive/items/%1/children").arg(folder_id)));
+            QUrlQuery q;
+            q.addQueryItem(QStringLiteral("$top"), QStringLiteral("999"));
+            q.addQueryItem(QStringLiteral("$select"), QStringLiteral("id,name,size,folder,file,lastModifiedDateTime"));
+            url.setQuery(q);
+            for (int page = 0; page < 500 && url.isValid(); ++page) {
+                auto r = http("GET", authed(url, t), {});
+                if (!ok(r)) return *err = describe(r, "OneDrive folder"), std::nullopt;
+                const QJsonObject o = QJsonDocument::fromJson(r.body).object();
+                for (const auto& v : o.value(QStringLiteral("value")).toArray()) {
+                    const QJsonObject e = v.toObject();
+                    const bool folder = e.contains(QStringLiteral("folder"));
+                    if (!folder && !e.contains(QStringLiteral("file"))) continue;  // OneNote packages etc.
+                    DriveEntry d;
+                    d.id = e.value(QStringLiteral("id")).toString();
+                    d.name = e.value(QStringLiteral("name")).toString();
+                    d.is_folder = folder;
+                    d.size = static_cast<std::uint64_t>(e.value(QStringLiteral("size")).toDouble());
+                    d.modified = e.value(QStringLiteral("lastModifiedDateTime")).toString();
+                    out.push_back(std::move(d));
+                }
+                const QString next = o.value(QStringLiteral("@odata.nextLink")).toString();
+                if (next.isEmpty()) break;
+                url = QUrl(next);
+            }
+            break;
+        }
+    }
+    std::stable_sort(out.begin(), out.end(), [](const DriveEntry& a, const DriveEntry& b) {
+        if (a.is_folder != b.is_folder) return a.is_folder;
+        return QString::compare(a.name, b.name, Qt::CaseInsensitive) < 0;
+    });
+    return out;
+}
+
+namespace {
+// Names coming from the cloud are untrusted: no separators, no "..", no reserved device names.
+QString safeLocalName(QString n) {
+    static const QString kBad = QStringLiteral("<>:\"/\\|?*");
+    for (QChar& c : n)
+        if (kBad.contains(c) || c.unicode() < 32) c = QLatin1Char('_');
+    while (n.endsWith(QLatin1Char('.')) || n.endsWith(QLatin1Char(' '))) n.chop(1);
+    if (n.isEmpty() || n == QLatin1String(".") || n == QLatin1String("..")) n = QStringLiteral("_");
+    static const QStringList kReserved = {QStringLiteral("CON"), QStringLiteral("PRN"), QStringLiteral("AUX"), QStringLiteral("NUL"),
+                                          QStringLiteral("COM1"), QStringLiteral("LPT1")};
+    if (kReserved.contains(n.section(QLatin1Char('.'), 0, 0).toUpper())) n.prepend(QLatin1Char('_'));
+    return n;
+}
+
+QString uniqueLocalPath(const QString& dir, const QString& name) {
+    QString p = QDir(dir).filePath(name);
+    const QFileInfo fi(name);
+    for (int n = 2; QFileInfo::exists(p) && n < 10000; ++n)
+        p = QDir(dir).filePath(QStringLiteral("%1 (%2)%3").arg(fi.completeBaseName()).arg(n).arg(fi.suffix().isEmpty() ? QString() : QStringLiteral(".") + fi.suffix()));
+    return p;
+}
+}  // namespace
+
+bool downloadDriveFile(const DriveAppConfig& cfg, DriveToken& t, const DriveEntry& file, const std::wstring& local_file,
+                       const DriveProgress& pr, std::string* err, std::uint64_t* done_bytes, std::uint64_t total) {
+    std::string local_err;
+    if (!err) err = &local_err;
+    if (!ensureFreshToken(cfg, t, err)) return false;
+    QNetworkRequest req;
+    QByteArray verb = "GET";
+    switch (cfg.provider) {
+        case DriveProvider::Dropbox:
+            req = authed(QUrl(cfg.endpoints.content_base + QStringLiteral("/2/files/download")), t);
+            verb = "POST";
+            req.setRawHeader("Dropbox-API-Arg", QJsonDocument(QJsonObject{{QStringLiteral("path"), file.id}}).toJson(QJsonDocument::Compact));
+            break;
+        case DriveProvider::GoogleDrive:
+            req = authed(QUrl(cfg.endpoints.api_base + QStringLiteral("/drive/v3/files/%1?alt=media").arg(file.id)), t);
+            break;
+        case DriveProvider::OneDrive:
+            req = authed(QUrl(cfg.endpoints.api_base + QStringLiteral("/me/drive/items/%1/content").arg(file.id)), t);
+            break;
+    }
+    const QString target = QString::fromStdWString(local_file);
+    QDir().mkpath(QFileInfo(target).absolutePath());
+    const QString tmp_path = target + QStringLiteral(".pt-download");
+    QFile tmp(tmp_path);
+    if (!tmp.open(QIODevice::WriteOnly | QIODevice::Truncate)) return *err = "Cannot write " + tmp_path.toStdString(), false;
+    std::uint64_t local_done = 0;
+    std::uint64_t& done = done_bytes ? *done_bytes : local_done;
+    const auto r = httpToFile(verb, req, tmp, pr, done, total ? total : file.size);
+    tmp.close();
+    if (!ok(r)) {
+        QFile::remove(tmp_path);
+        return *err = describe(r, ("Download of " + file.name.toStdString()).c_str()), false;
+    }
+    if (QFileInfo::exists(target) || !QFile::rename(tmp_path, target)) {
+        QFile::remove(tmp_path);
+        return *err = "Could not save " + target.toStdString() + " (a file with that name appeared).", false;
+    }
+    return true;
+}
+
+bool downloadDriveEntries(const DriveAppConfig& cfg, DriveToken& t, const std::vector<DriveEntry>& entries, const std::wstring& local_dir,
+                          const DriveProgress& pr, std::vector<std::wstring>* written, std::string* err) {
+    std::string local_err;
+    if (!err) err = &local_err;
+    // Expand folders first so the progress total is known.
+    struct Job {
+        DriveEntry file;
+        QString dir;
+    };
+    std::vector<Job> jobs;
+    std::uint64_t total = 0;
+    std::function<bool(const DriveEntry&, const QString&, int)> expand = [&](const DriveEntry& e, const QString& dir, int depth) -> bool {
+        if (pr.cancel && pr.cancel->load()) return *err = "Cancelled.", false;
+        if (!e.is_folder) {
+            jobs.push_back({e, dir});
+            total += e.size;
+            return true;
+        }
+        if (depth > 32) return true;
+        const QString sub = QDir(dir).filePath(safeLocalName(e.name));
+        auto children = listDriveFolder(cfg, t, e.id, err);
+        if (!children) return false;
+        QDir().mkpath(sub);
+        for (const auto& c : *children)
+            if (!expand(c, sub, depth + 1)) return false;
+        return true;
+    };
+    for (const auto& e : entries)
+        if (!expand(e, QString::fromStdWString(local_dir), 0)) return false;
+    std::uint64_t done = 0;
+    for (const auto& j : jobs) {
+        if (pr.cancel && pr.cancel->load()) return *err = "Cancelled.", false;
+        const QString path = uniqueLocalPath(j.dir, safeLocalName(j.file.name));
+        if (!downloadDriveFile(cfg, t, j.file, QDir::toNativeSeparators(path).toStdWString(), pr, err, &done, total)) return false;
+        if (written) written->push_back(QDir::toNativeSeparators(path).toStdWString());
+    }
+    return true;
+}
+
 const char* driveProviderName(DriveProvider p) noexcept {
     switch (p) {
         case DriveProvider::GoogleDrive: return "Google Drive";
@@ -260,11 +532,11 @@ DriveEndpoints defaultEndpoints(DriveProvider p) {
         case DriveProvider::GoogleDrive:
             return {QStringLiteral("https://accounts.google.com/o/oauth2/v2/auth"), QStringLiteral("https://oauth2.googleapis.com/token"),
                     QStringLiteral("https://www.googleapis.com"), QStringLiteral("https://www.googleapis.com"),
-                    QStringLiteral("https://www.googleapis.com/auth/drive.file openid email")};
+                    QStringLiteral("https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly openid email")};
         case DriveProvider::Dropbox:
             return {QStringLiteral("https://www.dropbox.com/oauth2/authorize"), QStringLiteral("https://api.dropboxapi.com/oauth2/token"),
                     QStringLiteral("https://api.dropboxapi.com"), QStringLiteral("https://content.dropboxapi.com"),
-                    QStringLiteral("files.content.write account_info.read")};
+                    QStringLiteral("files.content.write files.content.read files.metadata.read account_info.read")};
         case DriveProvider::OneDrive:
             return {QStringLiteral("https://login.microsoftonline.com/common/oauth2/v2.0/authorize"),
                     QStringLiteral("https://login.microsoftonline.com/common/oauth2/v2.0/token"), QStringLiteral("https://graph.microsoft.com/v1.0"),

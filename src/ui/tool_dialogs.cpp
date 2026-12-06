@@ -1,4 +1,5 @@
 #include "ui/tool_dialogs.hpp"
+#include <QFile>
 #include "platform/windows_platform.hpp"
 
 #include <QApplication>
@@ -538,15 +539,25 @@ void ValidationDialog::run() {
 }
 
 // ---------------------------------------------------------------- SpriteFramesDialog
-SpriteFramesDialog::SpriteFramesDialog(QSize image_size, QSize frame_guess, QString texture_res_path, QString default_out,
-                                       const ThemeTokens&, QWidget* parent)
-    : QDialog(parent), image_size_(image_size), texture_res_path_(std::move(texture_res_path)) {
-    setWindowTitle(QStringLiteral("Godot SpriteFrames"));
-    resize(620, 560);
+SpriteFramesDialog::SpriteFramesDialog(QSize image_size, QSize frame_guess, SheetAnimationTargets targets, const ThemeTokens&,
+                                       QWidget* parent)
+    : QDialog(parent), image_size_(image_size), targets_(std::move(targets)), texture_res_path_(targets_.godot_res_path) {
+    setWindowTitle(QStringLiteral("Sheet to Engine Animation"));
+    resize(660, 600);
     auto* root = new QVBoxLayout(this);
-    root->addWidget(heading(QStringLiteral("Export Godot SpriteFrames"), this));
-    root->addWidget(note(QStringLiteral("Creates a .tres you can drop onto an AnimatedSprite2D. Frames are numbered left to right, top to "
-                                        "bottom, starting at 0. Texture: %1").arg(texture_res_path_), this));
+    root->addWidget(heading(QStringLiteral("Export Animations from a Sprite Sheet"), this));
+    auto* trow = new QHBoxLayout();
+    trow->addWidget(new QLabel(QStringLiteral("For"), this));
+    target_ = new QComboBox(this);
+    target_->addItem(QStringLiteral("Godot · SpriteFrames (.tres)"));
+    target_->addItem(targets_.engines_allowed ? QStringLiteral("Unity · AnimationClips (.anim) + sliced sprites")
+                                              : QStringLiteral("Unity · AnimationClips  (Pro)"));
+    target_->addItem(targets_.engines_allowed ? QStringLiteral("Unreal · Paper2D sprite sheet (.paper2dsprites)")
+                                              : QStringLiteral("Unreal · Paper2D sprite sheet  (Pro)"));
+    trow->addWidget(target_, 1);
+    root->addLayout(trow);
+    auto* explain = note(QString(), this);
+    root->addWidget(explain);
     auto* grid = new QGridLayout();
     auto mk = [this](int v, int max) {
         auto* s = new QSpinBox(this);
@@ -587,7 +598,8 @@ SpriteFramesDialog::SpriteFramesDialog(QSize image_size, QSize frame_guess, QStr
     };
     auto update_info = [this]() {
         SpriteSheetLayout L{image_size_.width(), image_size_.height(), fw_->value(), fh_->value(), spacing_->value(), margin_->value()};
-        info_->setText(QStringLiteral("%1 columns × %2 rows = %3 frames").arg(L.columns()).arg(L.rows()).arg(L.columns() * L.rows()));
+        info_->setText(QStringLiteral("%1 columns × %2 rows = %3 frames, numbered left to right, top to bottom from 0")
+                           .arg(L.columns()).arg(L.rows()).arg(L.columns() * L.rows()));
     };
     for (QSpinBox* s : {fw_, fh_, spacing_, margin_}) connect(s, &QSpinBox::valueChanged, this, update_info);
     update_info();
@@ -607,39 +619,129 @@ SpriteFramesDialog::SpriteFramesDialog(QSize image_size, QSize frame_guess, QStr
     clip_btns->addStretch(1);
     root->addLayout(clip_btns);
     auto* out_row = new QHBoxLayout();
-    out_row->addWidget(new QLabel(QStringLiteral("Save as"), this));
-    out_ = new QLineEdit(default_out, this);
+    auto* out_lbl = new QLabel(QStringLiteral("Save as"), this);
+    out_row->addWidget(out_lbl);
+    out_ = new QLineEdit(targets_.godot_out, this);
     out_row->addWidget(out_, 1);
+    auto* browse = new QPushButton(QStringLiteral("Choose…"), this);
+    out_row->addWidget(browse);
     root->addLayout(out_row);
-    auto* save = new QPushButton(QStringLiteral("Write .tres"), this);
+    auto* save = new QPushButton(QStringLiteral("Write"), this);
     save->setProperty("variant", QStringLiteral("primary"));
     root->addWidget(save, 0, Qt::AlignRight);
+
+    const QString sheet_dir = QString::fromStdWString(std::filesystem::path(targets_.sheet_path).parent_path().wstring());
+    auto sync_target = [=, this](int t) {
+        if (t == 0) {
+            explain->setText(QStringLiteral("A .tres you can drop onto an AnimatedSprite2D. Texture: %1").arg(texture_res_path_));
+            out_lbl->setText(QStringLiteral("Save as"));
+            out_->setText(targets_.godot_out);
+            save->setText(QStringLiteral("Write .tres"));
+        } else if (t == 1) {
+            explain->setText(QStringLiteral("Slices the sheet into sprites in its .meta (Sprite Mode: Multiple, point filter, no compression) and writes "
+                                            "one AnimationClip per clip. Drag a clip onto a GameObject with a SpriteRenderer. If the sheet isn't in that "
+                                            "folder yet it is copied there; an existing .meta keeps its GUID."));
+            out_lbl->setText(QStringLiteral("Into folder"));
+            out_->setText(QString::fromStdWString(targets_.unity_dir.empty() ? std::filesystem::path(targets_.sheet_path).parent_path().wstring()
+                                                                             : targets_.unity_dir));
+            save->setText(QStringLiteral("Write for Unity"));
+        } else {
+            explain->setText(QStringLiteral("Writes a .paper2dsprites file next to the sheet. Import it into the Content Browser (Paper2D plugin on): "
+                                            "every frame becomes a Sprite named <clip>_00, _01…; select a clip's sprites and choose "
+                                            "“Create Flipbook”."));
+            out_lbl->setText(QStringLiteral("Into folder"));
+            out_->setText(QString::fromStdWString(targets_.unreal_dir.empty() ? std::filesystem::path(targets_.sheet_path).parent_path().wstring()
+                                                                              : targets_.unreal_dir));
+            save->setText(QStringLiteral("Write for Unreal"));
+        }
+        save->setEnabled(t == 0 || targets_.engines_allowed);
+    };
+    connect(target_, &QComboBox::currentIndexChanged, this, sync_target);
+    sync_target(0);
+    connect(browse, &QPushButton::clicked, this, [this, sheet_dir]() {
+        const QString d = target_->currentIndex() == 0
+                              ? QFileDialog::getSaveFileName(this, QStringLiteral("Save SpriteFrames"), out_->text(), QStringLiteral("Godot resource (*.tres)"))
+                              : QFileDialog::getExistingDirectory(this, QStringLiteral("Into folder"), out_->text().isEmpty() ? sheet_dir : out_->text());
+        if (!d.isEmpty()) out_->setText(QDir::toNativeSeparators(d));
+    });
     connect(save, &QPushButton::clicked, this, [this]() {
-        SpriteSheetLayout L{image_size_.width(), image_size_.height(), fw_->value(), fh_->value(), spacing_->value(), margin_->value()};
-        std::vector<SpriteClip> clips;
-        for (int r = 0; r < clips_->rowCount(); ++r) {
-            SpriteClip c;
-            c.name = clips_->item(r, 0) ? clips_->item(r, 0)->text().trimmed().toStdString() : "clip";
-            c.first_frame = clips_->item(r, 1) ? clips_->item(r, 1)->text().toInt() : 0;
-            c.frame_count = clips_->item(r, 2) ? clips_->item(r, 2)->text().toInt() : 1;
-            c.fps = clips_->item(r, 3) ? clips_->item(r, 3)->text().toDouble() : 8.0;
-            c.loop = clips_->item(r, 4) && clips_->item(r, 4)->checkState() == Qt::Checked;
-            if (c.fps <= 0) c.fps = 8.0;
-            clips.push_back(c);
-        }
-        std::string err;
+        if (write()) accept();
+    });
+}
+
+bool SpriteFramesDialog::write() {
+    SpriteSheetLayout L{image_size_.width(), image_size_.height(), fw_->value(), fh_->value(), spacing_->value(), margin_->value()};
+    std::vector<SpriteClip> clips;
+    for (int r = 0; r < clips_->rowCount(); ++r) {
+        SpriteClip c;
+        c.name = clips_->item(r, 0) ? clips_->item(r, 0)->text().trimmed().toStdString() : "clip";
+        c.first_frame = clips_->item(r, 1) ? clips_->item(r, 1)->text().toInt() : 0;
+        c.frame_count = clips_->item(r, 2) ? clips_->item(r, 2)->text().toInt() : 1;
+        c.fps = clips_->item(r, 3) ? clips_->item(r, 3)->text().toDouble() : 8.0;
+        c.loop = clips_->item(r, 4) && clips_->item(r, 4)->checkState() == Qt::Checked;
+        if (c.fps <= 0) c.fps = 8.0;
+        clips.push_back(c);
+    }
+    std::string err;
+    namespace fs = std::filesystem;
+    const int t = target_->currentIndex();
+    if (t == 0) {
         const std::string tres = godotSpriteFramesTres(texture_res_path_.toStdString(), L, clips, &err);
-        if (tres.empty()) {
+        if (tres.empty() || !platform::atomicWriteFile(QDir::toNativeSeparators(out_->text()).toStdWString(), tres, &err)) {
             info_->setText(QString::fromStdString(err));
-            return;
-        }
-        if (!platform::atomicWriteFile(QDir::toNativeSeparators(out_->text()).toStdWString(), tres, &err)) {
-            info_->setText(QString::fromStdString(err));
-            return;
+            return false;
         }
         written_ = out_->text();
-        accept();
-    });
+        return true;
+    }
+    // Unity / Unreal: the sheet has to sit in the chosen folder.
+    const fs::path dir(QDir::toNativeSeparators(out_->text().trimmed()).toStdWString());
+    const fs::path src(targets_.sheet_path);
+    std::error_code ec;
+    if (dir.empty() || !fs::is_directory(dir, ec)) {
+        info_->setText(QStringLiteral("Choose an existing folder."));
+        return false;
+    }
+    fs::path sheet = dir / src.filename();
+    if (!fs::equivalent(src.parent_path(), dir, ec)) {
+        if (!fs::exists(sheet, ec)) fs::copy_file(src, sheet, ec);
+        if (ec) {
+            info_->setText(QStringLiteral("Could not copy the sheet: %1").arg(QString::fromStdString(ec.message())));
+            return false;
+        }
+    }
+    if (t == 1) {
+        std::string existing;
+        {
+            QFile mf(QString::fromStdWString(sheet.wstring() + L".meta"));
+            if (mf.open(QIODevice::ReadOnly)) existing = mf.readAll().toStdString();
+        }
+        auto ex = unitySpriteSheetExport(sheet.stem().string(), L, clips, existing, 100, &err);
+        if (!ex) {
+            info_->setText(QString::fromStdString(err));
+            return false;
+        }
+        if (!platform::atomicWriteFile(sheet.wstring() + L".meta", ex->meta, &err)) {
+            info_->setText(QString::fromStdString(err));
+            return false;
+        }
+        for (const auto& [name, yaml] : ex->clips) {
+            if (!platform::atomicWriteFile((dir / platform::utf8ToWide(name)).wstring(), yaml, &err)) {
+                info_->setText(QString::fromStdString(err));
+                return false;
+            }
+        }
+        written_ = QString::fromStdWString(dir.wstring());
+        return true;
+    }
+    const std::string json = paper2dSpriteSheetJson(platform::wideToUtf8(sheet.filename().wstring()), L, clips, &err);
+    const fs::path out = dir / (sheet.stem().wstring() + L".paper2dsprites");
+    if (json.empty() || !platform::atomicWriteFile(out.wstring(), json, &err)) {
+        info_->setText(QString::fromStdString(err));
+        return false;
+    }
+    written_ = QString::fromStdWString(out.wstring());
+    return true;
 }
 
 }  // namespace iao::ui

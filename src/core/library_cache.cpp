@@ -132,7 +132,7 @@ bool LibraryCache::open(std::string* error_out) {
             // Disposable cache: an incompatible layout is simply rebuilt.
             ok = exec(db, "DROP TABLE IF EXISTS thumbs; DROP TABLE IF EXISTS meta;");
         }
-        ok = ok && exec(db, kSchema) && exec(db, "PRAGMA user_version = 1;");
+        ok = ok && exec(db, kSchema) && exec(db, ("PRAGMA user_version = " + std::to_string(kSchemaVersion) + ";").c_str());
         if (!ok) {
             if (error_out) *error_out = sqlite3_errmsg(db);
             sqlite3_close(db);

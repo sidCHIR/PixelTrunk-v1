@@ -126,17 +126,32 @@ private:
     QLabel* summary_ = nullptr;
 };
 
-// H2 — turn a sprite sheet into a Godot SpriteFrames resource with named clips.
+// H2 + engines — turn a sprite sheet into engine animations with named clips:
+//  * Godot: a SpriteFrames .tres for AnimatedSprite2D;
+//  * Unity: the sheet sliced into sprites (its .meta) and one AnimationClip .anim per clip;
+//  * Unreal: a Paper2D sprite sheet (.paper2dsprites) that imports as one Sprite per frame.
+struct SheetAnimationTargets {
+    std::wstring sheet_path;
+    QString godot_res_path;     // texture path inside Godot (res://…)
+    QString godot_out;          // .tres to write
+    std::wstring unity_dir;     // folder inside a Unity project's Assets (empty: next to the sheet)
+    std::wstring unreal_dir;    // folder inside an Unreal project's Content (empty: next to the sheet)
+    bool engines_allowed = true;  // Unity / Unreal targets are Pro
+};
+
 class SpriteFramesDialog : public QDialog {
     Q_OBJECT
 public:
-    SpriteFramesDialog(QSize image_size, QSize frame_guess, QString texture_res_path, QString default_out, const ThemeTokens& tokens,
+    SpriteFramesDialog(QSize image_size, QSize frame_guess, SheetAnimationTargets targets, const ThemeTokens& tokens,
                        QWidget* parent = nullptr);
     QString writtenPath() const { return written_; }
 
 private:
+    bool write();
     QSize image_size_;
+    SheetAnimationTargets targets_;
     QString texture_res_path_;
+    QComboBox* target_ = nullptr;
     QSpinBox* fw_ = nullptr;
     QSpinBox* fh_ = nullptr;
     QSpinBox* spacing_ = nullptr;

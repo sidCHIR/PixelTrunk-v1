@@ -37,6 +37,29 @@ private:
     QComboBox* license_ = nullptr;
     QPlainTextEdit* credit_ = nullptr;
     QPlainTextEdit* notes_ = nullptr;
+    QLineEdit* license_file_ = nullptr;
+};
+
+// Finds a licence file in a pack folder (LICENSE, License.txt, COPYING, *license*.pdf ...), top two levels.
+std::wstring findLicenseFile(const std::wstring& pack_root);
+
+// B1 exception: credits for one asset that differ from its pack. Empty fields fall back to the pack
+// (shown as placeholders). Returns the edited override; an empty one means "remove the exception".
+class AssetCreditDialog : public QDialog {
+    Q_OBJECT
+public:
+    AssetCreditDialog(const QString& asset_name, const AssetCreditOverride& initial, const ResolvedCredit& pack_values,
+                      QWidget* parent = nullptr);
+    AssetCreditOverride result() const;
+    static std::optional<AssetCreditOverride> edit(QWidget* parent, const QString& asset_name, const AssetCreditOverride& initial,
+                                                   const ResolvedCredit& pack_values);
+
+private:
+    AssetCreditOverride base_;
+    QLineEdit* creator_ = nullptr;
+    QLineEdit* license_ = nullptr;
+    QPlainTextEdit* credit_ = nullptr;
+    bool cleared_ = false;
 };
 
 struct LibraryHealthData {

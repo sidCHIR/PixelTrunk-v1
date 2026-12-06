@@ -1,4 +1,4 @@
-# Online backup: one-time app registration
+# Online drives (backup, browse, download, restore): one-time app registration
 
 PixelTrunk signs users in to Google Drive, Dropbox and OneDrive with OAuth 2.0 for desktop apps (browser sign-in,
 PKCE, loopback redirect). Each provider needs PixelTrunk registered once, by you as the publisher. Users never see
@@ -10,8 +10,10 @@ rather than in the public repository if you prefer.
 ## 1. Dropbox
 
 1. Go to <https://www.dropbox.com/developers/apps> → **Create app**.
-2. Choose **Scoped access** → **App folder** (PixelTrunk then only sees its own folder, *Apps/PixelTrunk*).
-3. **Permissions** tab: tick `files.content.write` and `account_info.read`, then **Submit**.
+2. Choose **Scoped access** → **Full Dropbox** (needed so users can browse and download their own asset packs;
+   choose **App folder** instead if you only want backups, and browsing will then only show *Apps/PixelTrunk*).
+3. **Permissions** tab: tick `files.content.write`, `files.content.read`, `files.metadata.read` and
+   `account_info.read`, then **Submit**.
 4. **Settings** tab → *OAuth 2* → *Redirect URIs*: add all three:
    `http://localhost:53682/`, `http://localhost:53683/`, `http://localhost:53684/`
 5. Copy the **App key** (no secret is needed; PKCE is used).
@@ -19,9 +21,13 @@ rather than in the public repository if you prefer.
 ## 2. Google Drive
 
 1. <https://console.cloud.google.com/> → create a project → **APIs & Services → Library** → enable **Google Drive API**.
-2. **OAuth consent screen**: External, app name *PixelTrunk*, add the scope `.../auth/drive.file` (PixelTrunk can only
-   see files it created). Add yourself as a test user while the app is in *Testing*; submit for verification before
-   public release (drive.file is a non-sensitive scope, so verification is light).
+2. **OAuth consent screen**: External, app name *PixelTrunk*, add the scopes `.../auth/drive.file` (backups) and
+   `.../auth/drive.readonly` (browsing and downloading the user's own files). Add yourself as a test user while the app
+   is in *Testing*.
+   **Important:** `drive.readonly` is a *restricted* scope. Up to 100 test users work right away; a public release
+   needs Google's verification for restricted scopes (a security assessment). If you don't want that, remove
+   `https://www.googleapis.com/auth/drive.readonly` from the scope in `src/core/online_drive.cpp`: backups keep working,
+   and browsing will only show what PixelTrunk uploaded.
 3. **Credentials → Create credentials → OAuth client ID → Application type: Desktop app**.
 4. Copy the **Client ID** and **Client secret** (for desktop apps Google treats the secret as non-confidential).
    Loopback redirects (`http://127.0.0.1:<any port>`) are allowed automatically.
@@ -57,6 +63,11 @@ or, without rebuilding, in `%LOCALAPPDATA%\PixelTrunk\cloud_apps.json`:
 ## How it behaves
 
 * *Actions → Online Backup*: sign in per provider, then **Back up here**.
+* *Actions → Browse Online Drive*: open folders in the signed-in drive, select files or folders and **Download into
+  Workspace** (into the folder that is open, keeping sub-folders; nothing local is ever overwritten). A folder that holds
+  a PixelTrunk backup (it has `manifest.json`) shows **Restore This Backup**: it is downloaded and the normal restore
+  runs.
+* Users who signed in with 2.1 should sign out and in again once, so the provider grants the new read permission.
 * The backup (manifest, tags/notes/credits database, optional Workspace files) is uploaded to
   `PixelTrunk Backups/<project>/<date-time>/`; files over 8 MB go up in chunks and survive slow connections.
 * Sign-in tokens are encrypted with Windows DPAPI for the current Windows user (`cloud_tokens.bin`) and refreshed

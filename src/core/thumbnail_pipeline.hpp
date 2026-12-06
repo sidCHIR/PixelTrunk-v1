@@ -116,6 +116,10 @@ struct ThumbnailDecodedItem {
 std::uint64_t computeDifferenceHash(const QImage& image);
 // Dominant colour of the opaque pixels as 0xRRGGBB; std::nullopt for fully transparent images.
 std::optional<std::uint32_t> computeDominantColor(const QImage& image);
+// Distinct opaque colours, capped at 255 (N7 palette search).
+std::uint32_t computePaletteSize(const QImage& image);
+// Dominant colour with the palette size in the top byte (see paletteSizeOf).
+std::optional<std::uint32_t> computeDominantColorPacked(const QImage& image);
 inline int hammingDistance64(std::uint64_t a, std::uint64_t b) noexcept {
     std::uint64_t x = a ^ b;
     int n = 0;

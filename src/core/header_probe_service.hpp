@@ -52,7 +52,13 @@ public:
     void setPersistentCache(LibraryCache* cache) noexcept { cache_.store(cache); }
 
     std::size_t pendingCount() const;
-    bool isIdle() const;
+    bool isIdle() const;   // nothing queued or running (a paused service with work queued is not idle)
+    // N14: pause / resume background indexing. Queued work is kept; workers finish their current file and wait.
+    void setPaused(bool paused);
+    // How many assets of `snapshot` still need their header read (what Resume would queue).
+    std::size_t countMissing(const IndexSnapshot& snapshot) const;
+    static bool needsProbe(const AssetEntry& a, bool have_cache);
+    bool isPaused() const;
 
 signals:
     // Emitted on the GUI thread, coalesced (~every 120 ms) while work is in progress.
@@ -70,6 +76,7 @@ private:
     std::size_t active_ = 0;
     std::uint64_t epoch_ = 0;
     bool stopping_ = false;
+    bool paused_ = false;
     std::vector<std::thread> workers_;
 
     std::mutex done_mutex_;

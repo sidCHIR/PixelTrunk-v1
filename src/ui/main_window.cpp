@@ -435,6 +435,75 @@ void MainWindow::buildUi() {
     op_progress_bar_->setVisible(false);
     slay->addWidget(op_progress_bar_, 0);
 
+    // N14: background indexing you can pause, stop and resume, and roots that went offline.
+    index_box_ = new QWidget(status_bar);
+    {
+        auto* il = new QHBoxLayout(index_box_);
+        il->setContentsMargins(0, 0, 0, 0);
+        il->setSpacing(4);
+        index_lbl_ = new QLabel(index_box_);
+        index_lbl_->setProperty("role", QStringLiteral("secondary"));
+        index_pause_btn_ = new QPushButton(QStringLiteral("Pause"), index_box_);
+        index_pause_btn_->setProperty("variant", QStringLiteral("ghost"));
+        index_pause_btn_->setToolTip(QStringLiteral("Pause reading file details in the background (results so far stay usable)"));
+        index_stop_btn_ = new QPushButton(QStringLiteral("Stop"), index_box_);
+        index_stop_btn_->setProperty("variant", QStringLiteral("ghost"));
+        index_stop_btn_->setToolTip(QStringLiteral("Stop indexing now; Resume picks up the files that are left"));
+        il->addWidget(index_lbl_);
+        il->addWidget(index_pause_btn_);
+        il->addWidget(index_stop_btn_);
+        connect(index_pause_btn_, &QPushButton::clicked, this, [this]() {
+            if (index_stopped_) {  // "Resume" after a stop: queue whatever is still unread
+                index_stopped_ = false;
+                header_probe_.setPaused(false);
+                if (scan_stopped_) {
+                    scan_stopped_ = false;
+                    requestAsyncProjectScan();
+                } else if (auto snap = asset_index_.snapshot()) {
+                    header_probe_.probeMissing(*snap);
+                }
+            } else {
+                header_probe_.setPaused(!header_probe_.isPaused());
+            }
+            syncIndexingStatus();
+        });
+        connect(index_stop_btn_, &QPushButton::clicked, this, [this]() {
+            if (scan_in_flight_) {  // the folder walk itself: cancel it; Resume starts a fresh scan
+                scan_cancel_flag_.store(true, std::memory_order_release);
+                joinScanThread();
+                scan_in_flight_ = false;
+                scan_stopped_ = true;
+            }
+            header_probe_.cancel();
+            header_probe_.setPaused(false);
+            index_stopped_ = true;
+            syncIndexingStatus();
+        });
+    }
+    index_box_->setVisible(false);
+    slay->addWidget(index_box_, 0);
+    offline_btn_ = new QPushButton(status_bar);
+    offline_btn_->setProperty("variant", QStringLiteral("ghost"));
+    offline_btn_->setVisible(false);
+    connect(offline_btn_, &QPushButton::clicked, this, &MainWindow::actionLibraryHealth);
+    slay->addWidget(offline_btn_, 0);
+    index_status_timer_.setInterval(400);
+    connect(&index_status_timer_, &QTimer::timeout, this, &MainWindow::syncIndexingStatus);
+    index_status_timer_.start();
+    offline_poll_timer_.setInterval(4000);
+    connect(&offline_poll_timer_, &QTimer::timeout, this, [this]() {
+        // A reconnected drive / share comes back on its own: rescan as soon as any offline root is reachable.
+        std::error_code ec;
+        for (const auto& r : offline_roots_) {
+            if (std::filesystem::is_directory(r, ec)) {
+                setStatusMessage(QStringLiteral("%1 is back — re-indexing.").arg(QString::fromStdWString(r)));
+                offline_poll_timer_.stop();
+                requestAsyncProjectScan();
+                return;
+            }
+        }
+    });
+
     tray_btn_ = new QPushButton(QStringLiteral("Tray (0)"), status_bar);
     tray_btn_->setProperty("variant", QStringLiteral("ghost"));
     tray_btn_->setToolTip(QStringLiteral("Selection tray: collect candidates across folders (Ctrl+T adds the selection)"));
@@ -729,6 +798,7 @@ void MainWindow::buildUi() {
     connect(grid_panel_, &AssetGridPanel::findSimilarRequested, this, &MainWindow::actionFindSimilar);
     connect(grid_panel_, &AssetGridPanel::copyReferenceRequested, this, &MainWindow::actionCopyReference);
     connect(grid_panel_, &AssetGridPanel::packInfoRequested, this, &MainWindow::actionEditPackInfoForAsset);
+    connect(grid_panel_, &AssetGridPanel::assetCreditsRequested, this, &MainWindow::actionEditAssetCredits);
     connect(grid_panel_, &AssetGridPanel::showOriginRequested, this, &MainWindow::actionShowOrigin);
     connect(grid_panel_, &AssetGridPanel::exportCreditsRequested, this, [this]() { actionExportCredits(); });
     connect(grid_panel_, &AssetGridPanel::favoriteToggleRequested, this, [this](AssetId id) {
@@ -961,15 +1031,101 @@ void MainWindow::revealAssetInLibrary(const std::wstring& path) {
     }
 }
 
+void MainWindow::syncIndexingStatus() {
+    if (index_box_ == nullptr) return;
+    const std::size_t left = header_probe_.pendingCount();
+    const bool paused = header_probe_.isPaused();
+    std::size_t unread = 0;
+    if (index_stopped_) {
+        if (auto snap = asset_index_.snapshot()) unread = header_probe_.countMissing(*snap);
+        if (unread == 0 && !scan_stopped_) index_stopped_ = false;
+    }
+    const bool show = scan_in_flight_ || left > 0 || paused || index_stopped_;
+    index_box_->setVisible(show);
+    if (!show) return;
+    if (index_stopped_) {
+        index_lbl_->setText(scan_stopped_ ? QStringLiteral("Scan stopped · library may be incomplete")
+                                          : QStringLiteral("Indexing stopped · %1 file(s) not read").arg(unread));
+        index_pause_btn_->setText(QStringLiteral("Resume"));
+        index_stop_btn_->setVisible(false);
+    } else if (paused) {
+        index_lbl_->setText(QStringLiteral("Indexing paused · %1 left").arg(left));
+        index_pause_btn_->setText(QStringLiteral("Resume"));
+        index_stop_btn_->setVisible(true);
+    } else {
+        index_lbl_->setText(scan_in_flight_ && left == 0 ? QStringLiteral("Scanning folders…") : QStringLiteral("Indexing · %1 left").arg(left));
+        index_pause_btn_->setText(QStringLiteral("Pause"));
+        index_stop_btn_->setVisible(true);
+    }
+}
+
+void MainWindow::syncOfflineRoots() {
+    offline_roots_.clear();
+    if (auto snap = asset_index_.snapshot()) {
+        for (const auto& f : snap->folders)
+            if (f.is_root && !f.available) offline_roots_.push_back(f.path);
+    }
+    if (offline_roots_.empty()) {
+        offline_btn_->setVisible(false);
+        offline_poll_timer_.stop();
+        return;
+    }
+    offline_btn_->setText(QStringLiteral("⚠ %1 folder(s) offline").arg(offline_roots_.size()));
+    QStringList lines;
+    for (const auto& r : offline_roots_) lines << QString::fromStdWString(r);
+    offline_btn_->setToolTip(QStringLiteral("Not reachable (drive unplugged, network share or cloud app offline):\n%1\n\n"
+                                            "Tags, notes and credits are kept. PixelTrunk re-indexes them automatically when they come back.")
+                                 .arg(lines.join(QLatin1Char('\n'))));
+    offline_btn_->setVisible(true);
+    if (!offline_poll_timer_.isActive()) offline_poll_timer_.start();
+}
+
+void MainWindow::actionExportProfiles() {
+    const ProjectEntry* p = registry_.active();
+    if (!p) return;
+    if (!export_profiles_) export_profiles_ = std::make_unique<ExportProfileStore>((std::filesystem::path(data_dir_) / L"export_profiles.json").wstring());
+    const auto selected = grid_panel_->selectedAssets();
+    const auto& source = !selected.empty() ? selected : grid_model_->visibleAssetsCopy();
+    const auto snap = asset_index_.snapshot();
+    if (!snap) return;
+    std::vector<const AssetEntry*> assets;
+    for (const auto& a : source) {
+        if (const AssetEntry* e = snap->findAsset(a.id)) assets.push_back(e);
+    }
+    const std::wstring ws_root = snap->findFolder(snap->workspace_root_id) ? snap->findFolder(snap->workspace_root_id)->path : std::wstring{};
+    auto relFolder = [this, ws_root](const AssetEntry& a) -> std::wstring {
+        const std::wstring root = a.scope == ScopeKind::Source ? sourceRootOf(a.path) : ws_root;
+        const std::wstring parent = std::filesystem::path(a.path).parent_path().wstring();
+        if (root.empty() || !platform::isSubpathOrEqual(parent, root) || parent.size() <= root.size()) return {};
+        std::wstring rel = parent.substr(root.size());
+        while (!rel.empty() && rel.front() == L'\\') rel.erase(rel.begin());
+        return rel;
+    };
+    const std::string pid = p->id;
+    ExportProfilesDialog dlg(export_profiles_->profilesFor(pid), assets.size(),
+                             [this, assets, relFolder, snap, pid](const ExportProfile& prof, bool dry) {
+                                 auto rep = runExportProfile(prof, assets, relFolder, dry);
+                                 if (!dry) {
+                                     std::vector<std::wstring> ex;
+                                     for (const auto& w : rep.writes)
+                                         if (w.status != ProfileWrite::Status::Skipped && w.status != ProfileWrite::Status::Failed) ex.push_back(w.source);
+                                     metadata_repo_.recordRecent(pid, RecentKind::Exported, ex);
+                                     setStatusMessage(QString::fromStdString(rep.summary()));
+                                 }
+                                 return rep;
+                             },
+                             this);
+    dlg.exec();
+    export_profiles_->setProfiles(pid, dlg.profiles());
+    std::string err;
+    if (!export_profiles_->save(&err)) setStatusMessage(QStringLiteral("Could not save export profiles: %1").arg(QString::fromStdString(err)));
+}
+
 void MainWindow::actionExport() {
     const ProjectEntry* p = registry_.active();
     const auto selected = grid_panel_->selectedAssets();
     const auto& source = !selected.empty() ? selected : grid_model_->visibleAssetsCopy();
     if (source.empty()) return;
-    ExportDialog dlg(source.size(), QString::fromStdWString(std::filesystem::path(p ? p->workspace : std::wstring()).parent_path().wstring()),
-                     p ? QString::fromStdString(p->name) : QString(), tokens_, this);
-    if (dlg.exec() != QDialog::Accepted) return;
-    ExportOptions o = dlg.options();
     const auto snap = asset_index_.snapshot();
     const std::wstring ws_root = snap && snap->findFolder(snap->workspace_root_id) ? snap->findFolder(snap->workspace_root_id)->path : std::wstring{};
     std::vector<ExportItem> items;
@@ -987,11 +1143,17 @@ void MainWindow::actionExport() {
             if (const AssetEntry* e = snap->findAsset(a.id)) credit_assets.push_back(e);
         }
     }
+    ExportDialog dlg(source.size(), QString::fromStdWString(std::filesystem::path(p ? p->workspace : std::wstring()).parent_path().wstring()),
+                     p ? QString::fromStdString(p->name) : QString(), tokens_, this);
+    dlg.setItems(items);
+    if (dlg.exec() != QDialog::Accepted) return;
+    ExportOptions o = dlg.options();
     if (dlg.includeCredits() && p) {
         std::vector<std::wstring> roots;
         for (const auto& s2 : p->sources) roots.push_back(platform::canonicalPath(s2, false).value_or(s2));
         o.credits_markdown = CreditsBuilder::build(credit_assets, roots, metadata_repo_.getAssetOriginsMap(p->id), metadata_repo_.listSourcePacks(p->id),
-                                                   CreditsFormat::Markdown, p->name, platform::currentUtcIso8601().substr(0, 10)).text;
+                                                   CreditsFormat::Markdown, p->name, platform::currentUtcIso8601().substr(0, 10),
+                                                   metadata_repo_.getAssetCreditOverrides(p->id)).text;
     }
     OperationCoordinator::TaskSpec spec;
     spec.operation_type = "export";
@@ -1015,6 +1177,8 @@ void MainWindow::bindShortcuts() {
     connect(mini_sc, &QShortcut::activated, this, [this]() { if (requirePro(ProFeature::FloatingBrowser)) floating_->toggle(); });
     auto* export_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+X")), this);
     connect(export_sc, &QShortcut::activated, this, &MainWindow::actionExport);
+    auto* profiles_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+X")), this);
+    connect(profiles_sc, &QShortcut::activated, this, &MainWindow::actionExportProfiles);
     auto* tray_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+T")), this);
     connect(tray_sc, &QShortcut::activated, this, [this]() { runTool(QStringLiteral("tray_add")); });
     auto* send_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+E")), this);
@@ -1223,7 +1387,11 @@ void MainWindow::requestAsyncProjectScan(
     joinScanThread();
     scan_cancel_flag_.store(false, std::memory_order_release);
     scan_in_flight_ = true;
-    if (trigger == ScanTrigger::Explicit) rescan_pending_ = false;  // the explicit scan sees those changes
+    if (trigger == ScanTrigger::Explicit) {
+        rescan_pending_ = false;  // the explicit scan sees those changes
+        scan_stopped_ = false;    // and an explicit scan is the user resuming
+        index_stopped_ = false;
+    }
 
     // Watcher-triggered scans re-list only what changed; explicit scans and overflows rescan everything.
     std::vector<std::wstring> changed_paths;
@@ -1354,7 +1522,8 @@ void MainWindow::onScanPublished(
     syncAllPresentations(
         select_paths_after.empty() ? grid_panel_->selectedAssetIds() : std::vector<AssetId>{},
         select_paths_after);
-    header_probe_.probeMissing(*asset_index_.snapshot());
+    if (!index_stopped_) header_probe_.probeMissing(*asset_index_.snapshot());
+    syncOfflineRoots();
 
     // Make indexing gaps visible instead of silently "missing" folders. An incremental pass only saw the
     // folders it re-listed, so its findings are merged into (not substituted for) the last full report.
@@ -2041,10 +2210,11 @@ void MainWindow::showMissingCredits() {
     for (const auto& s : p->sources) roots.push_back(platform::canonicalPath(s, false).value_or(s));
     const auto origins = metadata_repo_.getAssetOriginsMap(p->id);
     const auto packs = metadata_repo_.listSourcePacks(p->id);
+    const auto overrides = metadata_repo_.getAssetCreditOverrides(p->id);
     std::vector<std::wstring> missing;
     for (const auto& a : snap->assets) {
         if (a.scope != ScopeKind::Workspace) continue;
-        if (CreditsBuilder::creditLineFor(a, roots, origins, packs).empty()) missing.push_back(a.path);
+        if (CreditsBuilder::creditLineFor(a, roots, origins, packs, overrides).empty()) missing.push_back(a.path);
     }
     showPathSet(missing, "Missing credits");
 }
@@ -2178,9 +2348,23 @@ void MainWindow::runTool(const QString& id) {
             dlg.exec();
         } else {
             const QSize guess(std::min(img.width(), img.height()), std::min(img.width(), img.height()));
-            const QString out = QString::fromStdWString(std::filesystem::path(a.path).replace_extension(L".tres").wstring());
-            SpriteFramesDialog dlg(img.size(), guess, res_path, out, tokens_, this);
-            if (dlg.exec() == QDialog::Accepted) setStatusMessage(QStringLiteral("SpriteFrames written: %1").arg(dlg.writtenPath()));
+            SheetAnimationTargets tg;
+            tg.sheet_path = a.path;
+            tg.godot_res_path = res_path;
+            tg.godot_out = QString::fromStdWString(std::filesystem::path(a.path).replace_extension(L".tres").wstring());
+            tg.engines_allowed = isPro();
+            if (p) {
+                // Default to the linked Unity / Unreal project's import folder (or the sheet's own folder if it is inside it).
+                for (const auto& l : engine_links_.linksFor(p->id)) {
+                    std::wstring dir = platform::isSubpathOrEqual(a.path, l.project_root)
+                                           ? std::filesystem::path(a.path).parent_path().wstring()
+                                           : (std::filesystem::path(l.project_root) / l.import_subdir).wstring();
+                    if (l.kind == EngineKind::Unity && (tg.unity_dir.empty() || l.is_default)) tg.unity_dir = dir;
+                    if (l.kind == EngineKind::Unreal && (tg.unreal_dir.empty() || l.is_default)) tg.unreal_dir = dir;
+                }
+            }
+            SpriteFramesDialog dlg(img.size(), guess, tg, tokens_, this);
+            if (dlg.exec() == QDialog::Accepted) setStatusMessage(QStringLiteral("Animation written: %1").arg(dlg.writtenPath()));
         }
     } else if (id == QStringLiteral("validate")) {
         const auto snap = asset_index_.snapshot();
@@ -2550,8 +2734,9 @@ void MainWindow::actionOpenInEditor(bool choose) {
                             : QStringLiteral("Couldn't start %1.").arg(exe));
 }
 
-void MainWindow::actionRestoreFromBackup() {
-    const QString dir = QFileDialog::getExistingDirectory(this, QStringLiteral("Choose a backup folder (it contains manifest.json)"));
+void MainWindow::actionRestoreFromBackup(const QString& preset_dir) {
+    const QString dir = !preset_dir.isEmpty() ? preset_dir
+                                              : QFileDialog::getExistingDirectory(this, QStringLiteral("Choose a backup folder (it contains manifest.json)"));
     if (dir.isEmpty()) return;
     const BackupManifest m = readBackupManifest(QDir::toNativeSeparators(dir).toStdWString());
     if (!m.ok) {
@@ -2650,11 +2835,12 @@ void MainWindow::actionReleaseAudit() {
             used_names.insert(platform::caseFold(platform::utf8ToWide(slash == std::string::npos ? res : res.substr(slash + 1))));
         }
     }
+    const auto credit_overrides = metadata_repo_.getAssetCreditOverrides(p->id);
     std::vector<QStringList> rows;
     int issues = 0;
     for (const auto& a : snap->assets) {
         if (a.scope != ScopeKind::Workspace) continue;
-        const bool credited = !CreditsBuilder::creditLineFor(a, roots, origins, packs).empty();
+        const bool credited = !CreditsBuilder::creditLineFor(a, roots, origins, packs, credit_overrides).empty();
         QString changed = QStringLiteral("—");
         if (auto o = origins.find(a.path_cf); o != origins.end()) {
             std::error_code ec;
@@ -2838,6 +3024,80 @@ void MainWindow::actionOnlineBackup() {
             } else if (!cancel->load()) {
                 NoticeDialog::showNotice(self, QStringLiteral("Online backup"), QString::fromStdString(err), self->tokens_);
             }
+        }, Qt::QueuedConnection);
+    });
+    connect(t, &QThread::finished, t, &QObject::deleteLater);
+    t->start();
+}
+
+void MainWindow::actionBrowseOnlineDrive() {
+    if (!requirePro(ProFeature::OnlineBackup)) return;
+    const ProjectEntry* p = registry_.active();
+    if (!p) return;
+    CloudBrowserDialog dlg(loadDriveAppConfigs(data_dir_), data_dir_ + L"\\cloud_tokens.bin", tokens_, this);
+    if (dlg.exec() != QDialog::Accepted || dlg.action() == CloudBrowserDialog::Action::None || !dlg.provider()) return;
+    const DriveProvider provider = *dlg.provider();
+    const DriveAppConfig cfg = dlg.config(provider);
+    auto token = std::make_shared<DriveToken>(dlg.tokenFor(provider));
+    const std::wstring tokens_file = data_dir_ + L"\\cloud_tokens.bin";
+    const bool restore = dlg.action() == CloudBrowserDialog::Action::Restore;
+    const std::vector<DriveEntry> entries = dlg.chosen();
+
+    // Where the files go: the folder open in the Workspace (or its root); a restore stages in a temp folder first.
+    std::wstring target;
+    if (restore) {
+        target = data_dir_ + L"\\tmp\\cloud_restore\\" + safeBackupFolderName(dlg.backupName().toStdString());
+        std::error_code ec;
+        std::filesystem::remove_all(target, ec);
+        std::filesystem::create_directories(target, ec);
+    } else {
+        target = p->workspace;
+        if (auto snap = asset_index_.snapshot()) {
+            if (const FolderEntry* f = snap->findFolder(current_folder_id_); f && f->scope == ScopeKind::Workspace && f->available) target = f->path;
+        }
+    }
+    auto* progress = new QProgressDialog(QStringLiteral("Downloading…"), QStringLiteral("Cancel"), 0, 1000, this);
+    progress->setWindowTitle(QStringLiteral("Download from %1").arg(QString::fromLatin1(driveProviderName(provider))));
+    progress->setWindowModality(Qt::WindowModal);
+    progress->setMinimumDuration(0);
+    progress->setAutoClose(false);
+    progress->setAutoReset(false);
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    connect(progress, &QProgressDialog::canceled, this, [cancel]() { cancel->store(true); });
+    QPointer<MainWindow> self(this);
+    QPointer<QProgressDialog> pd(progress);
+    QThread* t = QThread::create([self, pd, cfg, token, tokens_file, provider, cancel, target, entries, restore, pid = p->id]() {
+        DriveProgress prog;
+        prog.cancel = cancel.get();
+        prog.onProgress = [pd](std::uint64_t done, std::uint64_t total, const QString& current) {
+            QMetaObject::invokeMethod(qApp, [pd, done, total, current]() {
+                if (!pd) return;
+                pd->setLabelText(QStringLiteral("Downloading %1  (%2 of %3)").arg(QFileInfo(current).fileName().remove(QStringLiteral(".pt-download")),
+                    QString::fromStdString(formatByteSize(done)), QString::fromStdString(formatByteSize(total))));
+                pd->setValue(total ? static_cast<int>(done * 1000 / total) : 0);
+            }, Qt::QueuedConnection);
+        };
+        std::vector<std::wstring> written;
+        std::string err;
+        const bool ok = downloadDriveEntries(cfg, *token, entries, target, prog, &written, &err);
+        auto all = loadDriveTokens(tokens_file);
+        all[provider] = *token;
+        saveDriveTokens(tokens_file, all);
+        QMetaObject::invokeMethod(qApp, [self, pd, ok, err, written, target, restore, cancel, pid]() {
+            if (pd) pd->deleteLater();
+            if (!self) return;
+            if (!ok) {
+                if (!cancel->load()) NoticeDialog::showNotice(self, QStringLiteral("Online drive"), QString::fromStdString(err), self->tokens_);
+                if (!written.empty() && !restore) self->requestAsyncProjectScan(written);  // keep what did arrive
+                return;
+            }
+            if (restore) {
+                self->actionRestoreFromBackup(QString::fromStdWString(target));
+                return;
+            }
+            self->metadata_repo_.recordRecent(pid, RecentKind::Imported, written);
+            self->setStatusMessage(QStringLiteral("Downloaded %1 file(s) into %2.").arg(written.size()).arg(QString::fromStdWString(target)));
+            self->requestAsyncProjectScan(written);
         }, Qt::QueuedConnection);
     });
     connect(t, &QThread::finished, t, &QObject::deleteLater);
@@ -4068,6 +4328,7 @@ void MainWindow::showActionsDropdown() {
     connect(a_dup, &QAction::triggered, this, &MainWindow::actionScanDuplicates);
 
     m.addAction(QStringLiteral("Export Selection (Folder or ZIP)...\tCtrl+Shift+X"), this, &MainWindow::actionExport);
+    m.addAction(QStringLiteral("Export Profiles...\tCtrl+Alt+X"), this, &MainWindow::actionExportProfiles)->setEnabled(p != nullptr);
     QAction* a_csv = m.addAction(QStringLiteral("Export Current View to CSV..."));
     a_csv->setEnabled(grid_model_->rowCount() > 0);
     connect(a_csv, &QAction::triggered, this, &MainWindow::actionExportCsv);
@@ -4100,6 +4361,8 @@ void MainWindow::showActionsDropdown() {
 
     m.addAction(isPro() ? QStringLiteral("Online Backup (Google Drive, Dropbox, OneDrive)...") : QStringLiteral("Online Backup...  (Pro)"), this,
                 &MainWindow::actionOnlineBackup)->setEnabled(p != nullptr);
+    m.addAction(isPro() ? QStringLiteral("Browse Online Drive (Download, Restore)...") : QStringLiteral("Browse Online Drive...  (Pro)"), this,
+                &MainWindow::actionBrowseOnlineDrive)->setEnabled(p != nullptr);
     QAction* a_cloud = m.addAction(QStringLiteral("Back up Project to Cloud or Folder..."));
     a_cloud->setEnabled(p != nullptr);
     connect(a_cloud, &QAction::triggered, this, &MainWindow::actionBackupToCloud);
@@ -4374,7 +4637,7 @@ QString MainWindow::referenceTextFor(const AssetEntry& a, int kind) const {
             for (const auto& s : p->sources) roots.push_back(platform::canonicalPath(s, false).value_or(s));
             auto& repo = const_cast<MetadataRepository&>(metadata_repo_);
             return QString::fromStdString(CreditsBuilder::creditLineFor(a, roots, repo.getAssetOriginsMap(p->id),
-                                                                        repo.listSourcePacks(p->id)));
+                                                                        repo.listSourcePacks(p->id), repo.getAssetCreditOverrides(p->id)));
         }
         case 4: {
             // Original Source file a Workspace copy came from (B6); Source assets are their own original.
@@ -4429,6 +4692,29 @@ void MainWindow::actionEditPackInfoForAsset(AssetId asset_id) {
     const AssetEntry* a = grid_model_->assetById(asset_id);
     if (!a) return;
     actionEditPackInfo(sourceRootOf(a->path));
+}
+
+void MainWindow::actionEditAssetCredits(AssetId asset_id) {
+    const ProjectEntry* p = registry_.active();
+    const AssetEntry* a = grid_model_->assetById(asset_id);
+    if (!p || !a) return;
+    std::vector<std::wstring> roots;
+    for (const auto& s : p->sources) roots.push_back(platform::canonicalPath(s, false).value_or(s));
+    // Placeholders show what the pack alone gives this asset.
+    const ResolvedCredit pack_only = CreditsBuilder::resolve(*a, roots, metadata_repo_.getAssetOriginsMap(p->id), metadata_repo_.listSourcePacks(p->id));
+    AssetCreditOverride cur = metadata_repo_.getAssetCreditOverride(p->id, a->path).value_or(AssetCreditOverride{});
+    cur.asset_path = a->path;
+    auto edited = AssetCreditDialog::edit(this, QString::fromStdWString(a->name), cur, pack_only);
+    if (!edited) return;
+    edited->asset_path = a->path;
+    std::string err;
+    if (!metadata_repo_.setAssetCreditOverride(p->id, *edited, &err)) {
+        NoticeDialog::showNotice(this, QStringLiteral("Credits"), QString::fromStdString(err), tokens_);
+        return;
+    }
+    setStatusMessage(edited->empty() ? QStringLiteral("%1 uses its pack's credits again.").arg(QString::fromStdWString(a->name))
+                                     : QStringLiteral("Saved credits for %1.").arg(QString::fromStdWString(a->name)));
+
 }
 
 void MainWindow::actionShowOrigin(AssetId asset_id) {
@@ -4496,7 +4782,7 @@ void MainWindow::actionExportCredits(const std::wstring& output_path) {
     for (const auto& s : p->sources) roots.push_back(platform::canonicalPath(s, false).value_or(s));
     const auto report = CreditsBuilder::build(assets, roots, metadata_repo_.getAssetOriginsMap(p->id),
                                               metadata_repo_.listSourcePacks(p->id), fmt, p->name,
-                                              platform::currentUtcIso8601().substr(0, 10));
+                                              platform::currentUtcIso8601().substr(0, 10), metadata_repo_.getAssetCreditOverrides(p->id));
     std::string err;
     if (!platform::atomicWriteFile(out_path, report.text, &err)) {
         NoticeDialog::showNotice(this, QStringLiteral("Export Credits"), QString::fromStdString(err), tokens_);

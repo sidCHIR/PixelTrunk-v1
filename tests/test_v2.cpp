@@ -414,7 +414,7 @@ private slots:
         QTemporaryDir tmp;
         MetadataRepository repo(base(tmp) + L"\\meta");
         const std::string pid = "p1";
-        QCOMPARE(repo.schemaVersion(pid), 4);
+        QCOMPARE(repo.schemaVersion(pid), MetadataRepository::kCurrentSchemaVersion);
         const std::wstring a = L"C:\\ws\\hero.png", b = L"C:\\ws\\slime.png";
         QVERIFY(repo.setNote(pid, a, "Outline disappears on SNOW"));
         auto meta = repo.getProjectAssetMetadataMap(pid);

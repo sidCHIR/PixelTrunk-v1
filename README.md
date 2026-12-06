@@ -13,11 +13,21 @@ PixelTrunk is a native Windows desktop application built with C++20, Qt 6 Widget
 - **PixelTrunk Free:** asset organization, the Workbench UI, 3D model and audio previews, extra game formats (PSD,
   Aseprite, DDS, QOI, SVG, TIFF, ICO), importing, and exporting to a folder or ZIP.
 - **PixelTrunk Pro** (the advanced workflow tool): everything in Free, plus Godot, Unity and Unreal integration, direct
-  importing into engine projects, the floating mini browser, drag-and-drop onto engines and collections, engine sync
-  and online backup to Google Drive, Dropbox or OneDrive.
+  importing into engine projects, Unity AnimationClips and Unreal Paper2D sheets, the floating mini browser,
+  drag-and-drop onto engines and collections, engine sync, and online drives (backup, browse, download, restore).
 
 Build either with `-DPIXELTRUNK_EDITION=FREE` or `-DPIXELTRUNK_EDITION=PRO`. Online backup needs your own app
 registrations: see [docs/ONLINE_BACKUP_SETUP.md](docs/ONLINE_BACKUP_SETUP.md).
+
+## New in v2.2
+
+- **Credits:** licence file per pack, and per-asset credit exceptions.
+- **Quick Look:** scrub slider, gap/margin and play-once for sprite sheets.
+- **Search:** `colors<=16` finds small-palette art.
+- **Export:** profiles that route assets to several folders in one go, and a preview of every export.
+- **Indexing:** pause, stop and resume; offline folders are flagged and re-indexed when they return.
+- **Pro:** browse Google Drive, Dropbox and OneDrive, download into the Workspace, restore backups from the cloud;
+  Unity AnimationClips and Unreal Paper2D sprite sheets from a sprite sheet.
 
 ## New in v2.1
 

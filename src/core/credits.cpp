@@ -63,20 +63,64 @@ std::wstring CreditsBuilder::resolveSourceRoot(
     return rootContaining(it->second.source_path);
 }
 
+namespace {
+// The effective record for one asset: its pack with the override's non-empty fields on top.
+SourcePackInfo effectiveInfo(const SourcePackInfo* pack, const std::wstring& root, const AssetCreditOverride* ov) {
+    SourcePackInfo e = pack ? *pack : SourcePackInfo{};
+    e.root = root;
+    if (ov != nullptr) {
+        if (!ov->creator.empty()) e.creator = ov->creator;
+        if (!ov->license.empty()) e.license = ov->license;
+        if (!ov->credit_line.empty()) e.credit_line = ov->credit_line;
+    }
+    return e;
+}
+
+const AssetCreditOverride* findOverride(const CreditOverrideMap& overrides, const AssetEntry& a) {
+    const auto it = overrides.find(a.path_cf);
+    return (it == overrides.end() || it->second.empty()) ? nullptr : &it->second;
+}
+}  // namespace
+
+ResolvedCredit CreditsBuilder::resolve(
+    const AssetEntry& asset,
+    const std::vector<std::wstring>& source_roots,
+    const std::unordered_map<std::wstring, AssetOrigin>& origins_by_path_cf,
+    const std::vector<SourcePackInfo>& packs,
+    const CreditOverrideMap& overrides) {
+    const std::wstring root = resolveSourceRoot(asset, source_roots, origins_by_path_cf);
+    const SourcePackInfo* p = root.empty() ? nullptr : findPack(packs, root);
+    const AssetCreditOverride* ov = findOverride(overrides, asset);
+    const SourcePackInfo e = effectiveInfo(p, root, ov);
+    ResolvedCredit r;
+    r.pack_name = !e.pack_name.empty() ? e.pack_name : (root.empty() ? std::string() : leafName(root));
+    r.creator = e.creator;
+    r.license = e.license;
+    r.credit_line = e.credit_line;
+    r.url = e.url;
+    r.license_file = e.license_file;
+    r.from_override = ov != nullptr;
+    return r;
+}
+
 std::string CreditsBuilder::creditLineFor(
     const AssetEntry& asset,
     const std::vector<std::wstring>& source_roots,
     const std::unordered_map<std::wstring, AssetOrigin>& origins_by_path_cf,
-    const std::vector<SourcePackInfo>& packs) {
-    const std::wstring root = resolveSourceRoot(asset, source_roots, origins_by_path_cf);
-    if (root.empty()) return {};
-    const SourcePackInfo* p = findPack(packs, root);
-    if (p == nullptr) return {};
-    if (!p->credit_line.empty()) return p->credit_line;
-    std::string line = p->pack_name.empty() ? leafName(root) : p->pack_name;
-    if (!p->creator.empty()) line += " by " + p->creator;
-    if (!p->license.empty()) line += " (" + p->license + ")";
-    if (!p->url.empty()) line += " - " + p->url;
+    const std::vector<SourcePackInfo>& packs,
+    const CreditOverrideMap& overrides) {
+    const ResolvedCredit r = resolve(asset, source_roots, origins_by_path_cf, packs, overrides);
+    if (!r.credit_line.empty()) return r.credit_line;
+    if (r.pack_name.empty() && r.creator.empty()) return {};
+    if (!r.from_override) {
+        // Unchanged v2 behaviour: nothing recorded for the pack means no credit line.
+        const std::wstring root = resolveSourceRoot(asset, source_roots, origins_by_path_cf);
+        if (root.empty() || findPack(packs, root) == nullptr) return {};
+    }
+    std::string line = r.pack_name.empty() ? leafName(asset.path) : r.pack_name;
+    if (!r.creator.empty()) line += " by " + r.creator;
+    if (!r.license.empty()) line += " (" + r.license + ")";
+    if (!r.url.empty()) line += " - " + r.url;
     return line;
 }
 
@@ -87,22 +131,40 @@ CreditsReport CreditsBuilder::build(
     const std::vector<SourcePackInfo>& packs,
     CreditsFormat format,
     const std::string& project_name,
-    const std::string& generated_at_iso) {
+    const std::string& generated_at_iso,
+    const CreditOverrideMap& overrides) {
     CreditsReport rep;
     rep.asset_count = assets.size();
 
-    // root_cf -> (root, asset names)
-    std::map<std::wstring, std::pair<std::wstring, std::vector<std::string>>> groups;
+    // Group key: the Source root, plus the override's fields for assets that carry an exception.
+    struct Group {
+        std::wstring root;
+        SourcePackInfo info;
+        bool has_pack = false;
+        std::vector<std::string> names;
+    };
+    std::map<std::wstring, Group> groups;
     for (const AssetEntry* a : assets) {
         if (a == nullptr) continue;
         const std::wstring root = resolveSourceRoot(*a, source_roots, origins_by_path_cf);
-        if (root.empty()) {
+        const AssetCreditOverride* ov = findOverride(overrides, *a);
+        if (root.empty() && ov == nullptr) {
             if (a->scope == ScopeKind::Workspace) rep.unknown_origin.push_back(a->path);
             continue;
         }
-        auto& g = groups[platform::caseFold(root)];
-        g.first = root;
-        g.second.push_back(a->name_utf8.empty() ? leafName(a->path) : a->name_utf8);
+        std::wstring key = platform::caseFold(root);
+        if (ov != nullptr) {
+            key += L"\x01" + platform::utf8ToWide(ov->creator + "\x01" + ov->license + "\x01" + ov->credit_line);
+        }
+        auto& g = groups[key];
+        if (g.names.empty()) {
+            const SourcePackInfo* p = root.empty() ? nullptr : findPack(packs, root);
+            g.root = root;
+            g.info = effectiveInfo(p, root, ov);
+            g.has_pack = p != nullptr || ov != nullptr;
+            if (g.info.pack_name.empty() && root.empty()) g.info.pack_name = "Individual credits";
+        }
+        g.names.push_back(a->name_utf8.empty() ? leafName(a->path) : a->name_utf8);
     }
 
     std::string out;
@@ -118,18 +180,18 @@ CreditsReport CreditsBuilder::build(
                generated_at_iso + "\n\n";
     }
 
-    for (auto& [root_cf, g] : groups) {
-        const std::wstring& root = g.first;
-        auto& names = g.second;
+    for (auto& [group_key, g] : groups) {
+        const std::wstring& root = g.root;
+        auto& names = g.names;
         std::sort(names.begin(), names.end(), [](const std::string& x, const std::string& y) {
             return makeNaturalSortKey(platform::caseFoldUtf8(x)) < makeNaturalSortKey(platform::caseFoldUtf8(y));
         });
         names.erase(std::unique(names.begin(), names.end()), names.end());
-        const SourcePackInfo* p = findPack(packs, root);
+        const SourcePackInfo* p = g.has_pack ? &g.info : nullptr;
         const std::string pack_name = (p != nullptr && !p->pack_name.empty()) ? p->pack_name : leafName(root);
         if (hasLicenseInfo(p)) {
             rep.attributed_count += names.size();
-        } else {
+        } else if (std::find(rep.packs_missing_info.begin(), rep.packs_missing_info.end(), root) == rep.packs_missing_info.end()) {
             rep.packs_missing_info.push_back(root);
         }
 
@@ -154,6 +216,7 @@ CreditsReport CreditsBuilder::build(
             field("License", p->license);
             field("Version", p->version);
             field("Source", p->url);
+            if (!p->license_file.empty()) field("License file", leafName(p->license_file));
         }
         if (p && !p->credit_line.empty()) {
             out += md ? "\n> " + p->credit_line + "\n" : "Credit: " + p->credit_line + "\n";

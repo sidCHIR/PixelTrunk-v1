@@ -48,7 +48,7 @@ struct CachedThumbnail {
 class LibraryCache {
 public:
     static constexpr std::uint64_t kDefaultMaxThumbBytes = 512ULL * 1024ULL * 1024ULL;
-    static constexpr int kSchemaVersion = 1;
+    static constexpr int kSchemaVersion = 2;  // 2: palette size packed into dominant_rgb
 
     explicit LibraryCache(std::wstring db_path, std::uint64_t max_thumb_bytes = kDefaultMaxThumbBytes);
     ~LibraryCache();

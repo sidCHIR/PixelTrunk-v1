@@ -3,6 +3,7 @@
 #include "core/engine_link.hpp"
 #include "core/engine_sync.hpp"
 #include "core/edition.hpp"
+#include "core/export_profiles.hpp"
 #include <map>
 #include <memory>
 #include <QTimer>
@@ -127,10 +128,14 @@ public:
     void refreshEngines();
     void runTool(const QString& id);
     void actionOpenInEditor(bool choose_editor);
-    void actionRestoreFromBackup();
+    void actionRestoreFromBackup(const QString& preset_dir = {});
+    void actionBrowseOnlineDrive();
     void updateOriginInfo();
     void actionReleaseAudit();
     void actionExport();
+    void actionExportProfiles();
+    void syncIndexingStatus();
+    void syncOfflineRoots();
     EngineSyncStore& engineSync(const std::string& project_id);
     void runEngineSync(bool interactive, bool quiet_if_nothing);
     void showSyncStatus();
@@ -188,6 +193,7 @@ public:
     void actionCopyReference(int kind);  // 0 full, 1 project-relative, 2 Godot res://, 3 credit line
     void actionEditPackInfo(const std::wstring& source_root);
     void actionEditPackInfoForAsset(AssetId asset_id);
+    void actionEditAssetCredits(AssetId asset_id);
     void actionShowOrigin(AssetId asset_id);
     void actionExportCredits(const std::wstring& output_path = {});  // empty: ask with a save dialog
     void actionLibraryHealth();
@@ -299,6 +305,17 @@ private:
     FloatingBrowser* floating_ = nullptr;
     bool hotkey_registered_ = false;
     std::map<std::string, std::unique_ptr<EngineSyncStore>> sync_stores_;
+    std::unique_ptr<ExportProfileStore> export_profiles_;
+    QWidget* index_box_ = nullptr;
+    QLabel* index_lbl_ = nullptr;
+    QPushButton* index_pause_btn_ = nullptr;
+    QPushButton* index_stop_btn_ = nullptr;
+    QPushButton* offline_btn_ = nullptr;
+    QTimer index_status_timer_;
+    QTimer offline_poll_timer_;
+    bool index_stopped_ = false;
+    bool scan_stopped_ = false;
+    std::vector<std::wstring> offline_roots_;
     bool sync_running_ = false;
     QTimer auto_sync_timer_;
     static constexpr int kMiniBrowserHotkeyId = 0xB10;

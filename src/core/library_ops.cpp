@@ -250,104 +250,141 @@ std::vector<CrossProjectHit> searchAcrossProjects(const std::vector<CrossProject
 }
 
 // ---------------------------------------------------------------- export
-OperationOutcome exportAssets(const std::vector<ExportItem>& items0, const ExportOptions& o, const EngineProgressSink* progress) {
-    OperationOutcome out;
-    std::vector<ExportItem> items = items0;
-    std::vector<std::string> missing;
+ExportPlan planExport(const std::vector<ExportItem>& items0, const ExportOptions& o) {
+    ExportPlan plan;
+    struct Item {
+        ExportItem item;
+        bool dependency = false;
+    };
+    std::vector<Item> items;
+    for (const auto& i : items0) items.push_back({i, false});
     if (o.include_dependencies) {
         std::set<std::wstring> have;
-        for (const auto& i : items) have.insert(platform::caseFold(i.source));
+        for (const auto& i : items) have.insert(platform::caseFold(i.item.source));
         const std::size_t n = items.size();
         for (std::size_t k = 0; k < n; ++k) {
-            const auto deps = findDependencies(items[k].source);
-            for (const auto& m : deps.missing) missing.push_back(m);
-            const fs::path base = fs::path(items[k].source).parent_path();
+            const auto deps = findDependencies(items[k].item.source);
+            for (const auto& m : deps.missing) plan.missing.push_back(m);
+            const fs::path base = fs::path(items[k].item.source).parent_path();
             for (const auto& d : deps.found) {
                 if (!have.insert(platform::caseFold(d)).second) continue;
                 std::error_code ec;
                 const auto rel = fs::relative(fs::path(d).parent_path(), base, ec);
-                ExportItem e{d, items[k].relative_folder};
+                ExportItem e{d, items[k].item.relative_folder};
                 if (!ec && !rel.empty() && rel != L".") e.relative_folder = (fs::path(e.relative_folder) / rel).lexically_normal().wstring();
-                items.push_back(e);
+                items.push_back({e, true});
             }
         }
     }
-    if (progress && progress->onStartRunning) progress->onStartRunning(static_cast<std::int64_t>(items.size()), 0);
+    std::set<std::wstring> used_names;
+    for (const auto& [it, dependency] : items) {
+        ExportPlanEntry e;
+        e.source = it.source;
+        e.dependency = dependency;
+        const fs::path src(it.source);
+        std::wstring leaf = src.filename().wstring();
+        const ImageFormat fmt = parseImageFormat(src.extension().wstring().substr(src.extension().empty() ? 0 : 1));
+        if (o.convert_to_png && fmt != ImageFormat::Unknown && fmt != ImageFormat::PNG && !isNonImageFormat(fmt)) {
+            e.converts = true;
+            leaf = src.stem().wstring() + L".png";
+        }
+        fs::path rel = o.keep_folders && !it.relative_folder.empty() ? fs::path(it.relative_folder) / leaf : fs::path(leaf);
+        std::wstring key = platform::caseFold(rel.wstring());
+        auto bump = [&](int n) {
+            return rel.parent_path() / (fs::path(leaf).stem().wstring() + L" (" + std::to_wstring(n) + L")" + fs::path(leaf).extension().wstring());
+        };
+        const fs::path wanted = rel;
+        std::error_code ec;
+        for (int n = 2; n < 10000; ++n) {
+            const bool clash_inside = used_names.contains(key);
+            const bool clash_on_disk = !o.as_zip && fs::exists(fs::path(o.destination) / rel, ec);
+            if (!clash_inside && !clash_on_disk) break;
+            rel = bump(n);
+            key = platform::caseFold(rel.wstring());
+        }
+        e.renamed = rel != wanted;
+        used_names.insert(key);
+        e.relative_target = rel.wstring();
+        std::error_code sec;
+        const auto sz = fs::file_size(src, sec);
+        if (!sec) plan.bytes += sz;
+        plan.entries.push_back(std::move(e));
+    }
+    return plan;
+}
+
+OperationOutcome exportAssets(const std::vector<ExportItem>& items0, const ExportOptions& o, const EngineProgressSink* progress) {
+    OperationOutcome out;
+    const ExportPlan plan = planExport(items0, o);
+    if (progress && progress->onStartRunning) progress->onStartRunning(static_cast<std::int64_t>(plan.entries.size()), 0);
 
     mz_zip_archive zip{};
     if (o.as_zip && !mz_zip_writer_init_heap(&zip, 0, 0)) {
         out.message = "Could not start the ZIP file.";
         return out;
     }
-    std::set<std::wstring> used_names;
     std::size_t done = 0;
-    for (const auto& it : items) {
+    for (const auto& e : plan.entries) {
         if (progress && progress->isCancelled && progress->isCancelled()) {
             out.cancelled = true;
             break;
         }
-        const fs::path src(it.source);
-        std::wstring leaf = src.filename().wstring();
+        const fs::path src(e.source);
         QByteArray converted;
-        const ImageFormat fmt = parseImageFormat(src.extension().wstring().substr(src.extension().empty() ? 0 : 1));
-        if (o.convert_to_png && fmt != ImageFormat::Unknown && fmt != ImageFormat::PNG && !isNonImageFormat(fmt)) {
-            QImage img = isExtraImageFormat(fmt) ? decodeExtraImage(it.source, fmt, 4096) : QImage(QString::fromStdWString(it.source));
-            if (!img.isNull()) {
-                QBuffer b(&converted);
-                b.open(QIODevice::WriteOnly);
-                img.save(&b, "PNG");
-                leaf = src.stem().wstring() + L".png";
+        if (e.converts) {
+            const ImageFormat fmt = parseImageFormat(src.extension().wstring().substr(src.extension().empty() ? 0 : 1));
+            QImage img = isExtraImageFormat(fmt) ? decodeExtraImage(e.source, fmt, 4096) : QImage(QString::fromStdWString(e.source));
+            if (img.isNull()) {
+                out.failed.push_back({e.source, "could not be converted to PNG"});
+                continue;
             }
+            QBuffer b(&converted);
+            b.open(QIODevice::WriteOnly);
+            img.save(&b, "PNG");
         }
-        fs::path rel = o.keep_folders && !it.relative_folder.empty() ? fs::path(it.relative_folder) / leaf : fs::path(leaf);
-        // unique names inside the export
-        std::wstring key = platform::caseFold(rel.wstring());
-        for (int n = 2; used_names.contains(key) && n < 10000; ++n) {
-            rel = rel.parent_path() / (fs::path(leaf).stem().wstring() + L" (" + std::to_wstring(n) + L")" + fs::path(leaf).extension().wstring());
-            key = platform::caseFold(rel.wstring());
-        }
-        used_names.insert(key);
         std::error_code ec;
         if (o.as_zip) {
             QByteArray bytes = converted;
             if (bytes.isEmpty()) {
-                QFile f(QString::fromStdWString(platform::toExtendedPath(it.source)));
+                QFile f(QString::fromStdWString(platform::toExtendedPath(e.source)));
                 if (!f.open(QIODevice::ReadOnly)) {
-                    out.failed.push_back({it.source, "cannot read"});
+                    out.failed.push_back({e.source, "cannot read"});
                     continue;
                 }
                 bytes = f.readAll();
             }
-            std::wstring zname = rel.wstring();
+            std::wstring zname = e.relative_target;
             std::replace(zname.begin(), zname.end(), L'\\', L'/');
             const std::string zn = platform::wideToUtf8(zname);
             if (!mz_zip_writer_add_mem(&zip, zn.c_str(), bytes.constData(), static_cast<size_t>(bytes.size()), MZ_DEFAULT_COMPRESSION)) {
-                out.failed.push_back({it.source, "could not add to the ZIP"});
+                out.failed.push_back({e.source, "could not add to the ZIP"});
                 continue;
             }
             out.bytes_transferred += static_cast<std::uint64_t>(bytes.size());
         } else {
-            fs::path dst = fs::path(o.destination) / rel;
+            fs::path dst = fs::path(o.destination) / e.relative_target;
+            // The plan already avoided existing files; something may have appeared since, so check again.
+            const fs::path leaf = dst.filename();
             for (int n = 2; fs::exists(dst, ec) && n < 10000; ++n)
-                dst = dst.parent_path() / (fs::path(leaf).stem().wstring() + L" (" + std::to_wstring(n) + L")" + fs::path(leaf).extension().wstring());
+                dst = dst.parent_path() / (leaf.stem().wstring() + L" (" + std::to_wstring(n) + L")" + leaf.extension().wstring());
             fs::create_directories(dst.parent_path(), ec);
             std::string err;
             if (!converted.isEmpty()) {
                 if (!platform::atomicWriteFile(dst.wstring(), std::string_view(converted.constData(), static_cast<std::size_t>(converted.size())), &err)) {
-                    out.failed.push_back({it.source, err});
+                    out.failed.push_back({e.source, err});
                     continue;
                 }
             } else {
                 fs::copy_file(src, dst, fs::copy_options::none, ec);
                 if (ec) {
-                    out.failed.push_back({it.source, ec.message()});
+                    out.failed.push_back({e.source, ec.message()});
                     continue;
                 }
             }
-            out.completed.push_back({it.source, dst.wstring()});
+            out.completed.push_back({e.source, dst.wstring()});
         }
         ++done;
-        if (progress && progress->onAdvance) progress->onAdvance(1, 0, 0, 0, platform::wideToUtf8(leaf));
+        if (progress && progress->onAdvance) progress->onAdvance(1, 0, 0, 0, platform::wideToUtf8(fs::path(e.relative_target).filename().wstring()));
     }
     if (!o.credits_markdown.empty()) {
         if (o.as_zip) {
@@ -370,7 +407,7 @@ OperationOutcome exportAssets(const std::vector<ExportItem>& items0, const Expor
     }
     out.ok = out.failed.empty() && !out.cancelled;
     out.message = "Exported " + std::to_string(done) + " file(s)" + (o.as_zip ? " into the ZIP." : ".");
-    if (!missing.empty()) out.message += " " + std::to_string(missing.size()) + " referenced file(s) were missing.";
+    if (!plan.missing.empty()) out.message += " " + std::to_string(plan.missing.size()) + " referenced file(s) were missing.";
     if (!out.failed.empty()) out.message += " " + std::to_string(out.failed.size()) + " failed.";
     return out;
 }

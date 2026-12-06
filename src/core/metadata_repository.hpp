@@ -25,11 +25,30 @@ struct SourcePackInfo {
     std::string credit_line;      // exact attribution text required by the license
     std::string notes;
     std::string updated_at;
+    std::wstring license_file;    // v5: path of the pack's licence file (LICENSE.txt, License.pdf ...)
 
     bool empty() const noexcept {
         return pack_name.empty() && creator.empty() && version.empty() && url.empty() && license.empty() &&
-               credit_line.empty() && notes.empty();
+               credit_line.empty() && notes.empty() && license_file.empty();
     }
+};
+
+// v5: per-asset exception to the pack's licence record (B1). Empty fields fall back to the pack.
+struct AssetCreditOverride {
+    std::wstring asset_path;
+    std::string creator;
+    std::string license;
+    std::string credit_line;
+    std::string updated_at;
+    bool empty() const noexcept { return creator.empty() && license.empty() && credit_line.empty(); }
+};
+
+// What an asset's credits resolve to after applying an override on top of its pack.
+struct ResolvedCredit {
+    std::string pack_name, creator, license, credit_line, url;
+    std::wstring license_file;
+    bool from_override = false;   // at least one field came from the asset's own override
+    bool known() const noexcept { return !creator.empty() && !license.empty(); }
 };
 
 // Provenance of a Workspace file: where it was copied from (B2). Follows renames/moves via rekeying.
@@ -62,7 +81,7 @@ struct TagUsage {
 
 class MetadataRepository {
 public:
-    static constexpr int kCurrentSchemaVersion = 4;
+    static constexpr int kCurrentSchemaVersion = 5;
 
     explicit MetadataRepository(std::wstring metadata_dir = {});
     ~MetadataRepository();
@@ -198,6 +217,13 @@ public:
                                                 std::string* error_out = nullptr);
     bool upsertSourcePack(std::string_view project_id, const SourcePackInfo& info, std::string* error_out = nullptr);
 
+    // Per-asset credit exceptions (schema v5). An empty override deletes the row.
+    bool setAssetCreditOverride(std::string_view project_id, const AssetCreditOverride& ov, std::string* error_out = nullptr);
+    std::optional<AssetCreditOverride> getAssetCreditOverride(std::string_view project_id, std::wstring_view asset_path,
+                                                              std::string* error_out = nullptr);
+    std::unordered_map<std::wstring, AssetCreditOverride> getAssetCreditOverrides(std::string_view project_id,
+                                                                                  std::string* error_out = nullptr);
+
     // Workspace provenance (schema v3)
     bool recordAssetOrigins(std::string_view project_id, const std::vector<AssetOrigin>& origins,
                             std::string* error_out = nullptr);
@@ -230,6 +256,7 @@ private:
     static bool migrateToV2(sqlite3* db, std::string* error_out);
     static bool migrateToV3(sqlite3* db, std::string* error_out);
     static bool migrateToV4(sqlite3* db, std::string* error_out);
+    static bool migrateToV5(sqlite3* db, std::string* error_out);
     static bool rekeyAssetPathInTx(sqlite3* db, const std::string& old_utf8, const std::string& new_utf8, std::string* error_out);
     static std::wstring normalizeDbAssetPath(std::wstring_view raw_path);
 

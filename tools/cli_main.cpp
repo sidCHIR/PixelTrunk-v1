@@ -192,7 +192,7 @@ int main(int argc, char* argv[]) {
         const std::wstring lower = platform::caseFold(wpath(outp));
         const CreditsFormat fmt = lower.ends_with(L".csv") ? CreditsFormat::Csv : lower.ends_with(L".txt") ? CreditsFormat::PlainText : CreditsFormat::Markdown;
         const auto rep = CreditsBuilder::build(ptrs, p->sources, repo.getAssetOriginsMap(p->id), repo.listSourcePacks(p->id), fmt, p->name,
-                                               platform::currentUtcIso8601().substr(0, 10));
+                                               platform::currentUtcIso8601().substr(0, 10), repo.getAssetCreditOverrides(p->id));
         std::string err;
         if (!platform::atomicWriteFile(wpath(outp), rep.text, &err)) return fail(QString::fromStdString(err));
         out(QStringLiteral("Credits for %1 asset(s), %2 attributed, %3 unknown.").arg(rep.asset_count).arg(rep.attributed_count).arg(rep.unknown_origin.size()));

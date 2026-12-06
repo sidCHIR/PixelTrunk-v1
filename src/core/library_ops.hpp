@@ -85,6 +85,23 @@ struct ExportOptions {
     std::string credits_markdown;    // written as CREDITS.md when not empty
 };
 
+// H4: what an export would write, before anything is written — every file with its place in the destination,
+// whether it is a dependency pulled in by a model or scene, whether it is converted or renamed to avoid a clash,
+// and the referenced files that could not be found.
+struct ExportPlanEntry {
+    std::wstring source;
+    std::wstring relative_target;  // inside the destination folder or ZIP
+    bool dependency = false;
+    bool converts = false;
+    bool renamed = false;          // " (2)" added because the name was taken
+};
+struct ExportPlan {
+    std::vector<ExportPlanEntry> entries;
+    std::vector<std::string> missing;
+    std::uint64_t bytes = 0;
+};
+ExportPlan planExport(const std::vector<ExportItem>& items, const ExportOptions& opts);
+
 // Copies (or zips) a selection, never overwriting existing files in a folder export.
 OperationOutcome exportAssets(const std::vector<ExportItem>& items, const ExportOptions& opts, const EngineProgressSink* progress = nullptr);
 

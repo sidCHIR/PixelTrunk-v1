@@ -20,6 +20,8 @@ class QComboBox;
 class QPushButton;
 class QSpinBox;
 class QToolButton;
+class QSlider;
+class QCheckBox;
 
 namespace iao::ui {
 
@@ -64,6 +66,9 @@ public:
     void setFps(int fps);
     int frameCount() const noexcept { return static_cast<int>(frames_.size()); }
     int currentFrame() const noexcept { return frame_; }
+    void setFrame(int index);           // N1 scrub: jump to a frame (keeps play state)
+    void setLoop(bool loop) { loop_ = loop; }
+    bool loops() const noexcept { return loop_; }
     const QImage& currentImage() const;
 
 signals:
@@ -87,6 +92,7 @@ private:
     int zoom_ = 0;
     int fps_ = 8;
     bool playing_ = false;
+    bool loop_ = true;
     Background bg_ = Background::Checker;
     QColor custom_bg_ = QColor(40, 60, 40);
     QImage scene_;
@@ -168,6 +174,10 @@ private:
     QSpinBox* spin_fw_ = nullptr;
     QSpinBox* spin_fh_ = nullptr;
     QSpinBox* spin_fps_ = nullptr;
+    QSpinBox* spin_gap_ = nullptr;
+    QSpinBox* spin_margin_ = nullptr;
+    QCheckBox* chk_loop_ = nullptr;
+    QSlider* scrub_ = nullptr;
     QLabel* frame_lbl_ = nullptr;
     QWidget* sheet_bar_ = nullptr;
 };

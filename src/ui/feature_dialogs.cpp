@@ -1,4 +1,7 @@
 #include "ui/feature_dialogs.hpp"
+
+#include <QDesktopServices>
+#include <QUrl>
 #include <QListWidget>
 #include <QFileDialog>
 #include <QDir>
@@ -67,6 +70,29 @@ PackInfoDialog::PackInfoDialog(const SourcePackInfo& initial, const ThemeTokens&
     form->addRow(QStringLiteral("URL"), url_);
     form->addRow(QStringLiteral("License"), license_);
     form->addRow(QStringLiteral("Credit line"), credit_);
+    {
+        std::wstring lf = initial.license_file;
+        if (lf.empty()) lf = findLicenseFile(initial.root);  // suggest one the first time
+        license_file_ = new QLineEdit(QString::fromStdWString(lf), this);
+        license_file_->setPlaceholderText(QStringLiteral("LICENSE.txt in the pack (optional)"));
+        auto* row = new QWidget(this);
+        auto* h = new QHBoxLayout(row);
+        h->setContentsMargins(0, 0, 0, 0);
+        h->addWidget(license_file_, 1);
+        auto* browse = new QPushButton(QStringLiteral("Browse…"), row);
+        auto* open = new QPushButton(QStringLiteral("Open"), row);
+        h->addWidget(browse);
+        h->addWidget(open);
+        connect(browse, &QPushButton::clicked, this, [this, root_dir = QString::fromStdWString(initial.root)]() {
+            const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Licence file"), root_dir);
+            if (!f.isEmpty()) license_file_->setText(QDir::toNativeSeparators(f));
+        });
+        connect(open, &QPushButton::clicked, this, [this]() {
+            if (!license_file_->text().trimmed().isEmpty())
+                QDesktopServices::openUrl(QUrl::fromLocalFile(license_file_->text().trimmed()));
+        });
+        form->addRow(QStringLiteral("Licence file"), row);
+    }
     form->addRow(QStringLiteral("Notes"), notes_);
     root->addLayout(form);
 
@@ -86,7 +112,94 @@ SourcePackInfo PackInfoDialog::result() const {
     r.license = license_->currentText().trimmed().toStdString();
     r.credit_line = credit_->toPlainText().trimmed().toStdString();
     r.notes = notes_->toPlainText().trimmed().toStdString();
+    r.license_file = QDir::toNativeSeparators(license_file_->text().trimmed()).toStdWString();
     return r;
+}
+
+std::wstring findLicenseFile(const std::wstring& pack_root) {
+    if (pack_root.empty()) return {};
+    const QDir root(QString::fromStdWString(pack_root));
+    if (!root.exists()) return {};
+    auto score = [](const QString& name) {
+        const QString n = name.toLower();
+        if (n == QStringLiteral("license") || n == QStringLiteral("licence") || n.startsWith(QStringLiteral("license.")) ||
+            n.startsWith(QStringLiteral("licence."))) return 3;
+        if (n.startsWith(QStringLiteral("copying"))) return 2;
+        if (n.contains(QStringLiteral("license")) || n.contains(QStringLiteral("licence"))) return 1;
+        return 0;
+    };
+    QString best;
+    int best_score = 0;
+    auto consider = [&](const QDir& d) {
+        for (const QFileInfo& fi : d.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name)) {
+            const int sc = score(fi.fileName());
+            if (sc > best_score) best_score = sc, best = fi.absoluteFilePath();
+        }
+    };
+    consider(root);
+    if (best_score < 3) {
+        for (const QFileInfo& sub : root.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name)) consider(QDir(sub.absoluteFilePath()));
+    }
+    return best.isEmpty() ? std::wstring() : QDir::toNativeSeparators(best).toStdWString();
+}
+
+AssetCreditDialog::AssetCreditDialog(const QString& asset_name, const AssetCreditOverride& initial, const ResolvedCredit& pack,
+                                     QWidget* parent)
+    : QDialog(parent), base_(initial) {
+    setWindowTitle(QStringLiteral("Credits for This Asset"));
+    setModal(true);
+    setMinimumWidth(500);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(18, 18, 18, 14);
+    root->setSpacing(12);
+    auto* intro = new QLabel(QStringLiteral("<b>%1</b><br>Fill in only what differs from the pack%2. Empty fields use the pack's values.")
+                                 .arg(asset_name.toHtmlEscaped(),
+                                      pack.pack_name.empty() ? QString() : QStringLiteral(" (%1)").arg(QString::fromStdString(pack.pack_name).toHtmlEscaped())),
+                             this);
+    intro->setWordWrap(true);
+    root->addWidget(intro);
+    auto* form = new QFormLayout();
+    creator_ = new QLineEdit(QString::fromStdString(initial.creator), this);
+    creator_->setPlaceholderText(pack.creator.empty() ? QStringLiteral("Unknown") : QString::fromStdString(pack.creator));
+    license_ = new QLineEdit(QString::fromStdString(initial.license), this);
+    license_->setPlaceholderText(pack.license.empty() ? QStringLiteral("Unknown") : QString::fromStdString(pack.license));
+    credit_ = new QPlainTextEdit(QString::fromStdString(initial.credit_line), this);
+    credit_->setPlaceholderText(pack.credit_line.empty() ? QStringLiteral("Exact attribution text") : QString::fromStdString(pack.credit_line));
+    credit_->setFixedHeight(64);
+    form->addRow(QStringLiteral("Creator"), creator_);
+    form->addRow(QStringLiteral("License"), license_);
+    form->addRow(QStringLiteral("Credit line"), credit_);
+    root->addLayout(form);
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
+    if (!initial.empty()) {
+        auto* clear = buttons->addButton(QStringLiteral("Use Pack Credits"), QDialogButtonBox::ResetRole);
+        connect(clear, &QPushButton::clicked, this, [this]() {
+            cleared_ = true;
+            accept();
+        });
+    }
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    root->addWidget(buttons);
+}
+
+AssetCreditOverride AssetCreditDialog::result() const {
+    AssetCreditOverride r = base_;
+    if (cleared_) {
+        r.creator.clear(), r.license.clear(), r.credit_line.clear();
+        return r;
+    }
+    r.creator = creator_->text().trimmed().toStdString();
+    r.license = license_->text().trimmed().toStdString();
+    r.credit_line = credit_->toPlainText().trimmed().toStdString();
+    return r;
+}
+
+std::optional<AssetCreditOverride> AssetCreditDialog::edit(QWidget* parent, const QString& asset_name, const AssetCreditOverride& initial,
+                                                           const ResolvedCredit& pack_values) {
+    AssetCreditDialog dlg(asset_name, initial, pack_values, parent);
+    if (dlg.exec() != QDialog::Accepted) return std::nullopt;
+    return dlg.result();
 }
 
 std::optional<SourcePackInfo> PackInfoDialog::edit(QWidget* parent, const SourcePackInfo& initial, const ThemeTokens& tokens) {

@@ -128,6 +128,7 @@ signals:
     // kind: 0 full path, 1 project-relative path, 2 Godot res:// path, 3 credit line
     void copyReferenceRequested(int kind);
     void packInfoRequested(iao::AssetId asset_id);
+    void assetCreditsRequested(iao::AssetId asset_id);
     void showOriginRequested(iao::AssetId asset_id);
     void exportCreditsRequested();
     void sendToEngineRequested(int engine_index);

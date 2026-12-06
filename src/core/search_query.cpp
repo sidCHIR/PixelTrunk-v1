@@ -113,6 +113,7 @@ bool SearchQuery::NumTerm::test(std::uint64_t v) const noexcept {
 }
 
 std::string_view SearchQuery::colorName(std::uint32_t rgb) noexcept {
+    rgb &= 0xFFFFFFu;
     double h = 0, s = 0, v = 0;
     rgbToHsv(rgb, h, s, v);
     if (v < 0.18) return "black";
@@ -221,6 +222,8 @@ SearchQuery SearchQuery::parse(std::string_view utf8) {
                     if (auto v = parseUint(value)) { q.height_.push_back({op, *v}); continue; }
                 } else if (key == "size" || key == "bytes") {
                     if (auto v = parseSize(value)) { q.size_.push_back({op, *v}); continue; }
+                } else if (key == "colors" || key == "colours" || key == "palette") {
+                    if (auto v = parseUint(value)) { q.palette_.push_back({op, *v}); continue; }
                 }
             }
         }
@@ -231,12 +234,12 @@ SearchQuery SearchQuery::parse(std::string_view utf8) {
 
 bool SearchQuery::empty() const noexcept {
     return words_.empty() && excluded_.empty() && tags_.empty() && path_terms_.empty() && formats_.empty() &&
-           width_.empty() && height_.empty() && size_.empty() && !favorite_ && !alpha_ && !cloud_ && !broken_ && !model_ && kind_ == 0 &&
+           width_.empty() && height_.empty() && size_.empty() && palette_.empty() && !favorite_ && !alpha_ && !cloud_ && !broken_ && !model_ && kind_ == 0 &&
            orientation_ == Orientation::Any && !color_name_ && !color_rgb_;
 }
 
 bool SearchQuery::usesDecodedMetadata() const noexcept {
-    return !width_.empty() || !height_.empty() || alpha_.has_value() || orientation_ != Orientation::Any ||
+    return !width_.empty() || !height_.empty() || !palette_.empty() || alpha_.has_value() || orientation_ != Orientation::Any ||
            color_name_.has_value() || color_rgb_.has_value();
 }
 
@@ -288,9 +291,16 @@ bool SearchQuery::matches(const AssetEntry& a, std::string_view folder_path_cf_u
         if (orientation_ == Orientation::Portrait && h <= w) return false;
     }
     if (alpha_ && a.has_alpha.load() != *alpha_) return false;
+    if (!palette_.empty()) {
+        const std::uint32_t n = paletteSizeOf(a.dominant_rgb.load());
+        if (!a.has_color.load() || n == 0) return false;  // not measured yet
+        for (const auto& t : palette_) {
+            if (!t.test(n)) return false;
+        }
+    }
     if (color_name_ || color_rgb_) {
         if (!a.has_color.load()) return false;
-        const std::uint32_t c = a.dominant_rgb.load();
+        const std::uint32_t c = a.dominant_rgb.load() & 0xFFFFFFu;
         if (color_name_ && colorName(c) != *color_name_) return false;
         if (color_rgb_) {
             const int dr = static_cast<int>((c >> 16) & 0xFF) - static_cast<int>((*color_rgb_ >> 16) & 0xFF);

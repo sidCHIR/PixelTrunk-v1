@@ -29,13 +29,23 @@ HeaderProbeService::~HeaderProbeService() {
     shutdown();
 }
 
+bool HeaderProbeService::needsProbe(const AssetEntry& a, bool have_cache) {
+    if (a.header_probed.load() || a.decode_failed.load() || a.size_bytes == 0) return false;
+    if (a.width.load() != 0 && a.height.load() != 0 && a.has_dhash.load()) return false;
+    return !(a.online_only && !have_cache);
+}
+
+std::size_t HeaderProbeService::countMissing(const IndexSnapshot& snapshot) const {
+    const bool have_cache = cache_.load() != nullptr;
+    return static_cast<std::size_t>(std::count_if(snapshot.assets.begin(), snapshot.assets.end(),
+                                                  [&](const AssetEntry& a) { return needsProbe(a, have_cache); }));
+}
+
 void HeaderProbeService::probeMissing(const IndexSnapshot& snapshot) {
     std::deque<Job> jobs;
     const bool have_cache = cache_.load() != nullptr;
     for (const auto& a : snapshot.assets) {
-        if (a.header_probed.load() || a.decode_failed.load() || a.size_bytes == 0) continue;
-        if (a.width.load() != 0 && a.height.load() != 0 && a.has_dhash.load()) continue;
-        if (a.online_only && !have_cache) continue;
+        if (!needsProbe(a, have_cache)) continue;
         jobs.push_back(Job{a.id, a.path, a.path_cf, a.size_bytes, a.mtime_100ns, a.online_only});
     }
     {
@@ -71,6 +81,19 @@ std::size_t HeaderProbeService::pendingCount() const {
     return queue_.size() + active_;
 }
 
+void HeaderProbeService::setPaused(bool paused) {
+    {
+        std::lock_guard lk(mutex_);
+        paused_ = paused;
+    }
+    cv_.notify_all();
+}
+
+bool HeaderProbeService::isPaused() const {
+    std::lock_guard lk(mutex_);
+    return paused_;
+}
+
 bool HeaderProbeService::isIdle() const {
     return pendingCount() == 0;
 }
@@ -100,12 +123,12 @@ void HeaderProbeService::workerLoop() {
         std::uint64_t job_epoch = 0;
         {
             std::unique_lock lk(mutex_);
-            if (queue_.empty()) {
+            if (queue_.empty() || paused_) {
                 lk.unlock();
                 commit();  // publish the tail of a run before sleeping
                 lk.lock();
             }
-            cv_.wait(lk, [&] { return stopping_ || !queue_.empty(); });
+            cv_.wait(lk, [&] { return stopping_ || (!paused_ && !queue_.empty()); });
             if (stopping_) return;
             job = std::move(queue_.front());
             queue_.pop_front();

@@ -24,6 +24,9 @@ struct CreditsReport {
 //  * Workspace assets are traced through their recorded origin (copied from a Source) — see AssetOrigin;
 //  * assets are grouped by pack, carrying the creator, licence, URL and the exact credit line once per pack;
 //  * anything that cannot be attributed is listed for review instead of being silently dropped.
+//  * an asset with its own override (B1 exception) uses the override's fields and falls back to the pack for the rest.
+using CreditOverrideMap = std::unordered_map<std::wstring, AssetCreditOverride>;  // keyed by case-folded path
+
 class CreditsBuilder {
 public:
     static CreditsReport build(
@@ -33,14 +36,24 @@ public:
         const std::vector<SourcePackInfo>& packs,
         CreditsFormat format,
         const std::string& project_name,
-        const std::string& generated_at_iso);
+        const std::string& generated_at_iso,
+        const CreditOverrideMap& overrides = {});
 
     // The credit line for one asset ("" when nothing is known). Used by "Copy Reference → Credit Line".
     static std::string creditLineFor(
         const AssetEntry& asset,
         const std::vector<std::wstring>& source_roots,
         const std::unordered_map<std::wstring, AssetOrigin>& origins_by_path_cf,
-        const std::vector<SourcePackInfo>& packs);
+        const std::vector<SourcePackInfo>& packs,
+        const CreditOverrideMap& overrides = {});
+
+    // Pack record + the asset's own override, field by field.
+    static ResolvedCredit resolve(
+        const AssetEntry& asset,
+        const std::vector<std::wstring>& source_roots,
+        const std::unordered_map<std::wstring, AssetOrigin>& origins_by_path_cf,
+        const std::vector<SourcePackInfo>& packs,
+        const CreditOverrideMap& overrides = {});
 
     // Which registered Source root an asset traces back to (empty if unknown).
     static std::wstring resolveSourceRoot(

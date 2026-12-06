@@ -26,6 +26,8 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QCheckBox>
+#include <QSlider>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
@@ -269,8 +271,20 @@ void QuickLookCanvas::setPlaying(bool playing) {
     timer_.start(interval);
 }
 
+void QuickLookCanvas::setFrame(int index) {
+    if (frames_.empty()) return;
+    frame_ = std::clamp(index, 0, frameCount() - 1);
+    emit frameChanged(frame_, frameCount());
+    update();
+}
+
 void QuickLookCanvas::advance() {
     if (frames_.size() <= 1) return;
+    if (!loop_ && frame_ + 1 >= frameCount()) {  // play once, then hold the last frame
+        setPlaying(false);
+        emit frameChanged(frame_, frameCount());
+        return;
+    }
     frame_ = (frame_ + 1) % frameCount();
     if (!delays_.empty()) timer_.start(delays_[static_cast<std::size_t>(frame_) % delays_.size()]);
     emit frameChanged(frame_, frameCount());
@@ -440,7 +454,15 @@ QuickLookDialog::QuickLookDialog(QWidget* parent) : QDialog(parent) {
     sl->addWidget(btn_play_);
     spin_fw_ = mkSpin(QStringLiteral("Frame W"), 1, 4096, 32);
     spin_fh_ = mkSpin(QStringLiteral("H"), 1, 4096, 32);
+    spin_gap_ = mkSpin(QStringLiteral("Gap"), 0, 512, 0);
+    spin_gap_->setToolTip(QStringLiteral("Spacing between frames in the sheet, in pixels"));
+    spin_margin_ = mkSpin(QStringLiteral("Margin"), 0, 512, 0);
+    spin_margin_->setToolTip(QStringLiteral("Empty border around the whole sheet, in pixels"));
     spin_fps_ = mkSpin(QStringLiteral("FPS"), 1, 60, 8);
+    chk_loop_ = new QCheckBox(QStringLiteral("Loop"), sheet_bar_);
+    chk_loop_->setChecked(true);
+    chk_loop_->setFocusPolicy(Qt::NoFocus);
+    sl->addWidget(chk_loop_);
     clip_combo_ = new QComboBox(sheet_bar_);
     clip_combo_->setAccessibleName(QStringLiteral("Animation clip"));
     clip_combo_->setFocusPolicy(Qt::ClickFocus);
@@ -451,8 +473,14 @@ QuickLookDialog::QuickLookDialog(QWidget* parent) : QDialog(parent) {
     frame_lbl_ = new QLabel(sheet_bar_);
     frame_lbl_->setProperty("role", QStringLiteral("muted"));
     sl->addSpacing(8);
+    scrub_ = new QSlider(Qt::Horizontal, sheet_bar_);
+    scrub_->setRange(0, 0);
+    scrub_->setMinimumWidth(140);
+    scrub_->setFocusPolicy(Qt::NoFocus);
+    scrub_->setAccessibleName(QStringLiteral("Scrub frames"));
+    scrub_->setToolTip(QStringLiteral("Drag to scrub through the frames ( , and . step one frame)"));
+    sl->addWidget(scrub_, 1);
     sl->addWidget(frame_lbl_);
-    sl->addStretch(1);
     root->addWidget(sheet_bar_);
     sheet_bar_->setVisible(false);
 
@@ -526,12 +554,30 @@ QuickLookDialog::QuickLookDialog(QWidget* parent) : QDialog(parent) {
     connect(spin_fw_, &QSpinBox::valueChanged, this, [this](int) { applySheetMode(); });
     connect(spin_fh_, &QSpinBox::valueChanged, this, [this](int) { applySheetMode(); });
     connect(spin_fps_, &QSpinBox::valueChanged, this, [this](int v) { canvas_->setFps(v); });
+    connect(spin_gap_, &QSpinBox::valueChanged, this, [this](int) { applySheetMode(); });
+    connect(spin_margin_, &QSpinBox::valueChanged, this, [this](int) { applySheetMode(); });
+    connect(chk_loop_, &QCheckBox::toggled, this, [this](bool on) {
+        canvas_->setLoop(on);
+        if (on && !canvas_->isPlaying() && canvas_->frameCount() > 1) canvas_->setPlaying(true);
+        syncLabels();
+    });
+    connect(scrub_, &QSlider::sliderPressed, this, [this]() {
+        canvas_->setPlaying(false);
+        syncLabels();
+    });
+    connect(scrub_, &QSlider::valueChanged, this, [this](int v) {
+        if (v != canvas_->currentFrame()) canvas_->setFrame(v);
+    });
     connect(btn_play_, &QToolButton::clicked, this, [this]() {
         canvas_->setPlaying(!canvas_->isPlaying());
         syncLabels();
     });
     connect(canvas_, &QuickLookCanvas::frameChanged, this, [this](int i, int n) {
         frame_lbl_->setText(n > 1 ? QStringLiteral("Frame %1 / %2").arg(i + 1).arg(n) : QString());
+        QSignalBlocker sb(scrub_);
+        scrub_->setRange(0, std::max(0, n - 1));
+        scrub_->setValue(i);
+        scrub_->setEnabled(n > 1);
     });
     canvas_->setZoom(0);
     loader_ = std::thread(&QuickLookDialog::loaderLoop, this);
@@ -635,11 +681,14 @@ void QuickLookDialog::applySheetMode() {
     spin_fw_->setEnabled(sheet);
     spin_fh_->setEnabled(sheet);
     spin_fps_->setEnabled(sheet);
+    spin_gap_->setEnabled(sheet);
+    spin_margin_->setEnabled(sheet);
     if (is_gif) {
         canvas_->setFrames(gif_frames_, gif_delays_);
+        canvas_->setLoop(chk_loop_->isChecked());
         canvas_->setPlaying(true);
     } else if (sheet) {
-        auto frames = sliceSpriteSheet(still_, spin_fw_->value(), spin_fh_->value());
+        auto frames = sliceSpriteSheet(still_, spin_fw_->value(), spin_fh_->value(), spin_gap_->value(), spin_margin_->value());
         const int ci = clip_combo_->currentIndex() - 1;  // 0 = "All frames"
         if (ci >= 0 && static_cast<std::size_t>(ci) < clips_.size() && !frames.empty()) {
             const Clip& c = clips_[static_cast<std::size_t>(ci)];
@@ -649,6 +698,7 @@ void QuickLookDialog::applySheetMode() {
         }
         canvas_->setFrames(std::move(frames), {});
         canvas_->setFps(spin_fps_->value());
+        canvas_->setLoop(chk_loop_->isChecked());
         canvas_->setPlaying(true);
     } else if (!still_.isNull()) {
         canvas_->setFrames({still_}, {});
@@ -666,7 +716,7 @@ void QuickLookDialog::loadClips() {
     const QString key = QStringLiteral("clips/") + QString::fromStdWString(sequence_[static_cast<std::size_t>(index_)].path_cf).toUtf8().toHex();
     for (const QString& line : st.value(key).toStringList()) {
         const QStringList f = line.split(QLatin1Char('|'));
-        if (f.size() != 6) continue;
+        if (f.size() != 6 && f.size() != 8) continue;  // 8 fields since 2.2 (gap, margin)
         Clip c{f[0], f[1].toInt(), f[2].toInt(), f[3].toInt()};
         clips_.push_back(c);
         clip_combo_->addItem(c.name);
@@ -679,7 +729,9 @@ void QuickLookDialog::saveClips() {
     const QString key = QStringLiteral("clips/") + QString::fromStdWString(sequence_[static_cast<std::size_t>(index_)].path_cf).toUtf8().toHex();
     QStringList lines;
     for (const auto& c : clips_)
-        lines << QStringLiteral("%1|%2|%3|%4|%5|%6").arg(c.name).arg(c.first).arg(c.count).arg(c.fps).arg(spin_fw_->value()).arg(spin_fh_->value());
+        lines << QStringLiteral("%1|%2|%3|%4|%5|%6|%7|%8")
+                     .arg(c.name).arg(c.first).arg(c.count).arg(c.fps)
+                     .arg(spin_fw_->value()).arg(spin_fh_->value()).arg(spin_gap_->value()).arg(spin_margin_->value());
     st.setValue(key, lines);
 }
 
@@ -732,6 +784,15 @@ void QuickLookDialog::keyPressEvent(QKeyEvent* e) {
         case Qt::Key_U: btn_uv_->toggle(); return;
         case Qt::Key_A: btn_sheet_->toggle(); return;
         case Qt::Key_P: btn_play_->click(); return;
+        case Qt::Key_Comma:
+        case Qt::Key_Period:
+            if (canvas_->frameCount() > 1) {
+                canvas_->setPlaying(false);
+                canvas_->setFrame(canvas_->currentFrame() + (e->key() == Qt::Key_Comma ? -1 : 1));
+                syncLabels();
+            }
+            return;
+        case Qt::Key_L: chk_loop_->toggle(); return;
         default: break;
     }
     QDialog::keyPressEvent(e);

@@ -864,7 +864,7 @@ void AssetGridPanel::showContextMenu(const QPoint& pos) {
             tool(QStringLiteral("Compare Side by Side"), QStringLiteral("compare"), selected.size() >= 2 && selected.size() <= 4);
             tool(QStringLiteral("Export Contact Sheet..."), QStringLiteral("contact_sheet"), true);
             tool(QStringLiteral("Build Atlas..."), QStringLiteral("atlas"), selected.size() >= 2);
-            tool(QStringLiteral("Godot SpriteFrames from Sheet..."), QStringLiteral("sprite_frames"), single_image);
+            tool(QStringLiteral("Sheet to Animation (Godot, Unity, Unreal)..."), QStringLiteral("sprite_frames"), single_image);
             tool(QStringLiteral("Nine-slice Tester..."), QStringLiteral("nine_slice"), single_image);
             tool(QStringLiteral("Tileset Test Canvas..."), QStringLiteral("tileset"), single_image);
             tool(QStringLiteral("Animation Alignment..."), QStringLiteral("alignment"), single_image);
@@ -896,6 +896,8 @@ void AssetGridPanel::showContextMenu(const QPoint& pos) {
                 QAction* act_origin = menu.addAction(QStringLiteral("Show Original in Source"));
                 connect(act_origin, &QAction::triggered, this, [this, rid]() { emit showOriginRequested(rid); });
             }
+            QAction* act_cred = menu.addAction(QStringLiteral("Credits for This Asset..."));
+            connect(act_cred, &QAction::triggered, this, [this, rid]() { emit assetCreditsRequested(rid); });
         }
         QAction* act_credits = menu.addAction(QStringLiteral("Export Credits for Selection..."));
         connect(act_credits, &QAction::triggered, this, &AssetGridPanel::exportCreditsRequested);

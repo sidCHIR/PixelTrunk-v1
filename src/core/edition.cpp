@@ -29,7 +29,7 @@ const char* proFeatureName(ProFeature f) noexcept {
     case ProFeature::FloatingBrowser: return "The floating mini browser";
     case ProFeature::AdvancedDragDrop: return "Drag-and-drop onto engines and collections";
     case ProFeature::EngineSync: return "Engine sync";
-    case ProFeature::OnlineBackup: return "Online backup";
+    case ProFeature::OnlineBackup: return "Online drives (backup, browse, download and restore)";
     }
     return "This feature";
 }

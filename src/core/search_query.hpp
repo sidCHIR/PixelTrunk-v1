@@ -57,6 +57,7 @@ private:
     std::vector<NumTerm> width_;
     std::vector<NumTerm> height_;
     std::vector<NumTerm> size_;
+    std::vector<NumTerm> palette_;  // N7: colors<=16 — distinct opaque colours (255 means "255 or more")
     std::optional<bool> favorite_;
     std::optional<bool> alpha_;
     std::optional<bool> cloud_;

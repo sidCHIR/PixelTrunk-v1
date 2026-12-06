@@ -1,5 +1,82 @@
 # Changelog
 
+## 2.2.0 — 2026-12-06
+
+Finishes the partly built items from the 45-feature plan and the engine and cloud gaps.
+
+### Credits and licences (B1)
+
+- **Licence file per pack:** *Pack Info & License* has a *Licence file* row (Browse / Open). PixelTrunk suggests one
+  it finds in the pack (`LICENSE`, `License.txt`, `COPYING`, `*license*`). It is listed in exported credits.
+- **Per-asset exceptions:** *right-click → Credits for This Asset…* sets a creator, licence or credit line for one
+  file; empty fields keep the pack's values (shown as hints). Exceptions follow renames and moves, appear in credits
+  exports, *Copy Credit Line*, *Missing credits* and the release audit, and *Use Pack Credits* removes them.
+- Metadata schema v5 (additive; older databases upgrade automatically).
+
+### Sprite-sheet player (N1)
+
+- Quick Look's sheet bar gains **Gap** and **Margin**, a **scrub slider** (drag through the frames, `,` / `.` step one
+  frame) and a **Loop** switch (`L`); with Loop off a clip plays once and stops on its last frame. Saved clips remember
+  gap and margin.
+
+### Palette search (N7)
+
+- Every image now records how many distinct opaque colours it has. Search `colors<=16`, `colors:4`, `palette>32`
+  (255 means "255 or more"). The thumbnail cache is rebuilt once after updating so every image gets measured.
+
+### Export profiles (N9)
+
+- *Actions → Export Profiles…* (`Ctrl+Alt+X`): named profiles of rules such as "`in:ui` → `Game/assets/ui`, rename
+  `ico_{name}`, replace" and "`ext:png` → `Game/assets/art`, keep folders, skip existing". Each asset goes to the first
+  rule that matches it. **Preview** shows exactly what would be written; **Run** reports every file written, skipped
+  or failed. Profiles are saved per project.
+
+### Export preview (H4)
+
+- The Export dialog has **Preview…**: the destination as a folder tree with every file, which ones are dependencies of a
+  model or scene, which are converted to PNG, which get " (2)" because the name is taken, and every referenced file
+  that is missing. Nothing is written until you press Export.
+
+### Background indexing you control (N14)
+
+- While file details are read in the background the status bar shows *Indexing · N left* with **Pause / Resume** and
+  **Stop**. Stop keeps what is already indexed, and Resume picks up exactly the files that are left (or restarts a
+  stopped folder scan).
+- **Offline folders:** a Source or Workspace that can't be reached (unplugged drive, network share, cloud app offline)
+  shows *⚠ N folder(s) offline* in the status bar with the paths. Tags, notes and credits are kept, and PixelTrunk
+  re-indexes automatically as soon as the folder is back.
+
+### Online drives: browse, download, restore (Pro)
+
+- *Actions → Browse Online Drive…*: open folders in Google Drive, Dropbox or OneDrive, select files or whole folders and
+  **Download into Workspace** (into the open folder, keeping sub-folders, never overwriting). Large downloads stream to
+  disk with progress and cancel.
+- **Restore from the cloud:** a folder holding a PixelTrunk backup shows **Restore This Backup**; it is downloaded and
+  the normal restore runs.
+- Cloud names are sanitised (no `..`, separators or reserved names), and OneDrive's pre-signed download links never
+  receive your sign-in token.
+- New permissions: Dropbox `files.content.read` and `files.metadata.read`, Google `drive.readonly`. Sign out and in
+  once. See `docs/ONLINE_BACKUP_SETUP.md` (Google's `drive.readonly` needs verification for public releases).
+
+### Unity and Unreal animations (Pro)
+
+- *Tools → Sheet to Animation (Godot, Unity, Unreal)…* (was *Godot SpriteFrames*):
+  - **Unity:** slices the sheet into sprites in its `.meta` (Sprite Mode Multiple, point filter, no compression; an
+    existing GUID is kept so references survive) and writes one **AnimationClip** (`.anim`) per clip, with its FPS and
+    loop setting. Drag a clip onto a GameObject with a SpriteRenderer.
+  - **Unreal:** writes a **Paper2D sprite sheet** (`.paper2dsprites`) next to the sheet; importing it creates one
+    Sprite per frame named `<clip>_00…`, ready for *Create Flipbook*.
+  - The sheet is copied into the chosen Unity/Unreal folder if it isn't there yet; the default is the linked project's
+    import folder.
+
+### Tests
+
+- New `test_v4` (16 tests): schema v5 and overrides through renames and folder moves, credits with overrides,
+  licence-file detection, palette measurement and search, scrubbing and play-once, export plans, export profiles
+  (routing, renaming, keep-both / replace / skip, persistence), pausing and resuming indexing, offline roots, Unity
+  meta and clips, Paper2D JSON, and browsing / downloading / redirects / cancel for all three online drives against a
+  local mock server.
+
 ## 2.1.0 — 2026-12-06
 
 ### Editions: Free and Pro

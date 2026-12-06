@@ -83,6 +83,28 @@ struct SpriteSheetLayout {
 std::string godotSpriteFramesTres(const std::string& texture_res_path, const SpriteSheetLayout& layout,
                                   const std::vector<SpriteClip>& clips, std::string* error_out = nullptr);
 
+// ---------------------------------------------------------------- Unity: sliced sprite sheet + AnimationClips
+// Unity needs two things to play a sheet: the texture's .meta must slice it into sprites (Sprite Mode: Multiple),
+// and each AnimationClip (.anim) points at those sprites by the texture's GUID and the sprite's file id.
+struct UnitySheetExport {
+    std::string guid;                                       // texture GUID (kept from an existing .meta)
+    std::string meta;                                       // full <texture>.meta text
+    std::vector<std::pair<std::string, std::string>> clips;  // (file name "walk.anim", YAML text)
+};
+// `existing_meta` may be empty; when it holds a GUID that GUID is kept, so references from scenes stay valid.
+// Unity's sprite rects start at the bottom-left, so rows are flipped. Pixel-art friendly: point filter, no compression.
+std::optional<UnitySheetExport> unitySpriteSheetExport(const std::string& texture_stem, const SpriteSheetLayout& layout,
+                                                      const std::vector<SpriteClip>& clips, const std::string& existing_meta,
+                                                      int pixels_per_unit, std::string* error_out = nullptr);
+// GUID inside a Unity .meta ("" if none).
+std::string unityMetaGuid(const std::string& meta_text);
+
+// ---------------------------------------------------------------- Unreal: Paper2D sprite sheet
+// A .paper2dsprites file (TexturePacker "hash" JSON that Unreal's Paper2D importer reads). Importing it in the
+// Content Browser creates one Sprite per frame, named <clip>_<nn>, ready for "Create Flipbook".
+std::string paper2dSpriteSheetJson(const std::string& image_file_name, const SpriteSheetLayout& layout,
+                                   const std::vector<SpriteClip>& clips, std::string* error_out = nullptr);
+
 // ---------------------------------------------------------------- H14 nine-slice
 struct NineSlice {
     int left = 0, top = 0, right = 0, bottom = 0;

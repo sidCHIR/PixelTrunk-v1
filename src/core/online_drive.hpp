@@ -84,6 +84,29 @@ bool ensureFreshToken(const DriveAppConfig& cfg, DriveToken& token, std::string*
 bool uploadFolder(const DriveAppConfig& cfg, DriveToken& token, const std::wstring& local_dir, const QString& remote_root,
                   const DriveProgress& progress, std::string* error_out);
 
+// --- browsing and downloading (cloud assets in, backups back) ---
+// One entry of a cloud folder. `id` is what the provider needs to address it: a path for Dropbox ("/Packs/Tiny"),
+// an item id for Google Drive and OneDrive. The root is addressed with an empty id.
+struct DriveEntry {
+    QString id;
+    QString name;
+    bool is_folder = false;
+    std::uint64_t size = 0;
+    QString modified;  // ISO-8601 as given by the provider
+};
+// Lists one folder (all pages). Google Docs/Sheets have no file to download and are left out.
+std::optional<std::vector<DriveEntry>> listDriveFolder(const DriveAppConfig& cfg, DriveToken& token, const QString& folder_id,
+                                                       std::string* error_out);
+// Downloads one file to `local_file` (streamed to a temp file, then moved into place; never overwrites).
+bool downloadDriveFile(const DriveAppConfig& cfg, DriveToken& token, const DriveEntry& file, const std::wstring& local_file,
+                       const DriveProgress& progress, std::string* error_out, std::uint64_t* done_bytes = nullptr,
+                       std::uint64_t total_bytes = 0);
+// Downloads files and whole folders (recursively) into `local_dir`, keeping the folder structure. Files that already
+// exist locally get " (2)" etc. Returns the local paths written.
+bool downloadDriveEntries(const DriveAppConfig& cfg, DriveToken& token, const std::vector<DriveEntry>& entries,
+                          const std::wstring& local_dir, const DriveProgress& progress, std::vector<std::wstring>* written,
+                          std::string* error_out);
+
 // Who is signed in (e-mail or name), for display.
 QString fetchAccountName(const DriveAppConfig& cfg, const DriveToken& token);
 
