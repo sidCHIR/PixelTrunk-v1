@@ -3,7 +3,7 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 2.3.1
+    VERSION 2.4.0
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
     LANGUAGES C CXX RC
 )
@@ -259,7 +259,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
         resources/resources.qrc
         src/ui/smart_search_ui.cpp
         src/ui/dialog_chrome.cpp
+        src/ui/command_bar.cpp
         src/ui/dialog_chrome.hpp
+        src/ui/command_bar.hpp
         src/ui/smart_search_ui.hpp
         src/ui/theme.cpp
         src/ui/theme.hpp

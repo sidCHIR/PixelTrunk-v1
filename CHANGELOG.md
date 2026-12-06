@@ -1,5 +1,39 @@
 # Changelog
 
+## 2.4.0 — 2026-12-06
+
+### New look (the design we settled on)
+
+- Flat graphite / OLED / paper themes with the lime accent, Geist type and the pixel **PIXELTRUNK** wordmark.
+- Header trimmed to what you use constantly: undo, mini browser, project switcher (with a coloured initials badge),
+  more actions and appearance.
+- Library header: a small path (`Workspace / Characters`), a large title with the item count, and a strip with
+  2D sprites, 3D models and total size. Type chips (All, Sprites, 3D models, Audio, Fonts) replace the type drop-down;
+  exact formats moved into *Filters*.
+- Tiles are just the rounded preview with its name; selection is an accent ring. The inspector's **Send to engine**
+  button is the big accent button from the design.
+
+### Command bar (Ctrl+K)
+
+- A floating bar at the bottom of the library: type to search, or type **/** (or press **Commands**, or Ctrl+/) to
+  find and run any action. Each command has a one-line plain explanation. **Import** copies files into the open folder.
+- The Actions menu (now the ⋯ button) is short: *All commands* plus seven groups (Files, Find, Organise, Export &
+  credits, Release & review, Backup & online drives, PixelTrunk), each item with a tooltip saying what it does.
+- Smart search moved to Ctrl+Shift+K; F1 opens Help.
+
+### Online drives: sign-in is one click for users
+
+- PixelTrunk reads drive app IDs from a `cloud_apps.json` shipped next to the program, so a release that includes it
+  needs nothing from users except **Sign in with Google Drive / Dropbox / OneDrive** in the browser.
+- Google sign-in asks only for `drive.file` (non-sensitive): no restricted-scope security assessment is needed to
+  publish. PixelTrunk sees the backups it uploaded, on any PC.
+- The app-key setup moved to a small *Developer: app keys…* link; users no longer see client IDs.
+
+### Fixed
+
+- The empty-folder message was cut off mid-sentence and its icon was a stray line.
+- "Pack Info & License" showed as "Pack Info _License" in menus.
+
 ## 2.3.1 — 2026-12-06
 
 ### Fixed

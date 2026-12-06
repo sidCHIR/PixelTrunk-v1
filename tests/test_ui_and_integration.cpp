@@ -82,7 +82,7 @@ private slots:
         // Verify exact ThemeTokens across Dark, OLED Black, and Light + all 6 accents
         QCOMPARE(buildThemeTokens("dark", "cobalt").bg_app, QStringLiteral("#0F0F0F"));
         QCOMPARE(buildThemeTokens("black", "teal").bg_app, QStringLiteral("#000000"));
-        QCOMPARE(buildThemeTokens("light", "rose").bg_app, QStringLiteral("#F3F3F5"));
+        QCOMPARE(buildThemeTokens("light", "rose").bg_app, QStringLiteral("#F2F0EA"));
 
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());

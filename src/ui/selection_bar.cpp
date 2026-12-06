@@ -88,7 +88,7 @@ bool SelectionBar::eventFilter(QObject* watched, QEvent* event) {
 void SelectionBar::reposition() {
     if (!host_) return;
     const QSize sz = sizeHint();
-    move((host_->width() - sz.width()) / 2, host_->height() - sz.height() - 18);
+    move((host_->width() - sz.width()) / 2, host_->height() - sz.height() - bottom_offset_);
     resize(sz);
 }
 

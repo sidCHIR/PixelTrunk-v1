@@ -21,13 +21,11 @@ rather than in the public repository if you prefer.
 ## 2. Google Drive
 
 1. <https://console.cloud.google.com/> → create a project → **APIs & Services → Library** → enable **Google Drive API**.
-2. **OAuth consent screen**: External, app name *PixelTrunk*, add the scopes `.../auth/drive.file` (backups) and
-   `.../auth/drive.readonly` (browsing and downloading the user's own files). Add yourself as a test user while the app
-   is in *Testing*.
-   **Important:** `drive.readonly` is a *restricted* scope. Up to 100 test users work right away; a public release
-   needs Google's verification for restricted scopes (a security assessment). If you don't want that, remove
-   `https://www.googleapis.com/auth/drive.readonly` from the scope in `src/core/online_drive.cpp`: backups keep working,
-   and browsing will only show what PixelTrunk uploaded.
+2. **OAuth consent screen** (Google Auth Platform → Branding / Audience / Data access): External, app name *PixelTrunk*,
+   add only the scope `.../auth/drive.file`, then **Publish app** (*In production*).
+   Since 2.4 PixelTrunk asks only for `drive.file`, which Google classes as *non-sensitive*: no security assessment and
+   no fee. PixelTrunk can see the backups it uploaded itself, on any PC where the user signs in, but not the rest of
+   the user's Drive.
 3. **Credentials → Create credentials → OAuth client ID → Application type: Desktop app**.
 4. Copy the **Client ID** and **Client secret** (for desktop apps Google treats the secret as non-confidential).
    Loopback redirects (`http://127.0.0.1:<any port>`) are allowed automatically.
@@ -43,7 +41,14 @@ rather than in the public repository if you prefer.
 
 ## 4. Put the IDs into PixelTrunk
 
-Either at build time:
+## 4b. Ship them with the release (so users only click "Sign in")
+
+Put the IDs in `packaging/cloud_apps.json` (same format as below). The release script copies that file next to
+`PixelTrunk.exe`; every user then just clicks **Sign in with Google Drive / Dropbox / OneDrive** and approves in the
+browser. Users never see client IDs; the *Developer: app keys…* link in the Online Drives window is only for people
+who build PixelTrunk themselves.
+
+Or at build time:
 
 ```
 cmake -DPIXELTRUNK_DROPBOX_APP_KEY=xxxx -DPIXELTRUNK_GOOGLE_CLIENT_ID=xxxx.apps.googleusercontent.com \

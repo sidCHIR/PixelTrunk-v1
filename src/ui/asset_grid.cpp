@@ -139,10 +139,11 @@ void AssetCardDelegate::paint(
         card_border = QColor(tokens_.border_strong);
     }
 
-    QPen border_pen(card_border, border_w, is_cut ? Qt::DashLine : Qt::SolidLine);
-    painter->setBrush(card_bg);
-    painter->setPen(border_pen);
-    painter->drawRoundedRect(card_rect, 11.0, 11.0);
+    // Design tiles: no box around the card, just the rounded preview with its name underneath. Hover lifts the outline,
+    // selection draws an accent ring around the preview. A pending cut shows a dashed outline.
+    (void)card_bg;
+    (void)card_border;
+    (void)border_w;
 
     // Pending Cut visual contract: 45% opacity on card contents (filename never mutated)
     if (is_cut) {
@@ -156,7 +157,7 @@ void AssetCardDelegate::paint(
         static_cast<qreal>(T - 4));
 
     QPainterPath thumb_clip;
-    thumb_clip.addRoundedRect(thumb_rect, 8.0, 8.0);
+    thumb_clip.addRoundedRect(thumb_rect, 10.0, 10.0);
     painter->save();
     painter->setClipPath(thumb_clip);
     if (asset->has_alpha && prefs_.show_checkerboard_cards) {
@@ -233,23 +234,28 @@ void AssetCardDelegate::paint(
     painter->restore();
 
     painter->setBrush(Qt::NoBrush);
-    painter->setPen(QPen(QColor(tokens_.border_subtle), 1.0));
-    painter->drawRoundedRect(thumb_rect, 8.0, 8.0);
+    if (is_selected) {
+        painter->setPen(QPen(QColor(tokens_.accent), 2.0));
+        painter->drawRoundedRect(thumb_rect.adjusted(-3.0, -3.0, 3.0, 3.0), 12.0, 12.0);
+    } else {
+        painter->setPen(QPen(QColor(is_hovered ? tokens_.border_strong : tokens_.border), 1.0, is_cut ? Qt::DashLine : Qt::SolidLine));
+        painter->drawRoundedRect(thumb_rect, 10.0, 10.0);
+    }
 
     // Top-left Format Badge
     if (prefs_.show_format_badges) {
         const QString fmt_txt = QString::fromLatin1(imageFormatLabel(asset->fmt));
-        QFont bf = option.font;
-        bf.setPixelSize(9);
-        bf.setWeight(QFont::Bold);
+        QFont bf(monoFontFamily());
+        bf.setPixelSize(10);
+        bf.setWeight(QFont::DemiBold);
         painter->setFont(bf);
         const QFontMetrics bfm(bf);
-        const qreal bw = bfm.horizontalAdvance(fmt_txt) + 10.0;
-        const QRectF brect(thumb_rect.left() + 6.0, thumb_rect.top() + 6.0, bw, 17.0);
+        const qreal bw = bfm.horizontalAdvance(fmt_txt) + 12.0;
+        const QRectF brect(thumb_rect.left() + 7.0, thumb_rect.top() + 7.0, bw, 18.0);
         painter->setPen(Qt::NoPen);
-        painter->setBrush(formatBadgeColor(asset->fmt));
-        painter->drawRoundedRect(brect, 4.5, 4.5);
-        painter->setPen(QColor(255, 255, 255));
+        painter->setBrush(QColor(tokens_.bg_app));
+        painter->drawRoundedRect(brect, 5.0, 5.0);
+        painter->setPen(QColor(isModelFormat(asset->fmt) ? tokens_.accent : tokens_.text_muted));
         painter->drawText(brect, Qt::AlignCenter, fmt_txt);
     }
 
@@ -543,8 +549,10 @@ AssetGridPanel::AssetGridPanel(
     empty_desc_ = new QLabel(empty_widget_);
     empty_desc_->setProperty("role", QStringLiteral("secondary"));
     empty_desc_->setWordWrap(true);
-    empty_desc_->setMaximumWidth(360);
-    empty_desc_->setAlignment(Qt::AlignCenter);
+    // A word-wrapped label placed with an alignment flag only gets its one-line size hint, which cut the text off
+    // mid-sentence. A fixed width plus a height computed for that width (see setEmptyState) shows every line.
+    empty_desc_->setFixedWidth(380);
+    empty_desc_->setAlignment(Qt::AlignHCenter | Qt::AlignTop);
     ev->addWidget(empty_desc_, 0, Qt::AlignHCenter);
 
     empty_btn_ = new QPushButton(empty_widget_);
@@ -584,10 +592,27 @@ void AssetGridPanel::setAppearance(const ThemeTokens& tokens, const UserPreferen
     list_view_->setThemeTokens(tokens);
     list_view_->justifyGrid();
     v_scroll_->setThemeTokens(tokens, isReducedMotionActive(prefs));
-    empty_icon_->setPixmap(renderIconPixmap(QStringLiteral("search"), 42, tokens_.icon_muted));
+    setEmptyState(empty_kind_);
     list_view_->doItemsLayout();
     list_view_->viewport()->update();
     scheduleViewportThumbnails();
+}
+
+QPixmap AssetGridPanel::emptyIllustration(const QString& glyph) const {
+    // A soft tile with a dashed outline and the glyph in the accent colour, like the empty drop zone in the design.
+    const qreal dpr = devicePixelRatioF();
+    QPixmap pm(QSize(96, 96) * dpr);
+    pm.setDevicePixelRatio(dpr);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setBrush(QColor(tokens_.bg_surface));
+    QPen pen(QColor(tokens_.border_strong), 1.4, Qt::DashLine);
+    pen.setDashPattern({4.0, 3.0});
+    p.setPen(pen);
+    p.drawRoundedRect(QRectF(4.5, 4.5, 87, 87), 18, 18);
+    p.drawPixmap(QRect(28, 28, 40, 40), renderIconPixmap(glyph, 40, tokens_.accent));
+    return pm;
 }
 
 void AssetGridPanel::setEmptyState(EmptyStateKind kind) {
@@ -597,7 +622,11 @@ void AssetGridPanel::setEmptyState(EmptyStateKind kind) {
         return;
     }
 
-    empty_icon_->setPixmap(renderIconPixmap(QStringLiteral("search"), 42, tokens_.icon_muted));
+    const char* glyph = kind == EmptyStateKind::NoFilterMatches   ? "filter"
+                        : kind == EmptyStateKind::NoSourcesLinked ? "source_folder"
+                        : kind == EmptyStateKind::NoProject       ? "workspace"
+                                                                  : "folder";
+    empty_icon_->setPixmap(emptyIllustration(QString::fromLatin1(glyph)));
     switch (kind) {
         case EmptyStateKind::NoProject:
             empty_title_->setText(QStringLiteral("No Project Selected"));
@@ -617,10 +646,11 @@ void AssetGridPanel::setEmptyState(EmptyStateKind kind) {
         case EmptyStateKind::EmptyFolder:
         default:
             empty_title_->setText(QStringLiteral("This folder is empty"));
-            empty_desc_->setText(QStringLiteral("Drop image files here from Windows Explorer, paste copied assets, or browse your full project library."));
+            empty_desc_->setText(QStringLiteral("Drag files in from File Explorer, paste with Ctrl+V, or press Import below."));
             empty_btn_->setText(QStringLiteral("Browse All Assets"));
             break;
     }
+    empty_desc_->setFixedHeight(empty_desc_->heightForWidth(empty_desc_->width()));
     stack_->setCurrentWidget(empty_widget_);
 }
 
@@ -893,7 +923,7 @@ void AssetGridPanel::showContextMenu(const QPoint& pos) {
         if (selected.size() == 1) {
             const AssetId rid = selected[0].id;
             if (selected[0].scope == ScopeKind::Source) {
-                QAction* act_pack = menu.addAction(QStringLiteral("Pack Info & License..."));
+                QAction* act_pack = menu.addAction(QStringLiteral("Pack Info && License..."));
                 connect(act_pack, &QAction::triggered, this, [this, rid]() { emit packInfoRequested(rid); });
             } else {
                 QAction* act_origin = menu.addAction(QStringLiteral("Show Original in Source"));

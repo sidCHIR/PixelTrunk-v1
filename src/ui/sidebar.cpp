@@ -334,13 +334,14 @@ ExplorerSidebar::ExplorerSidebar(QWidget* parent)
 
     // 3. Mode Safety Banner
     scope_pill_ = new QFrame(this);
-    scope_pill_->setObjectName(QStringLiteral("ScopePill"));
+    scope_pill_->setObjectName(QStringLiteral("ScopeHint"));
     scope_pill_->setMinimumWidth(0);
     auto* splay = new QHBoxLayout(scope_pill_);
-    splay->setContentsMargins(9, 5, 9, 5);
+    splay->setContentsMargins(4, 0, 4, 4);
     splay->setSpacing(6);
     scope_icon_ = new QLabel(scope_pill_);
     scope_label_ = new ElidedLabel(QString(), scope_pill_);
+    scope_icon_->setVisible(false);
     splay->addWidget(scope_icon_, 0);
     splay->addWidget(scope_label_, 1);
     root->addWidget(scope_pill_);
@@ -603,17 +604,19 @@ void ExplorerSidebar::syncModeBannerAndButtons() {
 
     const QString scope_str = is_src ? QStringLiteral("source") : QStringLiteral("workspace");
     scope_pill_->setProperty("scope", scope_str);
-    scope_label_->setProperty("scopeText", scope_str);
+    scope_label_->setProperty("scopeText", QStringLiteral("hint"));
+    scope_label_->setToolTip(is_src ? QStringLiteral("Sources are protected: PixelTrunk never moves or renames files in them.")
+                                    : QStringLiteral("The Workspace is your game's own asset folder: organise freely."));
     if (is_src) {
         scope_icon_->setPixmap(renderIconPixmap(QStringLiteral("shield"), 14, tokens_.source_fg));
-        scope_label_->setFullText(QStringLiteral("Source · Editable (Protected Roots)"));
+        scope_label_->setFullText(QStringLiteral("Your downloaded packs. Pick from here to add to the game."));
         explorer_title_->setText(QStringLiteral("Source packs"));
         explorer_action_btn_->setIcon(renderIcon(QStringLiteral("plus"), 14, tokens_.icon_secondary));
         explorer_action_btn_->setToolTip(QStringLiteral("Add source folder, pack or cloud folder"));
         explorer_action_btn_->setAccessibleName(explorer_action_btn_->toolTip());
     } else {
         scope_icon_->setPixmap(renderIconPixmap(QStringLiteral("workspace"), 14, tokens_.workspace_fg));
-        scope_label_->setFullText(QStringLiteral("Workspace · Organize, move & rename"));
+        scope_label_->setFullText(QStringLiteral("Assets copied into this game, ready for your engine."));
         explorer_title_->setText(QStringLiteral("Project folders"));
         explorer_action_btn_->setIcon(renderIcon(QStringLiteral("plus"), 14, tokens_.icon_secondary));
         explorer_action_btn_->setToolTip(QStringLiteral("Add to workspace: new folder or import files"));

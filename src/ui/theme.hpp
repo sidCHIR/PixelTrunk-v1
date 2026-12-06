@@ -34,6 +34,8 @@ inline constexpr std::array<AccentPreset, 10> kAccentPresets = {{
 
 // Loads the bundled Geist / Geist Mono faces from resources. Safe to call more than once.
 void registerBundledFonts();
+// The pixel display face used for the PIXELTRUNK wordmark (falls back to the mono face).
+QString pixelFontFamily();
 // Family names to use in code that sets fonts directly.
 QString uiFontFamily();
 QString monoFontFamily();

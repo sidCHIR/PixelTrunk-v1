@@ -7,6 +7,8 @@
 #include <QDesktopServices>
 #include <QGridLayout>
 #include <QLabel>
+#include <QCursor>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPointer>
 #include <QPushButton>
@@ -243,7 +245,7 @@ OnlineBackupDialog::OnlineBackupDialog(std::map<DriveProvider, DriveAppConfig> c
         root->addWidget(card);
         connect(sign_btn_[p], &QPushButton::clicked, this, [this, p]() {
             if (!configs_.at(p).configured()) {
-                setUp(p);
+                return;
             } else if (tokens_.contains(p) && tokens_[p].valid()) {
                 tokens_.erase(p);
                 saveDriveTokens(tokens_file_, tokens_);
@@ -270,6 +272,18 @@ OnlineBackupDialog::OnlineBackupDialog(std::map<DriveProvider, DriveAppConfig> c
     root->addSpacing(2);
     root->addWidget(files_);
     auto* btns = new QHBoxLayout();
+    // App keys are the developer's job (they ship with the release in cloud_apps.json). This small link stays for
+    // people who build PixelTrunk themselves; ordinary users never need it.
+    auto* dev = new QPushButton(QStringLiteral("Developer: app keys…"), this);
+    dev->setProperty("variant", QStringLiteral("link"));
+    dev->setCursor(Qt::PointingHandCursor);
+    connect(dev, &QPushButton::clicked, this, [this]() {
+        QMenu m(this);
+        for (DriveProvider p : {DriveProvider::GoogleDrive, DriveProvider::Dropbox, DriveProvider::OneDrive})
+            m.addAction(lookOf(p).name, this, [this, p]() { setUp(p); });
+        m.exec(QCursor::pos());
+    });
+    btns->addWidget(dev);
     btns->addStretch(1);
     auto* close = new QPushButton(QStringLiteral("Close"), this);
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
@@ -312,10 +326,12 @@ void OnlineBackupDialog::refresh() {
         const bool signed_in = tokens_.contains(p) && tokens_.at(p).valid();
         sign_btn_[p]->setEnabled(true);
         if (!cfg.configured()) {
-            pill(p, QStringLiteral("Needs setup"), "pill-warn");
-            status_[p]->setText(QStringLiteral("Connect it once with your own free app registration; PixelTrunk walks you through it."));
-            sign_btn_[p]->setText(QStringLiteral("Connect…"));
+            pill(p, QStringLiteral("Not available"), "pill-idle");
+            status_[p]->setText(QStringLiteral("This copy of PixelTrunk was released without %1 sign-in. Update to a release that includes it.")
+                                    .arg(lookOf(p).name));
+            sign_btn_[p]->setText(QStringLiteral("Sign in"));
             sign_btn_[p]->setProperty("variant", QStringLiteral("primary"));
+            sign_btn_[p]->setEnabled(false);
             backup_btn_[p]->setVisible(false);
         } else if (signed_in) {
             pill(p, QStringLiteral("Connected"), "pill-ok");
@@ -327,8 +343,8 @@ void OnlineBackupDialog::refresh() {
             backup_btn_[p]->setEnabled(true);
         } else {
             pill(p, QStringLiteral("Not signed in"), "pill-idle");
-            status_[p]->setText(QStringLiteral("Ready. Sign in once in your browser."));
-            sign_btn_[p]->setText(QStringLiteral("Sign in"));
+            status_[p]->setText(QStringLiteral("Opens %1 in your browser. Sign in, press Allow, and you're done.").arg(lookOf(p).name));
+            sign_btn_[p]->setText(QStringLiteral("Sign in with %1").arg(lookOf(p).name));
             sign_btn_[p]->setProperty("variant", QStringLiteral("primary"));
             backup_btn_[p]->setVisible(false);
         }

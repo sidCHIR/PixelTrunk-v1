@@ -1,6 +1,6 @@
 # Smart search (Pro)
 
-*Actions → Smart Search* (`Ctrl+K`), or *right-click → Find Similar (Smart Search)*.
+*Ctrl+K → type `/smart`* or `Ctrl+Shift+K`, or *right-click → Find Similar (Smart Search)*.
 
 Type what you're looking for ("blue potion bottle with a cork", "stone wall tile", "skeleton archer"), or drop /
 pick a reference image, and PixelTrunk ranks the library by how well each asset matches. Double-click a result to

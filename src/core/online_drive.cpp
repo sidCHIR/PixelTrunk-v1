@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QEventLoop>
+#include <QCoreApplication>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -532,7 +533,7 @@ DriveEndpoints defaultEndpoints(DriveProvider p) {
         case DriveProvider::GoogleDrive:
             return {QStringLiteral("https://accounts.google.com/o/oauth2/v2/auth"), QStringLiteral("https://oauth2.googleapis.com/token"),
                     QStringLiteral("https://www.googleapis.com"), QStringLiteral("https://www.googleapis.com"),
-                    QStringLiteral("https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.readonly openid email")};
+                    QStringLiteral("https://www.googleapis.com/auth/drive.file openid email")};
         case DriveProvider::Dropbox:
             return {QStringLiteral("https://www.dropbox.com/oauth2/authorize"), QStringLiteral("https://api.dropboxapi.com/oauth2/token"),
                     QStringLiteral("https://api.dropboxapi.com"), QStringLiteral("https://content.dropboxapi.com"),
@@ -560,9 +561,23 @@ DriveEndpoints defaultEndpoints(DriveProvider p) {
 
 std::map<DriveProvider, DriveAppConfig> loadDriveAppConfigs(const std::wstring& data_dir) {
     std::map<DriveProvider, DriveAppConfig> out;
+    // Layers, lowest first: IDs compiled into the build, cloud_apps.json shipped next to the program (the release
+    // ships the developer's app registration there, so users only ever click "Sign in"), then a per-user
+    // cloud_apps.json in the data folder (developer overrides and tests).
     QJsonObject file;
-    QFile f(QString::fromStdWString(data_dir + platform::nat(L"\\cloud_apps.json")));
-    if (f.open(QIODevice::ReadOnly)) file = QJsonDocument::fromJson(f.readAll()).object();
+    auto merge = [&file](const QString& path) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return;
+        const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+        for (auto it = o.begin(); it != o.end(); ++it) {
+            QJsonObject cur = file.value(it.key()).toObject();
+            const QJsonObject add = it.value().toObject();
+            for (auto j = add.begin(); j != add.end(); ++j) cur.insert(j.key(), j.value());
+            file.insert(it.key(), cur);
+        }
+    };
+    if (QCoreApplication::instance()) merge(QCoreApplication::applicationDirPath() + QStringLiteral("/cloud_apps.json"));
+    merge(QString::fromStdWString(data_dir + platform::nat(L"\\cloud_apps.json")));
     const std::pair<DriveProvider, std::pair<const char*, const char*>> builtin[] = {
         {DriveProvider::GoogleDrive, {PIXELTRUNK_GOOGLE_CLIENT_ID, PIXELTRUNK_GOOGLE_CLIENT_SECRET}},
         {DriveProvider::Dropbox, {PIXELTRUNK_DROPBOX_APP_KEY, ""}},

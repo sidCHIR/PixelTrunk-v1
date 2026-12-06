@@ -30,8 +30,12 @@ signals:
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;
 
+public:
+    void setBottomOffset(int px) { bottom_offset_ = px; reposition(); }
+
 private:
     void reposition();
+    int bottom_offset_ = 18;
 
     QWidget* host_ = nullptr;
     QLabel* count_lbl_ = nullptr;

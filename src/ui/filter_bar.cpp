@@ -27,14 +27,32 @@ FilterBar::FilterBar(QWidget* parent)
     primary_row_ = new QFrame(this);
     primary_row_->setObjectName(QStringLiteral("FilterBar"));
     auto* row = new QHBoxLayout(primary_row_);
-    row->setContentsMargins(12, 8, 12, 8);
-    row->setSpacing(8);
+    row->setContentsMargins(32, 4, 32, 10);
+    row->setSpacing(6);
 
+    // The text box lives in the floating command bar now; this hidden field keeps the filtering logic in one place.
     search_input_ = new QLineEdit(primary_row_);
-    search_input_->setMinimumWidth(90);
-    search_input_->setClearButtonEnabled(true);
-    search_input_->setPlaceholderText(QStringLiteral("Search sprites, models, sounds… try is:3d  is:audio  w>32  #enemy"));
-    row->addWidget(search_input_, 1);
+    search_input_->setVisible(false);
+
+    // Type chips (design): one click to show only sprites, models, sounds or fonts.
+    const std::pair<const char*, const char*> chips[] = {{"All", "ALL"}, {"Sprites", "KIND_IMAGE"}, {"3D models", "KIND_MODEL"},
+                                                         {"Audio", "KIND_AUDIO"}, {"Fonts", "KIND_FONT"}};
+    for (const auto& [label, key] : chips) {
+        auto* b = new QPushButton(QString::fromUtf8(label), primary_row_);
+        b->setProperty("variant", QStringLiteral("typechip"));
+        b->setCheckable(true);
+        b->setCursor(Qt::PointingHandCursor);
+        const QString k = QString::fromLatin1(key);
+        b->setProperty("kindKey", k);
+        connect(b, &QPushButton::clicked, this, [this, k]() {
+            const int idx = format_combo_->findData(k);
+            if (idx >= 0) format_combo_->setCurrentIndex(idx);
+            syncUiDecorations();
+        });
+        type_chips_.push_back(b);
+        row->addWidget(b);
+    }
+    row->addStretch(1);
 
     format_combo_ = new QComboBox(primary_row_);
     format_combo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -55,8 +73,6 @@ FilterBar::FilterBar(QWidget* parent)
     format_combo_->addItem(QStringLiteral("FBX"), QStringLiteral("FBX"));
     format_combo_->addItem(QStringLiteral("OBJ"), QStringLiteral("OBJ"));
     format_combo_->addItem(QStringLiteral("Blender (.blend)"), QStringLiteral("BLEND"));
-    row->addWidget(format_combo_);
-
     sort_combo_ = new QComboBox(primary_row_);
     sort_combo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     sort_combo_->setMinimumContentsLength(8);
@@ -68,7 +84,8 @@ FilterBar::FilterBar(QWidget* parent)
     sort_combo_->addItem(QStringLiteral("Format"), QStringLiteral("fmt_asc"));
     row->addWidget(sort_combo_);
 
-    fav_btn_ = new QPushButton(QStringLiteral("Favorites"), primary_row_);
+    sort_combo_->setToolTip(QStringLiteral("Sort order"));
+    fav_btn_ = new QPushButton(QStringLiteral("Starred"), primary_row_);
     fav_btn_->setProperty("variant", QStringLiteral("toggle"));
     fav_btn_->setCheckable(true);
     row->addWidget(fav_btn_);
@@ -78,8 +95,10 @@ FilterBar::FilterBar(QWidget* parent)
     adv_btn_->setCheckable(true);
     row->addWidget(adv_btn_);
 
-    save_search_btn_ = new QPushButton(QStringLiteral("Save Search"), primary_row_);
+    save_search_btn_ = new QPushButton(primary_row_);
     save_search_btn_->setProperty("variant", QStringLiteral("ghost"));
+    save_search_btn_->setToolTip(QStringLiteral("Save this search and filters to the sidebar"));
+    save_search_btn_->setFixedSize(32, 32);
     row->addWidget(save_search_btn_);
 
     clear_btn_ = new QPushButton(QStringLiteral("Clear"), primary_row_);
@@ -105,6 +124,13 @@ FilterBar::FilterBar(QWidget* parent)
         dlay->addWidget(out_combo);
     };
 
+    {
+        auto* lbl = new QLabel(QStringLiteral("Format:"), adv_drawer_);
+        lbl->setProperty("role", QStringLiteral("muted"));
+        dlay->addWidget(lbl);
+        format_combo_->setParent(adv_drawer_);
+        dlay->addWidget(format_combo_);
+    }
     addLabeledCombo(QStringLiteral("Dimensions:"), dim_combo_);
     dim_combo_->addItem(QStringLiteral("Any Size"), QStringLiteral("ANY"));
     dim_combo_->addItem(QStringLiteral("Small (≤ 128px)"), QStringLiteral("SMALL"));
@@ -239,6 +265,12 @@ void FilterBar::clearAllFilters(bool emit_signal) {
     applyCriteria(clean, emit_signal);
 }
 
+void FilterBar::setSearchText(const QString& text) {
+    if (search_input_->text() != text) search_input_->setText(text);
+}
+
+QString FilterBar::searchText() const { return search_input_->text(); }
+
 void FilterBar::focusSearchInput() {
     search_input_->setFocus(Qt::ShortcutFocusReason);
     search_input_->selectAll();
@@ -273,6 +305,12 @@ void FilterBar::syncUiDecorations() {
         tokens_.icon_secondary.isEmpty() ? QStringLiteral("#C6C6CE") : tokens_.icon_secondary));
 
     clear_btn_->setVisible(total_cnt > 0);
+
+    const QString fmt = QString::fromStdString(c.fmt);
+    for (QPushButton* b : type_chips_) {
+        const QString k = b->property("kindKey").toString();
+        b->setChecked(k == fmt || (k == QStringLiteral("ALL") && !fmt.startsWith(QStringLiteral("KIND_")) && fmt == QStringLiteral("ALL")));
+    }
 }
 
 void FilterBar::toggleAdvancedDrawer(bool open) {

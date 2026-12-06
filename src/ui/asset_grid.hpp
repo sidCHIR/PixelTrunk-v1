@@ -64,6 +64,8 @@ public:
     void setThemeTokens(const ThemeTokens& tokens);
     // Spread the cards evenly across the full width (no empty strip on the right).
     void justifyGrid();
+    // Leaves room under the last row for the floating command bar.
+    void setBottomInset(int px) { setViewportMargins(0, 0, 0, px); }
 
 signals:
     void favoriteStarClicked(iao::AssetId asset_id);
@@ -95,6 +97,8 @@ public:
 
     void setAppearance(const ThemeTokens& tokens, const UserPreferences& prefs);
     void setEmptyState(EmptyStateKind kind);
+    void setBottomInset(int px) { list_view_->setBottomInset(px); }
+    QPixmap emptyIllustration(const QString& glyph) const;
     void scheduleViewportThumbnails();
 
     AssetListView* view() const noexcept { return list_view_; }

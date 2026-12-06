@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <QWidget>
 
+#include <array>
 #include <utility>
 #include <vector>
 
@@ -30,6 +31,8 @@ public:
     void applySavedSearch(const SavedSearchItem& item);
     void clearAllFilters(bool emit_signal = true);
     void focusSearchInput();
+    void setSearchText(const QString& text);
+    QString searchText() const;
 
 signals:
     void filtersChanged();
@@ -48,6 +51,7 @@ private:
     QComboBox* format_combo_ = nullptr;
     QComboBox* sort_combo_ = nullptr;
     QPushButton* fav_btn_ = nullptr;
+    std::vector<QPushButton*> type_chips_;
     QPushButton* adv_btn_ = nullptr;
     QPushButton* save_search_btn_ = nullptr;
     QPushButton* clear_btn_ = nullptr;

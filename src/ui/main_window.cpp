@@ -18,6 +18,7 @@
 #include <QThread>
 #include "core/release_tools.hpp"
 #include "core/credits.hpp"
+#include <QPainter>
 #include <QRegularExpression>
 #include <set>
 #include "core/library_ops.hpp"
@@ -66,6 +67,48 @@
 #include <filesystem>
 
 namespace iao::ui {
+
+namespace {
+
+// The PixelTrunk mark from the design: five pixels in a checker, drawn crisp at any size.
+QPixmap pixelMark(int size, const QString& color) {
+    QPixmap pm(size * 2, size * 2);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    const double c = size / 3.0;
+    for (const auto& [x, y] : {std::pair{0, 0}, {2, 0}, {1, 1}, {0, 2}, {2, 2}}) p.fillRect(QRectF(x * c, y * c, c, c), QColor(color));
+    return pm;
+}
+
+// A rounded square with a project's initials, coloured from its name so each project keeps its colour.
+QPixmap initialsBadge(const QString& name, int size) {
+    static const char* colors[] = {"#5EE08A", "#FF7AC6", "#FFC83D", "#5BC8FF", "#A98BFF", "#FF8A3D"};
+    QString ini;
+    for (const QString& w : name.split(QRegularExpression(QStringLiteral("[\\s_-]+")), Qt::SkipEmptyParts)) {
+        ini += w.at(0).toUpper();
+        if (ini.size() == 2) break;
+    }
+    if (ini.size() < 2 && name.size() > 1) ini = name.left(2).toUpper();
+    const auto h = static_cast<std::size_t>(qHash(name));
+    QPixmap pm(size * 2, size * 2);
+    pm.setDevicePixelRatio(2.0);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(QString::fromLatin1(colors[h % 6])));
+    p.drawRoundedRect(QRectF(0, 0, size, size), size * 0.27, size * 0.27);
+    QFont f(uiFontFamily());
+    f.setPixelSize(static_cast<int>(size * 0.46));
+    f.setWeight(QFont::Bold);
+    p.setFont(f);
+    p.setPen(QColor(QStringLiteral("#101010")));
+    p.drawText(QRectF(0, 0, size, size), Qt::AlignCenter, ini);
+    return pm;
+}
+
+}  // namespace
 
 MainWindow::MainWindow(const AppStartupOptions& opts, QWidget* parent)
     : QMainWindow(parent),
@@ -298,71 +341,69 @@ void MainWindow::buildUi() {
     // 1. Top Command Header Bar (50px)
     auto* top_bar = new QFrame(central);
     top_bar->setObjectName(QStringLiteral("TopBar"));
-    top_bar->setFixedHeight(50);
+    top_bar->setFixedHeight(52);
     auto* tlay = new QHBoxLayout(top_bar);
-    tlay->setContentsMargins(14, 0, 14, 0);
+    tlay->setContentsMargins(18, 0, 14, 0);
     tlay->setSpacing(8);
 
+    // Design: pixel mark + PIXELTRUNK wordmark on the left; on the right only what you reach for constantly (undo, the
+    // mini browser, the project you're in, more actions, appearance). Everything else lives in the command bar (Ctrl+K).
     top_logo_ = new QLabel(top_bar);
-    top_logo_->setFixedSize(22, 22);
-    top_logo_->setScaledContents(true);
-    top_logo_->setPixmap(officialAppIcon().pixmap(QSize(22, 22)));
+    top_logo_->setFixedSize(18, 18);
     tlay->addWidget(top_logo_);
-
-    auto* app_title = new QLabel(QStringLiteral("PixelTrunk"), top_bar);
-    QFont tf = app_title->font();
-    tf.setPixelSize(14);
-    tf.setWeight(QFont::DemiBold);
-    app_title->setFont(tf);
-    app_title->setToolTip(QStringLiteral("PixelTrunk — Indie Asset Organizer · Organize faster. Create more."));
+    tlay->addSpacing(2);
+    auto* app_title = new QLabel(QStringLiteral("PIXELTRUNK"), top_bar);
+    app_title->setObjectName(QStringLiteral("Wordmark"));
+    app_title->setToolTip(QStringLiteral("PixelTrunk " PIXELTRUNK_VERSION " — Indie Asset Organizer"));
     tlay->addWidget(app_title);
 
-    auto* ver_pill = new QLabel(QStringLiteral("v" PIXELTRUNK_VERSION), top_bar);
-    ver_pill->setStyleSheet(QStringLiteral(
-        "padding: 2px 8px; border-radius: 10px; font-size: 10.5px; font-weight: 600;"));
-    ver_pill->setProperty("role", QStringLiteral("secondary"));
-    tlay->addWidget(ver_pill);
+    tlay->addStretch(1);
 
-    tlay->addSpacing(14);
+    auto iconButton = [top_bar](const QString& tip) {
+        auto* b = new QPushButton(top_bar);
+        b->setProperty("variant", QStringLiteral("ghost"));
+        b->setFixedSize(34, 34);
+        b->setIconSize(QSize(16, 16));
+        b->setToolTip(tip);
+        b->setAccessibleName(tip);
+        b->setCursor(Qt::PointingHandCursor);
+        return b;
+    };
 
-    btn_new_folder_ = new QPushButton(QStringLiteral("New Folder"), top_bar);
-    btn_new_folder_->setProperty("variant", QStringLiteral("ghost"));
+    btn_new_folder_ = new QPushButton(QStringLiteral("New Folder"), top_bar);  // kept for the shortcut path; lives in the sidebar
+    btn_new_folder_->setVisible(false);
     connect(btn_new_folder_, &QPushButton::clicked, this, [this]() { actionNewFolder(kInvalidFolderId); });
-    tlay->addWidget(btn_new_folder_);
 
-    btn_undo_ = new QPushButton(QStringLiteral("Undo"), top_bar);
-    btn_undo_->setProperty("variant", QStringLiteral("ghost"));
+    btn_undo_ = iconButton(QStringLiteral("Undo (Ctrl+Z)"));
     btn_undo_->setEnabled(false);
     connect(btn_undo_, &QPushButton::clicked, this, &MainWindow::actionUndo);
     tlay->addWidget(btn_undo_);
 
-    btn_actions_ = new QPushButton(QStringLiteral("Actions"), top_bar);
-    btn_actions_->setProperty("variant", QStringLiteral("ghost"));
-    connect(btn_actions_, &QPushButton::clicked, this, &MainWindow::showActionsDropdown);
-    tlay->addWidget(btn_actions_);
-
-    tlay->addStretch(1);
-
-    btn_mini_ = new QPushButton(QStringLiteral("Mini browser"), top_bar);
-    btn_mini_->setToolTip(QStringLiteral("Small always-on-top browser to drag assets into your engine (Ctrl+Alt+Space, from anywhere)"));
+    btn_mini_ = iconButton(QStringLiteral("Mini browser: a small always-on-top window to drag assets into your engine (Ctrl+Alt+Space)"));
     connect(btn_mini_, &QPushButton::clicked, this, [this]() { if (requirePro(ProFeature::FloatingBrowser)) floating_->toggle(); });
     btn_mini_->setVisible(isPro());
     tlay->addWidget(btn_mini_);
+    tlay->addSpacing(4);
 
     // Project switcher: always shows which game project you are in; menu lists every project.
     project_btn_ = new QPushButton(top_bar);
     project_btn_->setObjectName(QStringLiteral("ProjectSwitchButton"));
     project_btn_->setAccessibleName(QStringLiteral("Switch project"));
     project_btn_->setMinimumHeight(34);
+    project_btn_->setIconSize(QSize(22, 22));
     connect(project_btn_, &QPushButton::clicked, this, &MainWindow::showProjectSwitcher);
     tlay->addWidget(project_btn_);
+    tlay->addSpacing(4);
 
-    btn_theme_cycle_ = new QPushButton(top_bar);
-    btn_theme_cycle_->setProperty("variant", QStringLiteral("toggle"));
+    btn_actions_ = iconButton(QStringLiteral("More actions (or press Ctrl+K and type /)"));
+    connect(btn_actions_, &QPushButton::clicked, this, &MainWindow::showActionsDropdown);
+    tlay->addWidget(btn_actions_);
+
+    btn_theme_cycle_ = new QPushButton(top_bar);  // theme is chosen in Appearance now
+    btn_theme_cycle_->setVisible(false);
     connect(btn_theme_cycle_, &QPushButton::clicked, this, &MainWindow::actionCycleTheme);
-    tlay->addWidget(btn_theme_cycle_);
 
-    btn_appearance_ = new QPushButton(QStringLiteral("Appearance"), top_bar);
+    btn_appearance_ = iconButton(QStringLiteral("Appearance and settings"));
     connect(btn_appearance_, &QPushButton::clicked, this, &MainWindow::actionOpenAppearanceDialog);
     tlay->addWidget(btn_appearance_);
 
@@ -371,11 +412,12 @@ void MainWindow::buildUi() {
     // 2. Three-Panel Body Splitter
     auto* body_wrap = new QWidget(central);
     auto* bw_lay = new QHBoxLayout(body_wrap);
-    bw_lay->setContentsMargins(10, 10, 10, 10);
+    bw_lay->setContentsMargins(0, 0, 0, 0);
     bw_lay->setSpacing(0);
 
     main_splitter_ = new QSplitter(Qt::Horizontal, body_wrap);
     main_splitter_->setChildrenCollapsible(false);
+    main_splitter_->setHandleWidth(1);
 
     sidebar_ = new ExplorerSidebar(main_splitter_);
 
@@ -394,6 +436,13 @@ void MainWindow::buildUi() {
     c_lay->addWidget(breadcrumbs_);
     c_lay->addWidget(filter_bar_);
     c_lay->addWidget(grid_panel_, 1);
+
+    // The floating search / command bar from the design. Plain text searches the library; "/" lists every command.
+    command_bar_ = new CommandBar(center_panel);
+    command_bar_->setCommandProvider([this]() { return buildCommands(); });
+    connect(command_bar_, &CommandBar::searchTextChanged, this, [this](const QString& t) { filter_bar_->setSearchText(t); });
+    connect(command_bar_, &CommandBar::importRequested, this, &MainWindow::actionImportFiles);
+    grid_panel_->setBottomInset(76);
 
     inspector_ = new InspectorPanel(&thumbnails_, main_splitter_);
 
@@ -751,6 +800,7 @@ void MainWindow::buildUi() {
     connect(floating_, &FloatingBrowser::revealInLibraryRequested, this, &MainWindow::revealAssetInLibrary);
     selection_bar_ = new SelectionBar(grid_panel_);
     selection_bar_->setThemeTokens(tokens_);
+    selection_bar_->setBottomOffset(82);
     connect(selection_bar_, &SelectionBar::batchRenameClicked, this, &MainWindow::actionBatchRenameSelected);
     connect(selection_bar_, &SelectionBar::moveClicked, this, [this]() {
         actionCutSelected();
@@ -1001,11 +1051,13 @@ void MainWindow::syncProjectButton() {
     if (!project_btn_) return;
     if (const auto* act = registry_.active()) {
         const QString name = QString::fromStdString(act->name);
-        project_btn_->setText(QStringLiteral("%1  ▾").arg(name));
+        project_btn_->setText(QStringLiteral("%1   ▾").arg(name));
+        project_btn_->setIcon(QIcon(initialsBadge(name, 22)));
         project_btn_->setToolTip(QStringLiteral("%1\n%2\nClick to switch project (Ctrl+1…9)")
                                      .arg(name, QString::fromStdWString(act->workspace)));
     } else {
-        project_btn_->setText(QStringLiteral("No project  ▾"));
+        project_btn_->setText(QStringLiteral("No project   ▾"));
+        project_btn_->setIcon(QIcon());
         project_btn_->setToolTip(QStringLiteral("Create or open a project"));
     }
 }
@@ -1240,7 +1292,13 @@ void MainWindow::bindShortcuts() {
     connect(mini_sc, &QShortcut::activated, this, [this]() { if (requirePro(ProFeature::FloatingBrowser)) floating_->toggle(); });
     auto* export_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+X")), this);
     connect(export_sc, &QShortcut::activated, this, &MainWindow::actionExport);
-    auto* smart_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+K")), this);
+    auto* bar_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+K")), this);
+    connect(bar_sc, &QShortcut::activated, this, [this]() { command_bar_->focusSearch(); });
+    auto* help_sc = new QShortcut(QKeySequence(Qt::Key_F1), this);
+    connect(help_sc, &QShortcut::activated, this, &MainWindow::actionOpenAboutDialog);
+    auto* cmd_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+/")), this);
+    connect(cmd_sc, &QShortcut::activated, this, [this]() { command_bar_->openCommands(); });
+    auto* smart_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+K")), this);
     connect(smart_sc, &QShortcut::activated, this, [this]() { actionSmartSearch({}); });
     auto* profiles_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+X")), this);
     connect(profiles_sc, &QShortcut::activated, this, &MainWindow::actionExportProfiles);
@@ -1259,7 +1317,7 @@ void MainWindow::bindShortcuts() {
         auto* sc = new QShortcut(seq, this);
         connect(sc, &QShortcut::activated, this, handler);
     };
-    bind(QKeySequence(QStringLiteral("Ctrl+F")), [this]() { filter_bar_->focusSearchInput(); });
+    bind(QKeySequence(QStringLiteral("Ctrl+F")), [this]() { command_bar_->focusSearch(); });
     bind(QKeySequence(QStringLiteral("Ctrl+C")), [this]() { actionCopySelected(); });
     bind(QKeySequence(QStringLiteral("Ctrl+X")), [this]() { actionCutSelected(); });
     bind(QKeySequence(QStringLiteral("Ctrl+V")), [this]() { actionPaste(kInvalidFolderId); });
@@ -1288,10 +1346,9 @@ void MainWindow::applyPreferences(const UserPreferences& prefs, bool persist) {
     setStyleSheet(buildStylesheet(tokens_));
     DialogChrome::install(qobject_cast<QApplication*>(QCoreApplication::instance()), &tokens_);
 
-    top_logo_->setPixmap(officialAppIcon().pixmap(QSize(22, 22)));
-    btn_new_folder_->setIcon(renderIcon(QStringLiteral("new_folder"), 14, tokens_.icon_secondary));
-    btn_undo_->setIcon(renderIcon(QStringLiteral("undo"), 14, tokens_.icon_secondary));
-    btn_actions_->setIcon(renderIcon(QStringLiteral("more"), 14, tokens_.icon_secondary));
+    top_logo_->setPixmap(pixelMark(18, tokens_.accent));
+    btn_undo_->setIcon(renderIcon(QStringLiteral("undo"), 16, tokens_.icon_secondary));
+    btn_actions_->setIcon(renderIcon(QStringLiteral("more"), 16, tokens_.icon_secondary));
 
     QString t_icon = QStringLiteral("moon");
     QString t_label = QStringLiteral("Dark");
@@ -1307,10 +1364,12 @@ void MainWindow::applyPreferences(const UserPreferences& prefs, bool persist) {
     }
     btn_theme_cycle_->setIcon(renderIcon(t_icon, 14, tokens_.icon_secondary));
     btn_theme_cycle_->setText(t_label);
-    btn_appearance_->setIcon(renderIcon(QStringLiteral("settings"), 14, tokens_.icon_secondary));
+    btn_appearance_->setIcon(renderIcon(QStringLiteral("settings"), 16, tokens_.icon_secondary));
+    if (command_bar_) command_bar_->reposition();
     if (selection_bar_) selection_bar_->setThemeTokens(tokens_);
     if (floating_) floating_->setTokens(tokens_);
-    if (btn_mini_) btn_mini_->setIcon(renderIcon(QStringLiteral("grid"), 14, tokens_.icon_secondary));
+    if (btn_mini_) btn_mini_->setIcon(renderIcon(QStringLiteral("grid"), 16, tokens_.icon_secondary));
+    syncProjectButton();
 
     updating_thumb_slider_ = true;
     status_thumb_slider_->setValue(prefs_.thumbnail_size);
@@ -1763,8 +1822,9 @@ void MainWindow::syncTopAndStatusBars() {
     const ProjectEntry* p = registry_.active();
     const std::size_t u_cnt = p ? undo_manager_.undoCount(p->id) : 0;
     btn_undo_->setEnabled(u_cnt > 0 && !coordinator_.isBusy());
-    btn_undo_->setText(u_cnt > 0 ? QStringLiteral("Undo (%1)").arg(u_cnt) : QStringLiteral("Undo"));
+    btn_undo_->setToolTip(u_cnt > 0 ? QStringLiteral("Undo (Ctrl+Z) · %1 step(s) to undo").arg(u_cnt) : QStringLiteral("Nothing to undo"));
 
+    updateHeaderStats();
     const int shown = grid_model_->rowCount();
     const std::size_t total = grid_model_->totalProjectAssets();
     const std::size_t sel_n = grid_panel_->selectedAssetIds().size();
@@ -4307,155 +4367,203 @@ void MainWindow::actionRestoreMetadata() {
     setStatusMessage(QStringLiteral("Restored project metadata from backup."));
 }
 
-void MainWindow::showActionsDropdown() {
+std::vector<AppCommand> MainWindow::buildCommands() {
     const ProjectEntry* p = registry_.active();
+    const bool has_p = p != nullptr;
     const auto selected = grid_panel_->selectedAssets();
-    const bool any_source = std::any_of(selected.begin(), selected.end(), [](const AssetEntry& a) {
-        return a.scope == ScopeKind::Source;
-    });
-    const int hidden_cnt = p ? static_cast<int>(metadata_repo_.listHiddenItems(p->id).size()) : 0;
+    auto always = []() { return true; };
+    auto needProject = [this]() { return registry_.active() != nullptr; };
+    auto pro = [](const QString& t) { return isPro() ? t : t + QStringLiteral("  (Pro)"); };
 
-    QMenu m(this);
-    QAction* a_copy = m.addAction(
-        renderIcon(QStringLiteral("copy"), 14, tokens_.icon_secondary),
-        QStringLiteral("Copy\tCtrl+C"));
-    a_copy->setEnabled(!selected.empty());
-    connect(a_copy, &QAction::triggered, this, &MainWindow::actionCopySelected);
+    std::wstring pack_root;
+    if (!selected.empty() && selected.front().scope == ScopeKind::Source) {
+        pack_root = sourceRootOf(selected.front().path);
+    } else if (const auto snap = asset_index_.snapshot()) {
+        if (const FolderEntry* f = snap->findFolder(current_folder_id_); f && f->scope == ScopeKind::Source) pack_root = sourceRootOf(f->path);
+    }
+    const int hidden_cnt = has_p ? static_cast<int>(metadata_repo_.listHiddenItems(p->id).size()) : 0;
+    const std::size_t sel_n = selected.size();
 
-    QAction* a_cut = m.addAction(
-        renderIcon(QStringLiteral("cut"), 14, tokens_.icon_secondary),
-        QStringLiteral("Cut\tCtrl+X"));
-    a_cut->setEnabled(!selected.empty());
-    connect(a_cut, &QAction::triggered, this, &MainWindow::actionCutSelected);
+    std::vector<AppCommand> c;
+    auto add = [&c](QString group, QString id, QString title, QString detail, QString shortcut, QString keywords, std::function<bool()> en,
+                    std::function<void()> run) {
+        AppCommand a;
+        a.group = std::move(group);
+        a.id = std::move(id);
+        a.title = std::move(title);
+        a.detail = std::move(detail);
+        a.shortcut = std::move(shortcut);
+        a.keywords = std::move(keywords);
+        a.enabled = std::move(en);
+        a.run = std::move(run);
+        c.push_back(std::move(a));
+    };
 
-    QAction* a_paste = m.addAction(
-        renderIcon(QStringLiteral("paste"), 14, tokens_.icon_secondary),
-        QStringLiteral("Paste Here\tCtrl+V"));
-    a_paste->setEnabled(!all_assets_mode_ && (clipboardHasLocalUrls() || cut_manager_.hasFolderCut()));
-    connect(a_paste, &QAction::triggered, this, [this]() { actionPaste(kInvalidFolderId); });
-
-    m.addSeparator();
-
-    QAction* a_ren = m.addAction(
-        renderIcon(QStringLiteral("rename"), 14, tokens_.icon_secondary),
-        QStringLiteral("Rename...\tF2"));
-    a_ren->setEnabled(selected.size() == 1);
-    connect(a_ren, &QAction::triggered, this, &MainWindow::actionRenameSelectedAsset);
-
-    QAction* a_bren = m.addAction(
-        renderIcon(QStringLiteral("rename"), 14, tokens_.icon_secondary),
-        QStringLiteral("Batch Rename..."));
-    a_bren->setEnabled(selected.size() > 1);
-    connect(a_bren, &QAction::triggered, this, &MainWindow::actionBatchRenameSelected);
-
-    QAction* a_del = m.addAction(
-        renderIcon(QStringLiteral("trash"), 14, tokens_.danger),
-        any_source ? QStringLiteral("Move to Recycle Bin\tDel") : QStringLiteral("Delete / Recycle\tDel"));
-    a_del->setEnabled(!selected.empty());
-    connect(a_del, &QAction::triggered, this, &MainWindow::actionDeleteSelected);
-
-    m.addSeparator();
-
-    QAction* a_rec = m.addAction(QStringLiteral("Include Subfolders (Recursive)"));
-    a_rec->setCheckable(true);
-    a_rec->setChecked(recursive_browsing_);
-    connect(a_rec, &QAction::toggled, this, [this](bool checked) {
-        recursive_browsing_ = checked;
-        syncAllPresentations(grid_panel_->selectedAssetIds());
-    });
-
-    QAction* a_health = m.addAction(renderIcon(QStringLiteral("pulse"), 14, tokens_.icon_secondary),
-                                    QStringLiteral("Library Health..."));
-    a_health->setEnabled(p != nullptr);
-    connect(a_health, &QAction::triggered, this, &MainWindow::actionLibraryHealth);
-
-    QAction* a_credits = m.addAction(renderIcon(QStringLiteral("export"), 14, tokens_.icon_secondary),
-                                     selected.empty() ? QStringLiteral("Export Credits for Workspace...")
-                                                      : QStringLiteral("Export Credits for Selection..."));
-    a_credits->setEnabled(p != nullptr);
-    connect(a_credits, &QAction::triggered, this, [this]() { actionExportCredits(); });
-
+    const QString g_files = QStringLiteral("Files");
+    add(g_files, QStringLiteral("import"), QStringLiteral("Import files…"), QStringLiteral("Copy images, models, sounds or fonts into the folder you're viewing."),
+        {}, QStringLiteral("add copy drop"), needProject, [this]() { actionImportFiles(); });
+    add(g_files, QStringLiteral("new_folder"), QStringLiteral("New folder"), QStringLiteral("Create a folder inside the one you're viewing."), {},
+        QStringLiteral("create directory"), needProject, [this]() { actionNewFolder(kInvalidFolderId); });
+    add(g_files, QStringLiteral("rename"), QStringLiteral("Rename…"), QStringLiteral("Rename the selected file."), QStringLiteral("F2"), {},
+        [sel_n]() { return sel_n == 1; }, [this]() { actionRenameSelectedAsset(); });
+    add(g_files, QStringLiteral("batch_rename"), QStringLiteral("Batch rename…"), QStringLiteral("Rename several files at once with a pattern."), {},
+        QStringLiteral("pattern numbering"), [sel_n]() { return sel_n > 1; }, [this]() { actionBatchRenameSelected(); });
+    add(g_files, QStringLiteral("delete"), QStringLiteral("Delete"), QStringLiteral("Move the selection to the Recycle Bin (you can undo)."), QStringLiteral("Del"),
+        QStringLiteral("remove recycle trash"), [sel_n]() { return sel_n > 0; }, [this]() { actionDeleteSelected(); });
     {
-        // Pack info for the Source being browsed (or the selected Source asset).
-        std::wstring root;
-        if (!selected.empty() && selected.front().scope == ScopeKind::Source) {
-            root = sourceRootOf(selected.front().path);
-        } else if (const auto snap = asset_index_.snapshot()) {
-            if (const FolderEntry* f = snap->findFolder(current_folder_id_); f && f->scope == ScopeKind::Source) {
-                root = sourceRootOf(f->path);
-            }
-        }
-        QAction* a_pack = m.addAction(QStringLiteral("Pack Info & License..."));
-        a_pack->setEnabled(!root.empty());
-        connect(a_pack, &QAction::triggered, this, [this, root]() { actionEditPackInfo(root); });
+        AppCommand a;
+        a.group = g_files;
+        a.id = QStringLiteral("recursive");
+        a.title = QStringLiteral("Show files in subfolders too");
+        a.detail = QStringLiteral("List everything below the current folder, not just its own files.");
+        a.keywords = QStringLiteral("recursive include subfolders");
+        a.checkable = true;
+        a.checked = [this]() { return recursive_browsing_; };
+        a.enabled = always;
+        a.run = [this]() {
+            recursive_browsing_ = !recursive_browsing_;
+            syncAllPresentations(grid_panel_->selectedAssetIds());
+        };
+        c.push_back(std::move(a));
     }
 
-    QAction* a_dup = m.addAction(QStringLiteral("Find Duplicates in Workspace..."));
-    a_dup->setEnabled(p != nullptr);
-    connect(a_dup, &QAction::triggered, this, &MainWindow::actionScanDuplicates);
+    const QString g_find = QStringLiteral("Find");
+    add(g_find, QStringLiteral("smart"), pro(QStringLiteral("Smart search…")), QStringLiteral("Describe what you want, or show a picture, and find look-alikes."),
+        QStringLiteral("Ctrl+Shift+K"), QStringLiteral("ai visual similar describe"), needProject, [this]() { actionSmartSearch({}); });
+    add(g_find, QStringLiteral("search_all"), QStringLiteral("Search all projects…"), QStringLiteral("Look for an asset across every project at once."), {}, {}, always,
+        [this]() { runTool(QStringLiteral("search_all")); });
+    add(g_find, QStringLiteral("duplicates"), QStringLiteral("Find duplicates…"), QStringLiteral("Spot identical files in the Workspace and clear out the extras."), {},
+        QStringLiteral("same copies"), needProject, [this]() { actionScanDuplicates(); });
+    add(g_find, QStringLiteral("zip"), QStringLiteral("Browse a ZIP pack…"), QStringLiteral("Look inside a downloaded .zip and import only what you need."), {},
+        QStringLiteral("archive"), needProject, [this]() { runTool(QStringLiteral("zip")); });
 
-    m.addAction(QStringLiteral("Export Selection (Folder or ZIP)...\tCtrl+Shift+X"), this, &MainWindow::actionExport);
-    m.addAction(QStringLiteral("Export Profiles...\tCtrl+Alt+X"), this, &MainWindow::actionExportProfiles)->setEnabled(p != nullptr);
-    m.addAction(isPro() ? QStringLiteral("Smart Search (Describe or Show a Picture)...\tCtrl+K") : QStringLiteral("Smart Search...  (Pro)"), this,
-                [this]() { actionSmartSearch({}); })->setEnabled(p != nullptr);
-    QAction* a_csv = m.addAction(QStringLiteral("Export Current View to CSV..."));
-    a_csv->setEnabled(grid_model_->rowCount() > 0);
-    connect(a_csv, &QAction::triggered, this, &MainWindow::actionExportCsv);
+    const QString g_org = QStringLiteral("Organise");
+    add(g_org, QStringLiteral("rules"), QStringLiteral("Organise with rules…"), QStringLiteral("Sort files into folders automatically by name, type or size."), {},
+        QStringLiteral("auto sort"), needProject, [this]() { runTool(QStringLiteral("rules")); });
+    add(g_org, QStringLiteral("clean_tags"), QStringLiteral("Clean up tags…"), QStringLiteral("Merge, rename or remove tags in one place."), {}, {}, needProject,
+        [this]() { runTool(QStringLiteral("clean_tags")); });
+    add(g_org, QStringLiteral("hidden"), QStringLiteral("Hidden items (%1)…").arg(hidden_cnt), QStringLiteral("Bring back folders or files you hid from the library."),
+        {}, QStringLiteral("unhide restore"), needProject, [this]() { actionManageHiddenItems(); });
+    add(g_org, QStringLiteral("variants"), QStringLiteral("Rebuild variants"), QStringLiteral("Re-create resized or recoloured copies after the original changed."),
+        {}, {}, needProject, [this]() { runTool(QStringLiteral("rebuild_variants")); });
 
+    const QString g_exp = QStringLiteral("Export & credits");
+    add(g_exp, QStringLiteral("export"), QStringLiteral("Export selection…"), QStringLiteral("Copy the selection to a folder or a .zip, optionally resized."),
+        QStringLiteral("Ctrl+Shift+X"), QStringLiteral("zip save"), always, [this]() { actionExport(); });
+    add(g_exp, QStringLiteral("profiles"), QStringLiteral("Export profiles…"), QStringLiteral("Saved export settings you can reuse with one click."),
+        QStringLiteral("Ctrl+Alt+X"), {}, needProject, [this]() { actionExportProfiles(); });
+    add(g_exp, QStringLiteral("credits"), sel_n ? QStringLiteral("Export credits for selection…") : QStringLiteral("Export credits…"),
+        QStringLiteral("Write the attribution text your game needs for the assets you use."), {}, QStringLiteral("license attribution"), needProject,
+        [this]() { actionExportCredits(); });
+    add(g_exp, QStringLiteral("pack_info"), QStringLiteral("Pack info & license…"), QStringLiteral("Record who made a source pack and its license."), {},
+        QStringLiteral("author license source"), [pack_root]() { return !pack_root.empty(); }, [this, pack_root]() { actionEditPackInfo(pack_root); });
+    add(g_exp, QStringLiteral("csv"), QStringLiteral("Export list as CSV…"), QStringLiteral("Save the assets you're viewing as a spreadsheet."), {},
+        QStringLiteral("spreadsheet excel"), [this]() { return grid_model_->rowCount() > 0; }, [this]() { actionExportCsv(); });
+
+    const QString g_rel = QStringLiteral("Release & review");
+    add(g_rel, QStringLiteral("audit"), QStringLiteral("Release audit…"), QStringLiteral("Check for missing credits, huge files and broken references before shipping."),
+        {}, QStringLiteral("check ship"), needProject, [this]() { runTool(QStringLiteral("audit")); });
+    add(g_rel, QStringLiteral("validate"), QStringLiteral("Validate assets…"), QStringLiteral("Find files that are broken, oversized or the wrong format."), {}, {},
+        needProject, [this]() { runTool(QStringLiteral("validate")); });
+    add(g_rel, QStringLiteral("release_record"), QStringLiteral("Record release…"), QStringLiteral("Save a fingerprint of exactly what went into a build."), {}, {},
+        needProject, [this]() { runTool(QStringLiteral("release_record")); });
+    add(g_rel, QStringLiteral("release_verify"), QStringLiteral("Verify release…"), QStringLiteral("Compare a build folder with a recorded release."), {}, {}, needProject,
+        [this]() { runTool(QStringLiteral("release_verify")); });
+    add(g_rel, QStringLiteral("review_open"), QStringLiteral("Open review package…"), QStringLiteral("Open a package a teammate sent you for feedback."), {}, {}, always,
+        [this]() { runTool(QStringLiteral("review_open")); });
+    add(g_rel, QStringLiteral("review_import"), QStringLiteral("Import review feedback…"), QStringLiteral("Bring a teammate's comments back into this project."), {}, {},
+        needProject, [this]() { runTool(QStringLiteral("review_import")); });
+    add(g_rel, QStringLiteral("pack_update"), QStringLiteral("Review a pack update…"), QStringLiteral("See what changed in a new version of a source pack."), {}, {},
+        needProject, [this]() { runTool(QStringLiteral("pack_update")); });
+
+    const QString g_bak = QStringLiteral("Backup & online drives");
+    add(g_bak, QStringLiteral("drives"), pro(QStringLiteral("Online drives…")), QStringLiteral("Sign in to Google Drive, Dropbox or OneDrive and back up there."), {},
+        QStringLiteral("google dropbox onedrive cloud sign in"), needProject, [this]() { actionOnlineBackup(); });
+    add(g_bak, QStringLiteral("drive_browse"), pro(QStringLiteral("Browse online drive…")), QStringLiteral("Download or restore files from a connected drive."), {},
+        QStringLiteral("cloud download restore"), needProject, [this]() { actionBrowseOnlineDrive(); });
+    add(g_bak, QStringLiteral("backup"), QStringLiteral("Back up project…"), QStringLiteral("Save the whole project to a folder (or a synced cloud folder)."), {},
+        {}, needProject, [this]() { actionBackupToCloud(); });
+    add(g_bak, QStringLiteral("restore"), QStringLiteral("Restore project from backup…"), QStringLiteral("Bring a project back from a backup you made earlier."), {}, {},
+        always, [this]() { runTool(QStringLiteral("restore")); });
+    add(g_bak, QStringLiteral("cloud_source"), QStringLiteral("Add cloud folder as source…"), QStringLiteral("Use a Dropbox/Drive/OneDrive folder on this PC as a source pack."),
+        {}, {}, needProject, [this]() { actionAddCloudSource(); });
+    add(g_bak, QStringLiteral("meta_backup"), QStringLiteral("Back up tags & notes…"), QStringLiteral("Save just favorites, tags, notes and collections to one file."),
+        {}, QStringLiteral("metadata"), needProject, [this]() { actionBackupMetadata(); });
+    add(g_bak, QStringLiteral("meta_restore"), QStringLiteral("Restore tags & notes…"), QStringLiteral("Load favorites, tags, notes and collections from a backup file."),
+        {}, QStringLiteral("metadata"), needProject, [this]() { actionRestoreMetadata(); });
+
+    const QString g_app = QStringLiteral("PixelTrunk");
+    add(g_app, QStringLiteral("health"), QStringLiteral("Library health…"), QStringLiteral("See indexing status, offline drives and anything that needs attention."),
+        {}, QStringLiteral("status offline index"), needProject, [this]() { actionLibraryHealth(); });
+    add(g_app, QStringLiteral("mini"), pro(QStringLiteral("Mini browser")), QStringLiteral("A small always-on-top window to drag assets into your engine."),
+        QStringLiteral("Ctrl+Alt+Space"), QStringLiteral("floating"), always, [this]() { if (requirePro(ProFeature::FloatingBrowser)) floating_->toggle(); });
+    add(g_app, QStringLiteral("appearance"), QStringLiteral("Appearance…"), QStringLiteral("Theme (System, Dark, OLED), accent colour, thumbnail size."), {},
+        QStringLiteral("theme dark light color settings"), always, [this]() { actionOpenAppearanceDialog(); });
+    add(g_app, QStringLiteral("about"), QStringLiteral("Help & about"), QStringLiteral("Shortcuts, version and where your data is kept."), QStringLiteral("F1"),
+        QStringLiteral("shortcuts version"), always, [this]() { actionOpenAboutDialog(); });
+    return c;
+}
+
+void MainWindow::actionImportFiles() {
+    if (!registry_.active()) {
+        actionNewProject();
+        return;
+    }
+    const QStringList files = QFileDialog::getOpenFileNames(this, QStringLiteral("Import into this folder"), {},
+                                                            QStringLiteral("Assets (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tga *.psd *.aseprite *.ase "
+                                                                           "*.glb *.gltf *.fbx *.obj *.blend *.wav *.ogg *.mp3 *.flac *.ttf *.otf);;All files (*)"));
+    if (files.isEmpty()) return;
+    std::vector<std::wstring> paths;
+    for (const QString& f : files) paths.push_back(platform::normalizeSeparators(QDir::toNativeSeparators(f).toStdWString()));
+    actionDropExternalFiles(kInvalidFolderId, paths);
+}
+
+void MainWindow::showActionsDropdown() {
+    // A short menu: one entry per group, each opening its own list; every entry has a plain tooltip. Copy, cut, paste
+    // and delete are on the right-click menu and the selection bar, where you already are when you need them.
+    QMenu m(this);
+    m.setToolTipsVisible(true);
+    QAction* all = m.addAction(renderIcon(QStringLiteral("search"), 14, tokens_.icon_secondary), QStringLiteral("All commands…\tCtrl+/"));
+    connect(all, &QAction::triggered, this, [this]() { command_bar_->openCommands(); });
     m.addSeparator();
+    const auto cmds = buildCommands();
+    QMenu* sub = nullptr;
+    QString group;
+    for (const AppCommand& cmd : cmds) {
+        if (cmd.group != group) {
+            group = cmd.group;
+            sub = m.addMenu(QString(group).replace(QLatin1Char('&'), QStringLiteral("&&")));
+            sub->setToolTipsVisible(true);
+        }
+        QString text = cmd.title;
+        text.replace(QLatin1Char('&'), QStringLiteral("&&"));
+        if (!cmd.shortcut.isEmpty()) text += QLatin1Char('\t') + cmd.shortcut;
+        QAction* a = sub->addAction(text);
+        a->setToolTip(cmd.detail);
+        a->setStatusTip(cmd.detail);
+        if (cmd.checkable) {
+            a->setCheckable(true);
+            a->setChecked(cmd.checked && cmd.checked());
+        }
+        a->setEnabled(!cmd.enabled || cmd.enabled());
+        const auto run = cmd.run;
+        connect(a, &QAction::triggered, this, [run]() { if (run) run(); });
+    }
+    m.exec(btn_actions_->mapToGlobal(QPoint(btn_actions_->width() - m.sizeHint().width(), btn_actions_->height() + 4)));
+}
 
-    QAction* a_bak = m.addAction(QStringLiteral("Backup Project Metadata..."));
-    a_bak->setEnabled(p != nullptr);
-    connect(a_bak, &QAction::triggered, this, &MainWindow::actionBackupMetadata);
-
-    QAction* a_tags = m.addAction(QStringLiteral("Clean Up Tags..."));
-    a_tags->setEnabled(p != nullptr);
-    connect(a_tags, &QAction::triggered, this, [this]() { runTool(QStringLiteral("clean_tags")); });
-    QAction* a_val = m.addAction(QStringLiteral("Validate Assets..."));
-    a_val->setEnabled(p != nullptr);
-    connect(a_val, &QAction::triggered, this, [this]() { runTool(QStringLiteral("validate")); });
-
-    m.addAction(QStringLiteral("Organise with Rules..."), this, [this]() { runTool(QStringLiteral("rules")); })->setEnabled(p != nullptr);
-    m.addAction(QStringLiteral("Search All Projects..."), this, [this]() { runTool(QStringLiteral("search_all")); });
-    m.addAction(QStringLiteral("Browse a ZIP Pack..."), this, [this]() { runTool(QStringLiteral("zip")); })->setEnabled(p != nullptr);
-    m.addAction(QStringLiteral("Review a Source Pack Update..."), this, [this]() { runTool(QStringLiteral("pack_update")); })->setEnabled(p != nullptr);
-    m.addAction(QStringLiteral("Rebuild Variants"), this, [this]() { runTool(QStringLiteral("rebuild_variants")); })->setEnabled(p != nullptr);
-    m.addSeparator();
-    m.addAction(QStringLiteral("Release Audit..."), this, [this]() { runTool(QStringLiteral("audit")); })->setEnabled(p != nullptr);
-    m.addAction(QStringLiteral("Record Release..."), this, [this]() { runTool(QStringLiteral("release_record")); })->setEnabled(p != nullptr);
-    m.addAction(QStringLiteral("Verify Release..."), this, [this]() { runTool(QStringLiteral("release_verify")); })->setEnabled(p != nullptr);
-    m.addAction(QStringLiteral("Open Review Package..."), this, [this]() { runTool(QStringLiteral("review_open")); });
-    m.addAction(QStringLiteral("Import Review Feedback..."), this, [this]() { runTool(QStringLiteral("review_import")); })->setEnabled(p != nullptr);
-    m.addSeparator();
-
-    m.addAction(isPro() ? QStringLiteral("Online Backup (Google Drive, Dropbox, OneDrive)...") : QStringLiteral("Online Backup...  (Pro)"), this,
-                &MainWindow::actionOnlineBackup)->setEnabled(p != nullptr);
-    m.addAction(isPro() ? QStringLiteral("Browse Online Drive (Download, Restore)...") : QStringLiteral("Browse Online Drive...  (Pro)"), this,
-                &MainWindow::actionBrowseOnlineDrive)->setEnabled(p != nullptr);
-    QAction* a_cloud = m.addAction(QStringLiteral("Back up Project to Cloud or Folder..."));
-    a_cloud->setEnabled(p != nullptr);
-    connect(a_cloud, &QAction::triggered, this, &MainWindow::actionBackupToCloud);
-
-    m.addAction(QStringLiteral("Restore Project from Backup..."), this, [this]() { runTool(QStringLiteral("restore")); });
-
-    QAction* a_cloud_src = m.addAction(QStringLiteral("Add Cloud Folder as Source..."));
-    a_cloud_src->setEnabled(p != nullptr);
-    connect(a_cloud_src, &QAction::triggered, this, &MainWindow::actionAddCloudSource);
-
-    QAction* a_hid = m.addAction(QStringLiteral("Manage Hidden Library Items (%1)...").arg(hidden_cnt));
-    a_hid->setEnabled(p != nullptr);
-    connect(a_hid, &QAction::triggered, this, &MainWindow::actionManageHiddenItems);
-
-    QAction* a_res = m.addAction(QStringLiteral("Restore Project Metadata..."));
-    a_res->setEnabled(p != nullptr);
-    connect(a_res, &QAction::triggered, this, &MainWindow::actionRestoreMetadata);
-
-    m.addSeparator();
-
-    QAction* a_about = m.addAction(QStringLiteral("Help && About PixelTrunk..."));
-    connect(a_about, &QAction::triggered, this, &MainWindow::actionOpenAboutDialog);
-
-    m.exec(btn_actions_->mapToGlobal(btn_actions_->rect().bottomLeft()));
+void MainWindow::updateHeaderStats() {
+    int sprites = 0, models = 0;
+    const int n = grid_model_->rowCount();
+    for (int i = 0; i < n; ++i) {
+        const AssetEntry* a = grid_model_->assetAtRow(i);
+        if (!a) continue;
+        const ImageFormat f = a->fmt.load();
+        if (isModelFormat(f)) ++models;
+        else if (!isNonImageFormat(f)) ++sprites;
+    }
+    breadcrumbs_->setStats(n, sprites, models, QString::fromStdString(formatByteSize(grid_model_->visibleTotalBytes())));
+    if (command_bar_) command_bar_->setSearchText(filter_bar_->searchText());
 }
 
 void MainWindow::actionCycleTheme() {

@@ -13,6 +13,7 @@
 
 #include <QApplication>
 #include <QDateTime>
+#include <QCoreApplication>
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -172,6 +173,8 @@ DriveToken liveToken() {
 namespace {
 const char* const kRaw0 = "{\"access_token\":\"A\",\"refresh_token\":\"R\",\"expires_in\":3600,\"token_type\":\"Bearer\"}";
 const char* const kRaw1 = "{\"error\":\"invalid_grant\",\"error_description\":\"Code expired\"}";
+const char* const kRawShipped = "{\"google\":{\"client_id\":\"shipped.apps.googleusercontent.com\",\"client_secret\":\"gs\"},\"dropbox\":{\"client_id\":\"shipped-dbx\"}}";
+const char* const kRawMine = "{\"dropbox\":{\"client_id\":\"mine\"}}";
 const char* const kRaw2 = "{\"dropbox\":{\"client_id\":\"dbx-key\",\"api_base\":\"http://127.0.0.1:1\"},\"google\":{\"client_id\":\"g\",\"client_secret\":\"s\"}}";
 const char* const kRaw3 = "{\"access_token\":\"fresh\",\"expires_in\":3600,\"refresh_token\":\"rotated\"}";
 const char* const kRaw4 = "{\"session_id\":\"S1\"}";
@@ -476,6 +479,34 @@ private slots:
         QVERIFY(cfgs[DriveProvider::Dropbox].configured());
         QCOMPARE(cfgs[DriveProvider::GoogleDrive].client_secret, QStringLiteral("s"));
         QVERIFY(cfgs[DriveProvider::OneDrive].endpoints.api_base.startsWith(QStringLiteral("https://graph.microsoft.com")));
+    }
+
+    void googleUsesOnlyNonSensitiveScopes() {
+        // drive.readonly / drive are restricted scopes (paid security assessment for public apps); 2.4 uses drive.file only.
+        const QString scope = defaultEndpoints(DriveProvider::GoogleDrive).scope;
+        QVERIFY(scope.contains(QStringLiteral("auth/drive.file")));
+        QVERIFY(!scope.contains(QStringLiteral("drive.readonly")));
+        QVERIFY(!scope.split(QLatin1Char(' ')).contains(QStringLiteral("https://www.googleapis.com/auth/drive")));
+    }
+
+    void releaseShippedAppIdsAreUsedAndUserFileOverrides() {
+        // A cloud_apps.json next to the program (shipped with the release) configures sign-in for every user.
+        const QString shipped = QCoreApplication::applicationDirPath() + QStringLiteral("/cloud_apps.json");
+        QFile::remove(shipped);
+        {
+            QFile f(shipped);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(kRawShipped);
+        }
+        QTemporaryDir data;
+        auto cfgs = loadDriveAppConfigs(base(data));
+        QCOMPARE(cfgs[DriveProvider::GoogleDrive].client_id, QStringLiteral("shipped.apps.googleusercontent.com"));
+        QVERIFY(cfgs[DriveProvider::Dropbox].configured());
+        writeBytes(base(data) + L"\\cloud_apps.json", kRawMine);
+        cfgs = loadDriveAppConfigs(base(data));
+        QCOMPARE(cfgs[DriveProvider::Dropbox].client_id, QStringLiteral("mine"));
+        QCOMPARE(cfgs[DriveProvider::GoogleDrive].client_secret, QStringLiteral("gs"));
+        QFile::remove(shipped);
     }
 
     void tokensAreEncryptedAtRest() {

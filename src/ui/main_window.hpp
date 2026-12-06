@@ -26,6 +26,7 @@
 #include "platform/windows_platform.hpp"
 #include "ui/asset_grid.hpp"
 #include "ui/breadcrumbs.hpp"
+#include "ui/command_bar.hpp"
 #include "ui/dialogs.hpp"
 #include "ui/feature_dialogs.hpp"
 #include "ui/filter_bar.hpp"
@@ -327,6 +328,10 @@ private:
     static constexpr int kMiniBrowserHotkeyId = 0xB10;
     std::vector<std::wstring> tray_paths_;
     SelectionBar* selection_bar_ = nullptr;
+    CommandBar* command_bar_ = nullptr;
+    std::vector<AppCommand> buildCommands();
+    void actionImportFiles();
+    void updateHeaderStats();
 
     // Body 3-panel splitter & views
     QSplitter* main_splitter_ = nullptr;

@@ -370,8 +370,8 @@ InspectorPanel::InspectorPanel(ThumbnailPipeline* pipeline, QWidget* parent)
     body->addWidget(act_hdr);
 
     btn_send_engine_ = new QPushButton(content);
-    btn_send_engine_->setProperty("variant", QStringLiteral("primary"));
-    btn_send_engine_->setMinimumHeight(38);
+    btn_send_engine_->setProperty("variant", QStringLiteral("send"));
+    btn_send_engine_->setMinimumHeight(42);
     btn_send_engine_->setToolTip(QStringLiteral("Copy the selected assets into the linked engine project (Ctrl+E)"));
     btn_send_engine_->setVisible(false);
     btn_send_engine_->setEnabled(false);

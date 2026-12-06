@@ -2,6 +2,7 @@
 #include "ui/icons.hpp"
 
 #include <QStyle>
+#include <QVBoxLayout>
 
 namespace iao::ui {
 
@@ -9,9 +10,15 @@ BreadcrumbBar::BreadcrumbBar(QWidget* parent)
     : QFrame(parent) {
     setObjectName(QStringLiteral("BreadcrumbBar"));
 
-    auto* root = new QHBoxLayout(this);
-    root->setContentsMargins(12, 7, 12, 7);
+    // Design header: a small mono path ("assets / characters") over a large title with the item count, and a strip of
+    // quick numbers on the right.
+    auto* outer = new QVBoxLayout(this);
+    outer->setContentsMargins(32, 22, 32, 14);
+    outer->setSpacing(4);
+    auto* root = new QHBoxLayout();
+    root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(6);
+    outer->addLayout(root);
 
     scope_pill_ = new QFrame(this);
     scope_pill_->setObjectName(QStringLiteral("ScopePill"));
@@ -76,6 +83,57 @@ BreadcrumbBar::BreadcrumbBar(QWidget* parent)
     sw_lay->addWidget(btn_current_folder_);
     sw_lay->addWidget(btn_all_assets_);
     root->addWidget(switch_box, 0);
+
+    auto* title_row = new QHBoxLayout();
+    title_row->setContentsMargins(0, 0, 0, 0);
+    title_row->setSpacing(10);
+    title_ = new QLabel(this);
+    title_->setProperty("role", QStringLiteral("h1"));
+    title_->setTextFormat(Qt::RichText);
+    title_->setMinimumWidth(0);
+    title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    title_row->addWidget(title_, 1, Qt::AlignBottom);
+
+    stats_ = new QFrame(this);
+    stats_->setObjectName(QStringLiteral("StatStrip"));
+    auto* sl = new QHBoxLayout(stats_);
+    sl->setContentsMargins(0, 0, 0, 0);
+    sl->setSpacing(1);
+    for (int i = 0; i < 3; ++i) {
+        auto* cell = new QFrame(stats_);
+        cell->setObjectName(QStringLiteral("StatCell"));
+        if (i == 0) cell->setProperty("first", true);
+        if (i == 2) cell->setProperty("last", true);
+        auto* cl = new QVBoxLayout(cell);
+        cl->setContentsMargins(14, 8, 18, 9);
+        cl->setSpacing(1);
+        stat_label_[i] = new QLabel(cell);
+        stat_label_[i]->setProperty("role", QStringLiteral("stat-label"));
+        stat_value_[i] = new QLabel(QStringLiteral("0"), cell);
+        stat_value_[i]->setProperty("role", QStringLiteral("stat-value"));
+        cl->addWidget(stat_label_[i]);
+        cl->addWidget(stat_value_[i]);
+        sl->addWidget(cell, 1);
+    }
+    stat_label_[0]->setText(QStringLiteral("2D sprites"));
+    stat_label_[1]->setText(QStringLiteral("3D models"));
+    stat_label_[2]->setText(QStringLiteral("Total size"));
+    title_row->addWidget(stats_, 0, Qt::AlignBottom);
+    outer->addLayout(title_row);
+}
+
+void BreadcrumbBar::setStats(int shown, int sprites, int models, const QString& size_text) {
+    shown_ = shown;
+    stat_value_[0]->setText(QString::number(sprites));
+    stat_value_[1]->setText(QString::number(models));
+    stat_value_[2]->setText(size_text);
+    renderTitle();
+}
+
+void BreadcrumbBar::renderTitle() {
+    title_->setText(QStringLiteral("%1 <span style=\"color:%2; font-weight:400\">%3</span>")
+                        .arg(title_text_.toHtmlEscaped(), tokens_.text_muted)
+                        .arg(shown_));
 }
 
 void BreadcrumbBar::setThemeTokens(const ThemeTokens& tokens) {
@@ -126,23 +184,26 @@ void BreadcrumbBar::updateState(
 
     if (show_all || !snapshot || !cur) {
         auto* lbl = new QLabel(
-            snapshot ? QStringLiteral("All Sources & Workspace Folders") : QStringLiteral("No Project Loaded"),
+            snapshot ? QStringLiteral("every source and workspace folder") : QStringLiteral("no project open"),
             trail_container_);
-        lbl->setProperty("role", QStringLiteral("secondary"));
+        lbl->setProperty("role", QStringLiteral("crumb-path"));
         trail_layout_->addWidget(lbl);
+        title_text_ = snapshot ? QStringLiteral("All assets") : QStringLiteral("No project");
     } else {
         const auto chain = snapshot->breadcrumbChain(current_folder_id);
         for (std::size_t i = 0; i < chain.size(); ++i) {
             const FolderEntry* f = snapshot->findFolder(chain[i]);
             if (!f) continue;
             if (i > 0) {
-                auto* sep = new QLabel(QStringLiteral("›"), trail_container_);
-                sep->setProperty("role", QStringLiteral("muted"));
+                auto* sep = new QLabel(QStringLiteral("/"), trail_container_);
+                sep->setProperty("role", QStringLiteral("crumb-path"));
                 trail_layout_->addWidget(sep);
             }
             auto* crumb = new QPushButton(QString::fromStdWString(f->name), trail_container_);
-            crumb->setProperty("variant", QStringLiteral("crumb"));
+            crumb->setProperty("variant", QStringLiteral("pathcrumb"));
+            crumb->setCursor(Qt::PointingHandCursor);
             const bool is_last = (i + 1 == chain.size());
+            if (is_last) title_text_ = QString::fromStdWString(f->name);
             crumb->setProperty("current", is_last ? QStringLiteral("true") : QStringLiteral("false"));
             crumb->setToolTip(QString::fromStdWString(f->path));
             const FolderId fid = f->id;
@@ -151,13 +212,16 @@ void BreadcrumbBar::updateState(
         }
     }
 
+    trail_layout_->addStretch(1);
     if (virtual_view.kind != VirtualViewKind::None) {
+        title_text_ = QString::fromStdString(virtual_view.label);
         virtual_chip_->setText(QString::fromStdString(virtual_view.label) + QStringLiteral("  ×"));
         virtual_chip_->setVisible(true);
     } else {
         virtual_chip_->setVisible(false);
     }
 
+    renderTitle();
     updating_ = false;
 }
 

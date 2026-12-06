@@ -24,6 +24,8 @@ public:
         FolderId current_folder_id,
         const VirtualViewState& virtual_view);
 
+    void setStats(int shown, int sprites, int models, const QString& size_text);
+
 signals:
     void folderClicked(iao::FolderId folder_id);
     void allAssetsToggled(bool all_assets);
@@ -40,6 +42,13 @@ private:
     QPushButton* btn_current_folder_ = nullptr;
     QPushButton* btn_all_assets_ = nullptr;
     bool updating_ = false;
+    void renderTitle();
+    QLabel* title_ = nullptr;
+    QFrame* stats_ = nullptr;
+    QLabel* stat_label_[3] = {};
+    QLabel* stat_value_[3] = {};
+    QString title_text_;
+    int shown_ = 0;
 };
 
 }  // namespace iao::ui
