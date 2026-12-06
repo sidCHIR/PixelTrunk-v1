@@ -125,3 +125,12 @@ dr_wav, dr_mp3, dr_flac — audio decoders by David Reid. Public domain (Unlicen
 
 Zstandard (zstd) 1.5.7, decompressor only — reads Blender's compressed .blend files. Copyright (c) Meta Platforms, Inc.
 and affiliates. BSD 3-Clause License (see third_party/zstd/LICENSE). https://github.com/facebook/zstd
+
+ONNX Runtime 1.20.1 (Pro: onnxruntime.dll, loaded at run time for smart search). Copyright (c) Microsoft Corporation.
+MIT License. https://github.com/microsoft/onnxruntime
+
+CLIP (tokenizer vocabulary bpe_simple_vocab_16e6 bundled; model weights downloaded on request). Copyright (c) 2021
+OpenAI. MIT License. https://github.com/openai/CLIP — ONNX export by Xenova (https://huggingface.co/Xenova/clip-vit-base-patch32).
+
+Microsoft Visual C++ runtime (Pro: msvcp140.dll, msvcp140_1.dll, vcruntime140.dll, vcruntime140_1.dll, needed by
+onnxruntime.dll), redistributed app-locally under the Visual Studio redistribution terms.

@@ -125,6 +125,7 @@ signals:
     void openExternallyRequested();
     void revealRequested(iao::AssetId asset_id);
     void findSimilarRequested(iao::AssetId asset_id);
+    void smartSimilarRequested(iao::AssetId asset_id);
     // kind: 0 full path, 1 project-relative path, 2 Godot res:// path, 3 credit line
     void copyReferenceRequested(int kind);
     void packInfoRequested(iao::AssetId asset_id);

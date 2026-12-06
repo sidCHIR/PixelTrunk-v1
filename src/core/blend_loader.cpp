@@ -675,6 +675,11 @@ private:
 
 }  // namespace
 
+QByteArray gunzipBytes(const QByteArray& gz) {
+    QByteArray out;
+    return gzipDecompress(gz, out, nullptr) ? out : QByteArray();
+}
+
 QByteArray readBlendBytes(const std::wstring& path, std::string* err) {
     QFile f(QString::fromStdWString(platform::toExtendedPath(path)));
     if (!f.open(QIODevice::ReadOnly)) {

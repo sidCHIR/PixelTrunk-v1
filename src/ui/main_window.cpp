@@ -7,6 +7,7 @@
 #include "ui/release_dialogs.hpp"
 #include "ui/floating_browser.hpp"
 #include "ui/export_dialog.hpp"
+#include "ui/smart_search_ui.hpp"
 #include "ui/drop_forwarder.hpp"
 #include "core/engine_sync.hpp"
 #include "core/edition.hpp"
@@ -796,6 +797,9 @@ void MainWindow::buildUi() {
         if (const AssetEntry* a = grid_model_->assetById(id)) platform::revealInExplorer(a->path);
     });
     connect(grid_panel_, &AssetGridPanel::findSimilarRequested, this, &MainWindow::actionFindSimilar);
+    connect(grid_panel_, &AssetGridPanel::smartSimilarRequested, this, [this](AssetId id) {
+        if (const AssetEntry* a = grid_model_->assetById(id)) actionSmartSearch(a->path);
+    });
     connect(grid_panel_, &AssetGridPanel::copyReferenceRequested, this, &MainWindow::actionCopyReference);
     connect(grid_panel_, &AssetGridPanel::packInfoRequested, this, &MainWindow::actionEditPackInfoForAsset);
     connect(grid_panel_, &AssetGridPanel::assetCreditsRequested, this, &MainWindow::actionEditAssetCredits);
@@ -1080,6 +1084,64 @@ void MainWindow::syncOfflineRoots() {
     if (!offline_poll_timer_.isActive()) offline_poll_timer_.start();
 }
 
+void MainWindow::feedSmartSearch(const std::shared_ptr<const IndexSnapshot>& snap) {
+    if (!isPro() || !snap) return;
+    if (!smart_) {
+        if (!clipModelInstalled(data_dir_)) return;  // nothing to do until the model is there (the dialog offers it)
+        smart_ = new SmartSearchController(data_dir_, this);
+    }
+    std::vector<SmartIndexer::Item> items;
+    items.reserve(snap->assets.size());
+    for (const auto& a : snap->assets)
+        if (!a.online_only) items.push_back({a.path, a.path_cf, a.size_bytes, a.mtime_100ns});
+    smart_->setProject(snap->project_id, std::move(items));
+}
+
+void MainWindow::actionSmartSearch(const std::wstring& like_path) {
+    if (!requirePro(ProFeature::SmartSearch)) return;
+    if (!registry_.active()) return;
+    if (!smart_) {
+        smart_ = new SmartSearchController(data_dir_, this);
+        feedSmartSearch(asset_index_.snapshot());
+    }
+    if (!smart_dlg_) {
+        smart_dlg_ = new SmartSearchDialog(smart_, tokens_, this);
+        smart_dlg_->setAttribute(Qt::WA_DeleteOnClose, false);
+        connect(smart_dlg_, &SmartSearchDialog::revealRequested, this, &MainWindow::revealAssetInLibrary);
+        connect(smart_dlg_, &SmartSearchDialog::benchmarkRequested, this, [this]() {
+            const auto snap = asset_index_.snapshot();
+            if (!snap || !smart_->ready()) return;
+            std::unordered_map<std::wstring, std::vector<std::string>> tags;
+            for (const auto& a : snap->assets)
+                if (!a.tags.empty()) tags[a.path_cf] = a.tags;
+            QApplication::setOverrideCursor(Qt::WaitCursor);
+            const RelevanceReport rep = smart_->benchmark(tags);
+            QApplication::restoreOverrideCursor();
+            if (rep.rows.empty()) {
+                NoticeDialog::showNotice(smart_dlg_, QStringLiteral("Check Relevance"),
+                                         QStringLiteral("This needs tags: give a few tags (e.g. #potion, #skeleton, #wall) to at least 3 assets each, "
+                                                        "let indexing finish, then try again. Each tag becomes a search and PixelTrunk counts how many "
+                                                        "of the top %1 results really have that tag.").arg(rep.k),
+                                         tokens_);
+                return;
+            }
+            QStringList lines;
+            lines << QStringLiteral("Precision of the top %1 results for each tag used as a search (higher is better):\n").arg(rep.k);
+            for (const auto& r : rep.rows)
+                lines << QStringLiteral("  #%1  (%2 assets):  %3%").arg(QString::fromStdString(r.tag)).arg(r.tagged).arg(qRound(r.precision_at_k * 100));
+            lines << QString()
+                  << QStringLiteral("Average: %1%   ·   picking at random would give about %2%")
+                         .arg(qRound(rep.mean_precision * 100))
+                         .arg(qRound(rep.random_baseline * 100));
+            NoticeDialog::showNotice(smart_dlg_, QStringLiteral("Smart Search Relevance"), lines.join(QLatin1Char('\n')), tokens_);
+        });
+    }
+    smart_dlg_->show();
+    smart_dlg_->raise();
+    smart_dlg_->activateWindow();
+    if (!like_path.empty()) smart_dlg_->searchLike(platform::caseFold(like_path), QString::fromStdWString(std::filesystem::path(like_path).filename().wstring()));
+}
+
 void MainWindow::actionExportProfiles() {
     const ProjectEntry* p = registry_.active();
     if (!p) return;
@@ -1177,6 +1239,8 @@ void MainWindow::bindShortcuts() {
     connect(mini_sc, &QShortcut::activated, this, [this]() { if (requirePro(ProFeature::FloatingBrowser)) floating_->toggle(); });
     auto* export_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+X")), this);
     connect(export_sc, &QShortcut::activated, this, &MainWindow::actionExport);
+    auto* smart_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+K")), this);
+    connect(smart_sc, &QShortcut::activated, this, [this]() { actionSmartSearch({}); });
     auto* profiles_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+X")), this);
     connect(profiles_sc, &QShortcut::activated, this, &MainWindow::actionExportProfiles);
     auto* tray_sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+T")), this);
@@ -1490,6 +1554,7 @@ void MainWindow::onScanPublished(
     bool metadata_changed_during_scan,
     qint64 elapsed_ms,
     bool incremental) {
+    feedSmartSearch(snap);
     if (const ProjectEntry* ap = registry_.active();
         ap && QSettings().value(QStringLiteral("sync/auto/") + QString::fromStdString(ap->id), false).toBool()) {
         auto_sync_timer_.start();  // debounced: a burst of saves syncs once
@@ -4329,6 +4394,8 @@ void MainWindow::showActionsDropdown() {
 
     m.addAction(QStringLiteral("Export Selection (Folder or ZIP)...\tCtrl+Shift+X"), this, &MainWindow::actionExport);
     m.addAction(QStringLiteral("Export Profiles...\tCtrl+Alt+X"), this, &MainWindow::actionExportProfiles)->setEnabled(p != nullptr);
+    m.addAction(isPro() ? QStringLiteral("Smart Search (Describe or Show a Picture)...\tCtrl+K") : QStringLiteral("Smart Search...  (Pro)"), this,
+                [this]() { actionSmartSearch({}); })->setEnabled(p != nullptr);
     QAction* a_csv = m.addAction(QStringLiteral("Export Current View to CSV..."));
     a_csv->setEnabled(grid_model_->rowCount() > 0);
     connect(a_csv, &QAction::triggered, this, &MainWindow::actionExportCsv);

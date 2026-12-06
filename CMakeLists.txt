@@ -3,7 +3,7 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 2.2.1
+    VERSION 2.3.0
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
     LANGUAGES C CXX RC
 )
@@ -98,6 +98,15 @@ else()
     target_compile_options(iao_ufbx PRIVATE -w -O2)
 endif()
 
+# ONNX Runtime for smart search (H11) is loaded at run time, never linked. Point this at a folder holding
+# onnxruntime.dll (Windows) or libonnxruntime.so.1 (Linux) — e.g. the official build inside the npm package
+# onnxruntime-node@1.20.1 (bin/napi-v3/<os>/x64) — and it is copied next to the program and the tests.
+set(PIXELTRUNK_ONNXRUNTIME_DIR "" CACHE PATH "Folder with the ONNX Runtime shared library (optional)")
+if(PIXELTRUNK_ONNXRUNTIME_DIR)
+    file(GLOB _ort_libs "${PIXELTRUNK_ONNXRUNTIME_DIR}/onnxruntime.dll" "${PIXELTRUNK_ONNXRUNTIME_DIR}/libonnxruntime.so*")
+    file(COPY ${_ort_libs} DESTINATION ${CMAKE_BINARY_DIR})
+endif()
+
 # Audio decoders (WAV / OGG / MP3 / FLAC) and ZIP reading (v2.0 wave 2)
 add_library(iao_media STATIC
     third_party/miniz/miniz.c third_party/miniz/miniz_tdef.c third_party/miniz/miniz_tinfl.c third_party/miniz/miniz_zip.c
@@ -184,6 +193,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/asset_index.cpp")
         src/core/engine_sync.cpp
         src/core/edition.cpp
         src/core/blend_loader.cpp
+        src/core/onnx_runtime.cpp
+        src/core/smart_search.cpp
+        src/core/smart_index.cpp
         src/core/export_profiles.cpp
         src/core/online_drive.cpp
         src/core/credits.hpp
@@ -245,6 +257,8 @@ target_link_libraries(iao_core PUBLIC
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
     add_library(iao_ui STATIC
         resources/resources.qrc
+        src/ui/smart_search_ui.cpp
+        src/ui/smart_search_ui.hpp
         src/ui/theme.cpp
         src/ui/theme.hpp
         src/ui/icons.cpp
@@ -331,6 +345,8 @@ if(TARGET iao_ui)
     iao_add_test(test_v3 tests/test_v3.cpp iao_ui)
     iao_add_test(test_v4 tests/test_v4.cpp iao_ui)
     iao_add_test(test_blend tests/test_blend.cpp iao_ui)
+    iao_add_test(test_smart tests/test_smart.cpp iao_ui)
+    target_compile_definitions(test_smart PRIVATE PT_TEST_DATA_ROOT="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
     target_compile_definitions(test_blend PRIVATE PT_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data/blend")
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/bench_main.cpp")
         add_executable(iao_bench bench/bench_main.cpp)

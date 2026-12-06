@@ -17,6 +17,7 @@ enum class ProFeature {
     AdvancedDragDrop,    // drop onto engines, collections, the tray
     EngineSync,
     OnlineBackup,
+    SmartSearch,         // H11: offline visual and text search
 };
 
 Edition currentEdition() noexcept;

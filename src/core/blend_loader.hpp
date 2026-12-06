@@ -25,6 +25,9 @@ bool loadBlend(const std::wstring& path, ModelInfo* info, ModelGeometry* geometr
 // The preview image Blender stores in the file when saving ("TEST" block), or a null image.
 QImage blendEmbeddedThumbnail(const std::wstring& path);
 
+// gzip (RFC 1952) inflate; empty on failure. Also used for the bundled CLIP vocabulary.
+QByteArray gunzipBytes(const QByteArray& gz);
+
 // Exposed for tests: decompress (if needed) and validate the header. Returns the raw .blend bytes or empty.
 QByteArray readBlendBytes(const std::wstring& path, std::string* error_out = nullptr);
 

@@ -54,6 +54,8 @@ namespace iao::ui {
 
 class SelectionBar;
 class FloatingBrowser;
+class SmartSearchController;
+class SmartSearchDialog;
 
 struct AppStartupOptions {
     std::wstring data_dir;
@@ -134,6 +136,8 @@ public:
     void actionReleaseAudit();
     void actionExport();
     void actionExportProfiles();
+    void actionSmartSearch(const std::wstring& like_path);
+    void feedSmartSearch(const std::shared_ptr<const IndexSnapshot>& snap);
     void syncIndexingStatus();
     void syncOfflineRoots();
     EngineSyncStore& engineSync(const std::string& project_id);
@@ -306,6 +310,8 @@ private:
     bool hotkey_registered_ = false;
     std::map<std::string, std::unique_ptr<EngineSyncStore>> sync_stores_;
     std::unique_ptr<ExportProfileStore> export_profiles_;
+    SmartSearchController* smart_ = nullptr;
+    SmartSearchDialog* smart_dlg_ = nullptr;
     QWidget* index_box_ = nullptr;
     QLabel* index_lbl_ = nullptr;
     QPushButton* index_pause_btn_ = nullptr;

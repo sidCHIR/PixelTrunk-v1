@@ -843,6 +843,8 @@ void AssetGridPanel::showContextMenu(const QPoint& pos) {
             QAction* act_sim = menu.addAction(renderIcon(QStringLiteral("compare"), 14, tokens_.icon_secondary),
                                               QStringLiteral("Find Visually Similar"));
             connect(act_sim, &QAction::triggered, this, [this, rid]() { emit findSimilarRequested(rid); });
+            QAction* act_smart = menu.addAction(QStringLiteral("Find Similar (Smart Search)"));
+            connect(act_smart, &QAction::triggered, this, [this, rid]() { emit smartSimilarRequested(rid); });
         }
         if (!engine_targets_.isEmpty()) {
             QMenu* send_menu = menu.addMenu(QStringLiteral("Send to Engine"));

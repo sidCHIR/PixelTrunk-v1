@@ -10,5 +10,6 @@
         <file>fonts/Geist-SemiBold.ttf</file>
         <file>fonts/GeistMono-Regular.ttf</file>
         <file>fonts/GeistMono-Medium.ttf</file>
+        <file>clip/bpe_simple_vocab_16e6.txt.gz</file>
     </qresource>
 </RCC>

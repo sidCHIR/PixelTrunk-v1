@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.3.0 — 2026-12-06
+
+### New — Smart search, offline visual and text search (H11, Pro)
+
+- *Actions → Smart Search* (`Ctrl+K`): describe an asset in words ("blue potion bottle with a cork") or drop / pick a
+  reference picture, and the library is ranked by how well each asset matches. *Right-click → Find Similar (Smart
+  Search)* finds assets that look like the selected one. Results show thumbnails, open in the library on double-click
+  and drag straight into an engine or a folder.
+- Runs entirely on this PC: OpenAI's CLIP ViT-B/32 (int8 ONNX) through ONNX Runtime. The model is an optional
+  one-time download (about 150 MB) from inside the app, or installed from files for offline PCs (*Use Model Files…*).
+- Background indexing of images and 3D models (audio and fonts are skipped), only new or edited files, pause /
+  resume, saved per project (about 0.5 KB per asset).
+- Tuned for pixel art: whole-pixel enlargement of small sprites, padding instead of cropping, transparent
+  backgrounds on light grey, and each text query averaged over three game-art phrasings.
+- **Check Relevance…** measures precision@10 on your own library, using your tags as ground truth, next to the
+  random baseline.
+- ONNX Runtime is loaded at run time: PixelTrunk starts and works normally without it. Pro ships `onnxruntime.dll`
+  and the Visual C++ runtime it needs. See `docs/SMART_SEARCH.md`.
+- Tests: `test_smart` (8 tests): the tokenizer against OpenAI's reference ids, pixel-art preparation, ONNX Runtime
+  sessions, the vector store, indexing (pause, restart, edits), search, the relevance check and the dialog. The models
+  used in tests are tiny stand-ins with CLIP's inputs and outputs, so they test the pipeline, not CLIP's accuracy.
+
 ## 2.2.1 — 2026-12-06
 
 ### Fixed — Blender files were invisible
