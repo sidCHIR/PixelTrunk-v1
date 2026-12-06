@@ -1,3 +1,4 @@
+#include "core/edition.hpp"
 #include "pixeltrunk_version.h"
 #include "platform/single_instance.hpp"
 #include "platform/windows_platform.hpp"
@@ -90,7 +91,7 @@ private slots:
         opts.allow_rc62_import_prompt = false;
 
         MainWindow win(opts);
-        QCOMPARE(win.windowTitle(), QStringLiteral("PixelTrunk — Indie Asset Organizer v" PIXELTRUNK_VERSION));
+        QCOMPARE(win.windowTitle(), QStringLiteral("PixelTrunk %1 — Indie Asset Organizer v" PIXELTRUNK_VERSION).arg(QString::fromLatin1(iao::editionName())));
         QCOMPARE(win.size(), QSize(1380, 860));
         QVERIFY(!win.windowIcon().isNull());
 

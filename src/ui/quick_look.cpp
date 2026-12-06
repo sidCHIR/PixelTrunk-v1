@@ -17,6 +17,7 @@
 #include <QSettings>
 #include <QLocale>
 #include "core/model_render.hpp"
+#include "core/extra_formats.hpp"
 #include <filesystem>
 #include <QKeyEvent>
 #include <QLabel>
@@ -45,6 +46,27 @@ constexpr int kZoomSteps[] = {1, 2, 3, 4, 6, 8, 12, 16};
 
 QuickLookFrames decodeForQuickLook(const std::wstring& path) {
     QuickLookFrames out;
+    // Aseprite: every frame with its own duration.
+    {
+        std::wstring ext = std::filesystem::path(path).extension().wstring();
+        std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);
+        if (ext == L".ase" || ext == L".aseprite") {
+            QFile f(QString::fromStdWString(platform::toExtendedPath(path)));
+            if (f.open(QIODevice::ReadOnly) && f.size() < 256LL * 1024 * 1024) {
+                std::string err;
+                std::vector<int> durations;
+                out.frames = decodeAseprite(f.readAll(), &durations, &err);
+                if (out.frames.empty()) {
+                    out.error = err;
+                    return out;
+                }
+                out.orig_width = static_cast<std::uint32_t>(out.frames.front().width());
+                out.orig_height = static_cast<std::uint32_t>(out.frames.front().height());
+                if (out.frames.size() > 1) out.delays_ms = durations;
+                return out;
+            }
+        }
+    }
     // 3D models: a 24-frame turntable played by the same frame player as animated GIFs.
     if (isModelExtension(std::filesystem::path(path).extension().wstring())) {
         ModelGeometry g;

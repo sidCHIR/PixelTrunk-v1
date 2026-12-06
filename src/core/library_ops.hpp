@@ -70,4 +70,22 @@ std::vector<CrossProjectHit> searchAcrossProjects(const std::vector<CrossProject
                                                   MetadataRepository& repo, std::size_t limit = 500,
                                                   const std::atomic<bool>* cancel = nullptr);
 
+// ---------------------------------------------------------------- standard export
+struct ExportItem {
+    std::wstring source;
+    std::wstring relative_folder;  // kept when ExportOptions::keep_folders
+};
+
+struct ExportOptions {
+    std::wstring destination;        // a folder, or a .zip file when as_zip
+    bool as_zip = false;
+    bool keep_folders = true;
+    bool convert_to_png = false;     // PSD / DDS / Aseprite / TGA … written as PNG (images only)
+    bool include_dependencies = true;  // glTF buffers & textures, OBJ materials & maps
+    std::string credits_markdown;    // written as CREDITS.md when not empty
+};
+
+// Copies (or zips) a selection, never overwriting existing files in a folder export.
+OperationOutcome exportAssets(const std::vector<ExportItem>& items, const ExportOptions& opts, const EngineProgressSink* progress = nullptr);
+
 }  // namespace iao

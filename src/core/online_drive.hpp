@@ -1,0 +1,90 @@
+#pragma once
+
+#include <QByteArray>
+#include <QString>
+
+#include <atomic>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace iao {
+
+// Online backup straight to Google Drive, Dropbox or OneDrive, with sign-in through the browser.
+//
+// Sign-in uses OAuth 2.0 for desktop apps: the system browser opens the provider's own page, the user signs in there,
+// and the provider redirects to a one-time listener on 127.0.0.1 (PKCE, RFC 7636 + RFC 8252). PixelTrunk never sees the
+// password. Tokens are encrypted with Windows DPAPI for the current Windows user.
+//
+// Each provider needs an app registration (client id) made once by the publisher; see docs/ONLINE_BACKUP_SETUP.md.
+
+enum class DriveProvider : std::uint8_t { GoogleDrive, Dropbox, OneDrive };
+
+const char* driveProviderName(DriveProvider p) noexcept;
+const char* driveProviderKey(DriveProvider p) noexcept;  // "google", "dropbox", "onedrive"
+
+struct DriveEndpoints {
+    QString auth_url;
+    QString token_url;
+    QString api_base;      // Graph / Drive v3 / Dropbox RPC
+    QString content_base;  // Dropbox content host; Drive upload host
+    QString scope;
+};
+
+struct DriveAppConfig {
+    DriveProvider provider = DriveProvider::Dropbox;
+    QString client_id;
+    QString client_secret;  // Google "Desktop app" clients have a non-confidential secret; others leave empty
+    DriveEndpoints endpoints;
+    bool configured() const noexcept { return !client_id.isEmpty(); }
+};
+
+DriveEndpoints defaultEndpoints(DriveProvider p);
+
+// Reads <data>/cloud_apps.json: {"google":{"client_id":"…","client_secret":"…"},"dropbox":{"client_id":"…"},"onedrive":{"client_id":"…"}}.
+// Build-time defaults (PIXELTRUNK_GOOGLE_CLIENT_ID, …) are used when the file doesn't set one.
+std::map<DriveProvider, DriveAppConfig> loadDriveAppConfigs(const std::wstring& data_dir);
+
+struct DriveToken {
+    QString access_token;
+    QString refresh_token;
+    qint64 expires_at = 0;  // seconds since epoch
+    QString account;        // e-mail / display name, for the UI
+    bool valid() const noexcept { return !access_token.isEmpty(); }
+};
+
+// --- PKCE helpers (exposed for tests) ---
+QByteArray pkceVerifier();                                   // 64 random URL-safe characters
+QByteArray pkceChallenge(const QByteArray& verifier);        // BASE64URL(SHA256(verifier)) without padding
+QString buildAuthUrl(const DriveAppConfig& cfg, const QString& redirect_uri, const QByteArray& challenge, const QString& state);
+std::optional<DriveToken> parseTokenResponse(const QByteArray& json, qint64 now_seconds, std::string* error_out = nullptr);
+
+// --- token storage (DPAPI, per Windows user) ---
+bool saveDriveTokens(const std::wstring& file, const std::map<DriveProvider, DriveToken>& tokens, std::string* error_out = nullptr);
+std::map<DriveProvider, DriveToken> loadDriveTokens(const std::wstring& file);
+QByteArray protectForUser(const QByteArray& plain);    // CryptProtectData
+QByteArray unprotectForUser(const QByteArray& cipher);  // empty on failure
+
+// --- blocking network calls: run these on a worker thread (they spin a private event loop) ---
+struct DriveProgress {
+    std::function<void(std::uint64_t done_bytes, std::uint64_t total_bytes, const QString& current)> onProgress;
+    const std::atomic<bool>* cancel = nullptr;
+};
+
+// Opens the browser, waits for the redirect (up to `timeout_ms`) and exchanges the code for tokens.
+std::optional<DriveToken> signInInteractive(const DriveAppConfig& cfg, std::string* error_out, int timeout_ms = 300000,
+                                            const std::function<void(const QString& url)>& open_browser = {});
+// Refreshes the access token when it expires within a minute.
+bool ensureFreshToken(const DriveAppConfig& cfg, DriveToken& token, std::string* error_out);
+
+// Uploads every file under `local_dir` to "<remote_root>/<name of local_dir>/…" keeping folders. Large files are sent
+// in chunks (Dropbox upload sessions, Drive resumable uploads, OneDrive upload sessions) so they survive slow links.
+bool uploadFolder(const DriveAppConfig& cfg, DriveToken& token, const std::wstring& local_dir, const QString& remote_root,
+                  const DriveProgress& progress, std::string* error_out);
+
+// Who is signed in (e-mail or name), for display.
+QString fetchAccountName(const DriveAppConfig& cfg, const DriveToken& token);
+
+}  // namespace iao

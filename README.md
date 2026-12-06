@@ -8,11 +8,29 @@ A fast, native C++20 / Qt 6 desktop asset organizer for indie game developers.
 
 PixelTrunk is a native Windows desktop application built with C++20, Qt 6 Widgets, and SQLite 3 for browsing, organizing, tagging, and managing game development assets.
 
+## Editions
+
+- **PixelTrunk Free:** asset organization, the Workbench UI, 3D model and audio previews, extra game formats (PSD,
+  Aseprite, DDS, QOI, SVG, TIFF, ICO), importing, and exporting to a folder or ZIP.
+- **PixelTrunk Pro** (the advanced workflow tool): everything in Free, plus Godot, Unity and Unreal integration, direct
+  importing into engine projects, the floating mini browser, drag-and-drop onto engines and collections, engine sync
+  and online backup to Google Drive, Dropbox or OneDrive.
+
+Build either with `-DPIXELTRUNK_EDITION=FREE` or `-DPIXELTRUNK_EDITION=PRO`. Online backup needs your own app
+registrations: see [docs/ONLINE_BACKUP_SETUP.md](docs/ONLINE_BACKUP_SETUP.md).
+
+## New in v2.1
+
+- **Editions:** Free and Pro, from one code base.
+- **Formats:** PSD, Aseprite (animated), DDS, QOI, SVG, TIFF and ICO.
+- **Export** to a folder or ZIP, with PNG conversion, dependencies and `CREDITS.md`.
+- **Pro:** floating mini browser, drag-and-drop onto engines and collections, engine sync, online backup with browser sign-in.
+
 ## New in v2.0
 
 - **Godot, Unity and Unreal integration:** link an engine project and send assets to it with `Ctrl+E`; engine paths (`res://`, `Assets/`, `/Game/`) land on the clipboard.
 - **3D models:** GLB, glTF, FBX and OBJ with rendered thumbnails, a Quick Look turntable and triangle/material/rig/animation facts.
-- **Dropbox, Google Drive and OneDrive:** add their synced folders as Sources and back projects up into them (no sign-in inside PixelTrunk).
+- **Dropbox, Google Drive and OneDrive:** add their synced folders as Sources and back projects up into them.
 - **Workbench interface:** Geist fonts, System/Dark/OLED/Light themes with new accents, a project switcher, a multi-select action bar and a full-width grid.
 - **Pattern batch rename** (`{name}_{n:03}`, `{w}x{h}`, find & replace, case) and full + relative paths with copy buttons in the Inspector.
 

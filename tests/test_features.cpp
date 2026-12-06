@@ -632,7 +632,10 @@ private slots:
             QTRY_VERIFY_WITH_TIMEOUT(win.assetIndex().snapshot()->assets.size() == 12, 10000);
             QTRY_VERIFY_WITH_TIMEOUT(win.headerProbeService().isIdle(), 10000);
             // Restored from the cache: dimensions known without reading the files again.
-            for (const auto& a : win.assetIndex().snapshot()->assets) QCOMPARE(a.width.load(), 96u);
+            // (The index is published from the scan thread before the GUI queues the header probes, so wait for them.)
+            QTRY_VERIFY_WITH_TIMEOUT(std::all_of(win.assetIndex().snapshot()->assets.begin(), win.assetIndex().snapshot()->assets.end(),
+                                                 [](const AssetEntry& a) { return a.width.load() == 96u; }),
+                                     10000);
             // And the visible thumbnails come from the disk cache, not from decoding the PNGs again.
             int from_disk = 0;
             int decoded = 0;

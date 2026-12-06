@@ -143,9 +143,9 @@ std::optional<EngineLink> detectEngineProject(const std::wstring& folder) {
 bool engineSupportsExtension(EngineKind kind, std::wstring_view ext) {
     static const std::set<std::wstring> common = {
         L".png", L".jpg", L".jpeg", L".bmp", L".tga", L".exr", L".hdr", L".wav", L".ogg", L".ttf", L".otf",
-        L".fbx", L".obj", L".json", L".csv", L".txt"};
+        L".fbx", L".obj", L".json", L".csv", L".txt", L".tif", L".tiff"};
     static const std::set<std::wstring> godot = {L".webp", L".svg", L".dds", L".ktx", L".glb", L".gltf", L".dae",
-                                                 L".blend", L".mp3", L".woff", L".woff2", L".fnt", L".tres", L".res"};
+                                                 L".blend", L".mp3", L".woff", L".woff2", L".fnt", L".tres", L".res", L".dds"};
     static const std::set<std::wstring> unity = {L".psd", L".gif", L".tif", L".tiff", L".dae", L".3ds", L".dxf", L".blend",
                                                  L".mp3", L".aif", L".aiff", L".flac", L".mod", L".it", L".s3m", L".xm",
                                                  L".bytes", L".xml", L".yaml"};

@@ -1,4 +1,6 @@
 #include "ui/sidebar.hpp"
+
+#include "core/edition.hpp"
 #include "platform/windows_platform.hpp"
 #include "ui/icons.hpp"
 
@@ -8,6 +10,7 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QMenu>
+#include "ui/drop_forwarder.hpp"
 #include <QPainter>
 #include <QMimeData>
 #include <QResizeEvent>
@@ -514,9 +517,11 @@ void ExplorerSidebar::setAppearance(const ThemeTokens& tokens, bool reduced_moti
 void ExplorerSidebar::setEngines(const std::vector<EngineRow>& rows) {
     engine_rows_ = rows;
     clearLayoutWidgets(sec_engines_->bodyLayout());
-    sec_engines_->setTitle(QStringLiteral("Engines  (%1)").arg(rows.size()));
-    if (rows.empty()) {
-        auto* hint = new QPushButton(QStringLiteral("+ Link Godot, Unity or Unreal"), sec_engines_->bodyWidget());
+    sec_engines_->setTitle(isPro() ? QStringLiteral("Engines  (%1)").arg(rows.size()) : QStringLiteral("Engines  · Pro"));
+    if (rows.empty() || !isPro()) {
+        auto* hint = new QPushButton(isPro() ? QStringLiteral("+ Link Godot, Unity or Unreal") : QStringLiteral("Godot, Unity, Unreal in Pro"),
+                                     sec_engines_->bodyWidget());
+        hint->setObjectName(QStringLiteral("engineHint"));
         hint->setProperty("variant", QStringLiteral("nav"));
         connect(hint, &QPushButton::clicked, this, &ExplorerSidebar::linkEngineRequested);
         sec_engines_->bodyLayout()->addWidget(hint);
@@ -551,6 +556,8 @@ void ExplorerSidebar::setEngines(const std::vector<EngineRow>& rows) {
         connect(btn, &QPushButton::clicked, this, [this, btn, root]() {
             emit engineClicked(root, btn->mapToGlobal(QPoint(0, btn->height())));
         });
+        btn->setToolTip(btn->toolTip() + QStringLiteral("\nDrop assets here to send them to this engine."));
+        DropForwarder::install(btn, [this, root](const std::vector<std::wstring>& paths) { emit filesDroppedOnEngine(root, paths); });
         sec_engines_->bodyLayout()->addWidget(btn);
     }
 }
@@ -684,6 +691,7 @@ void ExplorerSidebar::refreshFromSnapshot(
                     connect(btn, &QPushButton::clicked, this, [this, cid, cname]() {
                         emit collectionSelected(cid, cname);
                     });
+                    DropForwarder::install(btn, [this, cid](const std::vector<std::wstring>& paths) { emit filesDroppedOnCollection(cid, paths); });
                     connect(btn, &QWidget::customContextMenuRequested, this, [this, btn, cid](const QPoint& p) {
                         QMenu m(this);
                         QAction* del = m.addAction(

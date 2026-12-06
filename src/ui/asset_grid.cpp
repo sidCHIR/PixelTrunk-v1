@@ -872,6 +872,7 @@ void AssetGridPanel::showContextMenu(const QPoint& pos) {
             tool(QStringLiteral("Version History..."), QStringLiteral("versions"), selected.size() == 1, QStringLiteral("Ctrl+Shift+H"));
             tool(QStringLiteral("Where Is This Used? (Godot)"), QStringLiteral("usage"), selected.size() == 1);
             tool(QStringLiteral("Export Review Package..."), QStringLiteral("review_export"), true);
+            tool(QStringLiteral("Export (Folder or ZIP)..."), QStringLiteral("export"), true, QStringLiteral("Ctrl+Shift+X"));
             tools->addSeparator();
             tool(QStringLiteral("Open in Editor"), QStringLiteral("open_editor"), true, QStringLiteral("Ctrl+Shift+E"));
             tool(QStringLiteral("Choose Editor for This Type..."), QStringLiteral("choose_editor"), true);

@@ -48,6 +48,14 @@ enum class ImageFormat : std::uint8_t {
     FLAC,
     TTF,
     OTF,
+    // v2.0: more game-dev image formats (decoded by core/extra_formats or Qt plugins)
+    PSD,
+    ASE,
+    DDS,
+    QOI,
+    SVG,
+    TIFF,
+    ICO,
 };
 
 inline bool isModelFormat(ImageFormat fmt) noexcept {
@@ -57,6 +65,11 @@ inline bool isAudioFormat(ImageFormat fmt) noexcept {
     return fmt == ImageFormat::WAV || fmt == ImageFormat::OGG || fmt == ImageFormat::MP3 || fmt == ImageFormat::FLAC;
 }
 inline bool isFontFormat(ImageFormat fmt) noexcept { return fmt == ImageFormat::TTF || fmt == ImageFormat::OTF; }
+// Images decoded outside the standard PNG/JPG/WebP/BMP/GIF/TGA path.
+inline bool isExtraImageFormat(ImageFormat fmt) noexcept {
+    return fmt == ImageFormat::PSD || fmt == ImageFormat::ASE || fmt == ImageFormat::DDS || fmt == ImageFormat::QOI ||
+           fmt == ImageFormat::SVG || fmt == ImageFormat::TIFF || fmt == ImageFormat::ICO;
+}
 // True for formats that are not pixel images (no width/height, own preview).
 inline bool isNonImageFormat(ImageFormat fmt) noexcept { return isModelFormat(fmt) || isAudioFormat(fmt) || isFontFormat(fmt); }
 
@@ -78,6 +91,13 @@ inline const char* imageFormatLabel(ImageFormat fmt) noexcept {
         case ImageFormat::FLAC: return "FLAC";
         case ImageFormat::TTF:  return "TTF";
         case ImageFormat::OTF:  return "OTF";
+        case ImageFormat::PSD:  return "PSD";
+        case ImageFormat::ASE:  return "ASE";
+        case ImageFormat::DDS:  return "DDS";
+        case ImageFormat::QOI:  return "QOI";
+        case ImageFormat::SVG:  return "SVG";
+        case ImageFormat::TIFF: return "TIFF";
+        case ImageFormat::ICO:  return "ICO";
         default:                return "IMG";
     }
 }
@@ -105,6 +125,13 @@ inline ImageFormat parseImageFormat(std::wstring_view ext_or_name) noexcept {
     if (low == L"flac") return ImageFormat::FLAC;
     if (low == L"ttf") return ImageFormat::TTF;
     if (low == L"otf") return ImageFormat::OTF;
+    if (low == L"psd") return ImageFormat::PSD;
+    if (low == L"ase" || low == L"aseprite") return ImageFormat::ASE;
+    if (low == L"dds") return ImageFormat::DDS;
+    if (low == L"qoi") return ImageFormat::QOI;
+    if (low == L"svg") return ImageFormat::SVG;
+    if (low == L"tif" || low == L"tiff") return ImageFormat::TIFF;
+    if (low == L"ico") return ImageFormat::ICO;
     return ImageFormat::Unknown;
 }
 

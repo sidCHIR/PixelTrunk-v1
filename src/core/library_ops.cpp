@@ -1,5 +1,13 @@
 #include "core/library_ops.hpp"
 #include "platform/windows_platform.hpp"
+#include "core/release_tools.hpp"
+#include "core/thumbnail_pipeline.hpp"
+
+#include <QBuffer>
+#include <QImage>
+#include <set>
+
+#include "miniz.h"
 
 #include <QFile>
 #include <QJsonArray>
@@ -241,4 +249,131 @@ std::vector<CrossProjectHit> searchAcrossProjects(const std::vector<CrossProject
     return hits;
 }
 
+// ---------------------------------------------------------------- export
+OperationOutcome exportAssets(const std::vector<ExportItem>& items0, const ExportOptions& o, const EngineProgressSink* progress) {
+    OperationOutcome out;
+    std::vector<ExportItem> items = items0;
+    std::vector<std::string> missing;
+    if (o.include_dependencies) {
+        std::set<std::wstring> have;
+        for (const auto& i : items) have.insert(platform::caseFold(i.source));
+        const std::size_t n = items.size();
+        for (std::size_t k = 0; k < n; ++k) {
+            const auto deps = findDependencies(items[k].source);
+            for (const auto& m : deps.missing) missing.push_back(m);
+            const fs::path base = fs::path(items[k].source).parent_path();
+            for (const auto& d : deps.found) {
+                if (!have.insert(platform::caseFold(d)).second) continue;
+                std::error_code ec;
+                const auto rel = fs::relative(fs::path(d).parent_path(), base, ec);
+                ExportItem e{d, items[k].relative_folder};
+                if (!ec && !rel.empty() && rel != L".") e.relative_folder = (fs::path(e.relative_folder) / rel).lexically_normal().wstring();
+                items.push_back(e);
+            }
+        }
+    }
+    if (progress && progress->onStartRunning) progress->onStartRunning(static_cast<std::int64_t>(items.size()), 0);
+
+    mz_zip_archive zip{};
+    if (o.as_zip && !mz_zip_writer_init_heap(&zip, 0, 0)) {
+        out.message = "Could not start the ZIP file.";
+        return out;
+    }
+    std::set<std::wstring> used_names;
+    std::size_t done = 0;
+    for (const auto& it : items) {
+        if (progress && progress->isCancelled && progress->isCancelled()) {
+            out.cancelled = true;
+            break;
+        }
+        const fs::path src(it.source);
+        std::wstring leaf = src.filename().wstring();
+        QByteArray converted;
+        const ImageFormat fmt = parseImageFormat(src.extension().wstring().substr(src.extension().empty() ? 0 : 1));
+        if (o.convert_to_png && fmt != ImageFormat::Unknown && fmt != ImageFormat::PNG && !isNonImageFormat(fmt)) {
+            QImage img = isExtraImageFormat(fmt) ? decodeExtraImage(it.source, fmt, 4096) : QImage(QString::fromStdWString(it.source));
+            if (!img.isNull()) {
+                QBuffer b(&converted);
+                b.open(QIODevice::WriteOnly);
+                img.save(&b, "PNG");
+                leaf = src.stem().wstring() + L".png";
+            }
+        }
+        fs::path rel = o.keep_folders && !it.relative_folder.empty() ? fs::path(it.relative_folder) / leaf : fs::path(leaf);
+        // unique names inside the export
+        std::wstring key = platform::caseFold(rel.wstring());
+        for (int n = 2; used_names.contains(key) && n < 10000; ++n) {
+            rel = rel.parent_path() / (fs::path(leaf).stem().wstring() + L" (" + std::to_wstring(n) + L")" + fs::path(leaf).extension().wstring());
+            key = platform::caseFold(rel.wstring());
+        }
+        used_names.insert(key);
+        std::error_code ec;
+        if (o.as_zip) {
+            QByteArray bytes = converted;
+            if (bytes.isEmpty()) {
+                QFile f(QString::fromStdWString(platform::toExtendedPath(it.source)));
+                if (!f.open(QIODevice::ReadOnly)) {
+                    out.failed.push_back({it.source, "cannot read"});
+                    continue;
+                }
+                bytes = f.readAll();
+            }
+            std::wstring zname = rel.wstring();
+            std::replace(zname.begin(), zname.end(), L'\\', L'/');
+            const std::string zn = platform::wideToUtf8(zname);
+            if (!mz_zip_writer_add_mem(&zip, zn.c_str(), bytes.constData(), static_cast<size_t>(bytes.size()), MZ_DEFAULT_COMPRESSION)) {
+                out.failed.push_back({it.source, "could not add to the ZIP"});
+                continue;
+            }
+            out.bytes_transferred += static_cast<std::uint64_t>(bytes.size());
+        } else {
+            fs::path dst = fs::path(o.destination) / rel;
+            for (int n = 2; fs::exists(dst, ec) && n < 10000; ++n)
+                dst = dst.parent_path() / (fs::path(leaf).stem().wstring() + L" (" + std::to_wstring(n) + L")" + fs::path(leaf).extension().wstring());
+            fs::create_directories(dst.parent_path(), ec);
+            std::string err;
+            if (!converted.isEmpty()) {
+                if (!platform::atomicWriteFile(dst.wstring(), std::string_view(converted.constData(), static_cast<std::size_t>(converted.size())), &err)) {
+                    out.failed.push_back({it.source, err});
+                    continue;
+                }
+            } else {
+                fs::copy_file(src, dst, fs::copy_options::none, ec);
+                if (ec) {
+                    out.failed.push_back({it.source, ec.message()});
+                    continue;
+                }
+            }
+            out.completed.push_back({it.source, dst.wstring()});
+        }
+        ++done;
+        if (progress && progress->onAdvance) progress->onAdvance(1, 0, 0, 0, platform::wideToUtf8(leaf));
+    }
+    if (!o.credits_markdown.empty()) {
+        if (o.as_zip) {
+            mz_zip_writer_add_mem(&zip, "CREDITS.md", o.credits_markdown.data(), o.credits_markdown.size(), MZ_DEFAULT_COMPRESSION);
+        } else {
+            platform::atomicWriteFile((fs::path(o.destination) / L"CREDITS.md").wstring(), o.credits_markdown, nullptr);
+        }
+    }
+    if (o.as_zip) {
+        void* mem = nullptr;
+        size_t size = 0;
+        std::string err;
+        const bool ok = mz_zip_writer_finalize_heap_archive(&zip, &mem, &size) &&
+                        platform::atomicWriteFile(o.destination, std::string_view(static_cast<const char*>(mem), size), &err);
+        mz_zip_writer_end(&zip);
+        if (!ok) {
+            out.message = "Could not write the ZIP file. " + err;
+            return out;
+        }
+    }
+    out.ok = out.failed.empty() && !out.cancelled;
+    out.message = "Exported " + std::to_string(done) + " file(s)" + (o.as_zip ? " into the ZIP." : ".");
+    if (!missing.empty()) out.message += " " + std::to_string(missing.size()) + " referenced file(s) were missing.";
+    if (!out.failed.empty()) out.message += " " + std::to_string(out.failed.size()) + " failed.";
+    return out;
+}
+
 }  // namespace iao
+

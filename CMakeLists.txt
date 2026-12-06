@@ -3,7 +3,7 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 2.0.0
+    VERSION 2.1.0
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
     LANGUAGES C CXX RC
 )
@@ -26,12 +26,27 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Svg Network Test)
 # ---------------------------------------------------------------------------
 # Compiler & Linker Hardening + Optimization Flags
 # ---------------------------------------------------------------------------
+# Online backup app registrations (see docs/ONLINE_BACKUP_SETUP.md). Empty = that provider shows "not set up".
+set(PIXELTRUNK_GOOGLE_CLIENT_ID "" CACHE STRING "Google OAuth desktop client id")
+set(PIXELTRUNK_GOOGLE_CLIENT_SECRET "" CACHE STRING "Google OAuth desktop client secret (non-confidential)")
+set(PIXELTRUNK_DROPBOX_APP_KEY "" CACHE STRING "Dropbox app key")
+set(PIXELTRUNK_ONEDRIVE_CLIENT_ID "" CACHE STRING "Microsoft Entra application (client) id")
+# Edition: FREE = organiser, previews, formats, import/export, backups; PRO adds engines, sync, mini browser and the
+# advanced workflow tools.
+set(PIXELTRUNK_EDITION "PRO" CACHE STRING "FREE or PRO")
+set_property(CACHE PIXELTRUNK_EDITION PROPERTY STRINGS FREE PRO)
+
 # Single source of truth for the version (window title, About, VERSIONINFO, packaging).
 configure_file(resources/pixeltrunk_version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/pixeltrunk_version.h @ONLY)
 
 add_library(iao_build_flags INTERFACE)
 target_include_directories(iao_build_flags INTERFACE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_compile_definitions(iao_build_flags INTERFACE
+    PIXELTRUNK_GOOGLE_CLIENT_ID="${PIXELTRUNK_GOOGLE_CLIENT_ID}"
+    PIXELTRUNK_GOOGLE_CLIENT_SECRET="${PIXELTRUNK_GOOGLE_CLIENT_SECRET}"
+    PIXELTRUNK_DROPBOX_APP_KEY="${PIXELTRUNK_DROPBOX_APP_KEY}"
+    PIXELTRUNK_ONEDRIVE_CLIENT_ID="${PIXELTRUNK_ONEDRIVE_CLIENT_ID}"
+    $<$<STREQUAL:${PIXELTRUNK_EDITION},FREE>:PIXELTRUNK_EDITION_FREE=1>
     UNICODE
     _UNICODE
     NOMINMAX
@@ -163,6 +178,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/asset_index.cpp")
         src/core/font_preview.cpp
         src/core/library_ops.cpp
         src/core/release_tools.cpp
+        src/core/extra_formats.cpp
+        src/core/engine_sync.cpp
+        src/core/edition.cpp
+        src/core/online_drive.cpp
         src/core/credits.hpp
         src/core/filesystem_watcher.cpp
         src/core/filesystem_watcher.hpp
@@ -201,6 +220,7 @@ target_link_libraries(iao_core PUBLIC
     iao_ufbx
     iao_media
     winmm
+    crypt32
     Qt6::Core
     Qt6::Gui
     Qt6::Network
@@ -248,6 +268,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
         src/ui/tool_dialogs.cpp
         src/ui/media_dialogs.cpp
         src/ui/release_dialogs.cpp
+        src/ui/drop_forwarder.cpp
+        src/ui/floating_browser.cpp
+        src/ui/export_dialog.cpp
+        src/ui/online_backup_dialog.cpp
         src/ui/quick_look.hpp
         src/ui/feature_dialogs.cpp
         src/ui/feature_dialogs.hpp
@@ -300,6 +324,7 @@ if(TARGET iao_ui)
     iao_add_test(test_regressions tests/test_regressions.cpp iao_ui)
     iao_add_test(test_features tests/test_features.cpp iao_ui)
     iao_add_test(test_v2 tests/test_v2.cpp iao_ui)
+    iao_add_test(test_v3 tests/test_v3.cpp iao_ui)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bench/bench_main.cpp")
         add_executable(iao_bench bench/bench_main.cpp)
         target_link_libraries(iao_bench PRIVATE iao_ui)

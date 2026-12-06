@@ -415,6 +415,11 @@ QString buildStylesheet(const ThemeTokens& t) {
         border: 2px solid {{accent}};
         outline: none;
     }
+    *[dropHot="true"] {
+        background-color: {{accent_soft}};
+        border: 2px dashed {{accent}};
+        border-radius: 8px;
+    }
     QCheckBox:focus, QRadioButton:focus {
         color: {{accent}};
     }

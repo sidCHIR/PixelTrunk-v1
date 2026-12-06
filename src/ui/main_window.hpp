@@ -1,6 +1,11 @@
 #pragma once
 
 #include "core/engine_link.hpp"
+#include "core/engine_sync.hpp"
+#include "core/edition.hpp"
+#include <map>
+#include <memory>
+#include <QTimer>
 
 #include "core/asset_index.hpp"
 #include "core/data_migrator.hpp"
@@ -47,6 +52,7 @@
 namespace iao::ui {
 
 class SelectionBar;
+class FloatingBrowser;
 
 struct AppStartupOptions {
     std::wstring data_dir;
@@ -116,7 +122,7 @@ public:
     void actionAddCloudSource();
     void actionBackupToCloud();
     void actionLinkEngine();
-    void actionSendToEngine(const std::wstring& engine_root);  // empty = default engine
+    void actionSendToEngine(const std::wstring& engine_root, const std::vector<std::wstring>& explicit_paths = {});  // empty root = default engine
     void showEngineMenu(const std::wstring& engine_root, const QPoint& global_pos);
     void refreshEngines();
     void runTool(const QString& id);
@@ -124,6 +130,15 @@ public:
     void actionRestoreFromBackup();
     void updateOriginInfo();
     void actionReleaseAudit();
+    void actionExport();
+    EngineSyncStore& engineSync(const std::string& project_id);
+    void runEngineSync(bool interactive, bool quiet_if_nothing);
+    void showSyncStatus();
+    void actionOnlineBackup();
+    void revealAssetInLibrary(const std::wstring& path);
+    void registerGlobalHotkey();
+    bool requirePro(ProFeature f);
+    FloatingBrowser* floatingBrowser() const noexcept { return floating_; }
     void showRecent(RecentKind kind);
     void showMissingCredits();
     void showPathSet(const std::vector<std::wstring>& paths, const std::string& label);
@@ -280,6 +295,13 @@ private:
     QPushButton* btn_appearance_ = nullptr;
     QPushButton* project_btn_ = nullptr;
     QPushButton* tray_btn_ = nullptr;
+    QPushButton* btn_mini_ = nullptr;
+    FloatingBrowser* floating_ = nullptr;
+    bool hotkey_registered_ = false;
+    std::map<std::string, std::unique_ptr<EngineSyncStore>> sync_stores_;
+    bool sync_running_ = false;
+    QTimer auto_sync_timer_;
+    static constexpr int kMiniBrowserHotkeyId = 0xB10;
     std::vector<std::wstring> tray_paths_;
     SelectionBar* selection_bar_ = nullptr;
 

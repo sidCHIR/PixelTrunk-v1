@@ -159,6 +159,8 @@ signals:
     void folderSelected(iao::FolderId folder_id);
     void addSourceFolderRequested();
     void linkEngineRequested();
+    void filesDroppedOnEngine(const std::wstring& engine_root, const std::vector<std::wstring>& paths);
+    void filesDroppedOnCollection(const std::string& collection_id, const std::vector<std::wstring>& paths);
     void recentRequested(int kind);  // 0 viewed, 1 imported, 2 exported
     void missingCreditsRequested();
     void engineClicked(const std::wstring& project_root, const QPoint& global_pos);

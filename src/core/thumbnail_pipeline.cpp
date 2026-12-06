@@ -1,6 +1,7 @@
 #include "core/thumbnail_pipeline.hpp"
 #include "core/model_render.hpp"
 #include "core/audio.hpp"
+#include "core/extra_formats.hpp"
 #include "core/font_preview.hpp"
 #include "core/library_cache.hpp"
 #include "core/tga_decoder.hpp"
@@ -508,6 +509,52 @@ bool stripWebp(const QByteArray& in, QByteArray& out, bool& changed) {
 
 }  // namespace
 
+QImage decodeExtraImage(const std::wstring& path, ImageFormat fmt, int target_px, std::string* err) {
+    QFile f(QString::fromStdWString(platform::toExtendedPath(path)));
+    if (!f.open(QIODevice::ReadOnly)) {
+        if (err) *err = "Cannot open the file";
+        return {};
+    }
+    if (f.size() > 512LL * 1024 * 1024) {
+        if (err) *err = "File exceeds safe decoding size";
+        return {};
+    }
+    const QByteArray data = f.readAll();
+    switch (fmt) {
+        case ImageFormat::PSD: return decodePsd(data, err);
+        case ImageFormat::DDS: return decodeDds(data, err);
+        case ImageFormat::QOI: return decodeQoi(data, err);
+        case ImageFormat::ASE: {
+            auto frames = decodeAseprite(data, nullptr, err);
+            return frames.empty() ? QImage() : frames.front();
+        }
+        default: break;
+    }
+    QBuffer buf;
+    buf.setData(data);
+    buf.open(QIODevice::ReadOnly);
+    const QByteArray name = fmt == ImageFormat::SVG ? QByteArray("svg") : fmt == ImageFormat::TIFF ? QByteArray("tiff") : QByteArray("ico");
+    QImageReader reader(&buf, name);
+    reader.setDecideFormatFromContent(false);
+    const QSize sz = reader.size();
+    if (sz.isValid() && (sz.width() > ThumbnailPipeline::kMaxImageDimension || sz.height() > ThumbnailPipeline::kMaxImageDimension) && fmt != ImageFormat::SVG) {
+        if (err) *err = "Image dimensions exceed safe decoding limits";
+        return {};
+    }
+    if (fmt == ImageFormat::SVG && sz.isValid()) {
+        QSize s2 = sz;
+        s2.scale(target_px, target_px, Qt::KeepAspectRatio);  // vector art: render at the size we need
+        reader.setScaledSize(s2);
+    }
+    QImage img = reader.read();
+    if (img.isNull() && err) *err = reader.errorString().toStdString();
+    if (fmt == ImageFormat::SVG && sz.isValid()) {
+        img.setText(QStringLiteral("orig_w"), QString::number(sz.width()));
+        img.setText(QStringLiteral("orig_h"), QString::number(sz.height()));
+    }
+    return img;
+}
+
 ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailRequest& req) {
     ThumbnailDecodedItem out;
     out.asset_id = req.asset_id;
@@ -525,6 +572,36 @@ ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailReque
     if (effective_size == 0) {
         out.decode_failed = true;
         out.error_text = "Zero-byte image file";
+        return out;
+    }
+
+    // PSD / Aseprite / DDS / QOI / SVG / TIFF / ICO
+    if (const ImageFormat extra_fmt = parseImageFormat(std::wstring_view(req.path).substr(std::wstring_view(req.path).find_last_of(L'.') + 1));
+        isExtraImageFormat(extra_fmt)) {
+        QImage decoded = decodeExtraImage(req.path, extra_fmt, std::max<int>(32, req.bucket_px), &out.error_text);
+        if (decoded.isNull()) {
+            out.decode_failed = true;
+            if (out.error_text.empty()) out.error_text = "Could not read the image";
+            return out;
+        }
+        out.fmt = extra_fmt;
+        out.orig_width = static_cast<std::uint32_t>(decoded.width());
+        out.orig_height = static_cast<std::uint32_t>(decoded.height());
+        if (extra_fmt == ImageFormat::SVG) {
+            out.orig_width = static_cast<std::uint32_t>(decoded.text(QStringLiteral("orig_w")).toUInt());
+            out.orig_height = static_cast<std::uint32_t>(decoded.text(QStringLiteral("orig_h")).toUInt());
+        }
+        const int target = std::max<int>(32, req.bucket_px);
+        if (decoded.width() > target || decoded.height() > target) decoded = decoded.scaled(target, target, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+        decoded = decoded.convertToFormat(QImage::Format_ARGB32_Premultiplied);
+        out.has_alpha = decoded.hasAlphaChannel();
+        out.dhash = computeDifferenceHash(decoded);
+        out.has_dhash = true;
+        if (const auto c = computeDominantColor(decoded)) {
+            out.dominant_rgb = *c;
+            out.has_color = true;
+        }
+        out.image = std::move(decoded);
         return out;
     }
 

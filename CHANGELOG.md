@@ -1,5 +1,72 @@
 # Changelog
 
+## 2.1.0 — 2026-12-06
+
+### Editions: Free and Pro
+
+PixelTrunk now builds as two editions from one code base (`-DPIXELTRUNK_EDITION=FREE` or `PRO`, default `PRO`).
+
+| | Free | Pro |
+|---|---|---|
+| Asset organization (projects, Sources, Workspace, tags, collections, search, batch rename, undo) | ✓ | ✓ |
+| Workbench UI, themes, fonts | ✓ | ✓ |
+| 3D model previews (GLB, glTF, FBX, OBJ) | ✓ | ✓ |
+| Audio previews (WAV, OGG, MP3, FLAC) | ✓ | ✓ |
+| Extra game formats (PSD, Aseprite, DDS, QOI, SVG, TIFF, ICO) | ✓ | ✓ |
+| Importing, and exporting to a folder or ZIP | ✓ | ✓ |
+| Godot, Unity and Unreal integration; sending assets into engine projects | | ✓ |
+| Floating mini browser (`Ctrl+Alt+Space` from any app) | | ✓ |
+| Drag-and-drop onto engines, collections and the tray | | ✓ |
+| Engine sync (manual and automatic) | | ✓ |
+| Online backup to Google Drive, Dropbox or OneDrive (sign in through the browser) | | ✓ |
+
+In Free, Pro features stay visible but explain themselves ("Available in PixelTrunk Pro") instead of disappearing
+without a word. The window title shows the edition.
+
+### New — more game-development formats
+
+- **Photoshop (`.psd`)**: the flattened composite, 8- and 16-bit, RGB or grayscale, raw or RLE.
+- **Aseprite (`.ase`, `.aseprite`)**: every frame is composited from its visible layers (RGBA, grayscale, indexed,
+  linked and compressed cels); Quick Look plays the animation at the file's own frame timings.
+- **DirectDraw Surface (`.dds`)**: BC1/DXT1, BC2/DXT3, BC3/DXT5 (classic and DX10 headers) and uncompressed 24/32-bit.
+- **QOI**, **SVG**, **TIFF** and **ICO**. TIFF and DDS are also accepted by the engine senders where the engine imports them.
+- All decoders are bounds-checked, refuse images over 16384 px and never crash on damaged files (fuzzed in the tests).
+
+### New — standard importing and exporting
+
+- **Export** (`Ctrl+Shift+X`, *Actions* or *Tools → Export (Folder or ZIP)…*): copy the selection to a folder or a
+  `.zip`, keeping or flattening folders, optionally converting PSD/DDS/Aseprite/TGA/QOI to PNG, bringing glTF buffers
+  and OBJ materials and textures along, and writing `CREDITS.md`. A folder export never overwrites existing files.
+
+### New — Pro workflow
+
+- **Floating mini browser**: a small always-on-top window (header button, `Ctrl+Shift+Space`, or `Ctrl+Alt+Space`
+  even while the engine has focus) with search, type filter and thumbnails. Drag files straight into Godot, Unity,
+  Unreal or Explorer, or press *Send* to copy them into the default engine project.
+- **Drag-and-drop workflows**: drop files from Explorer or the grid onto an engine in the sidebar to send them, onto a
+  collection to add them, or onto the tray button to collect them.
+- **Engine sync**: every send is remembered. *Sync now* (engine menu) pushes edited assets into the engine; *Auto-sync*
+  does it a moment after you save. Files edited inside the engine are never overwritten: *Sync status* lists them so
+  you can pull the engine's version back or keep yours. Copies go through a temp-file swap so the editor never imports
+  a half-written file.
+- **Online backup** (*Actions → Online Backup…*): sign in to Google Drive, Dropbox or OneDrive in your browser
+  (OAuth 2.0 with PKCE and a one-time loopback redirect: PixelTrunk never sees the password). Tokens are encrypted with
+  Windows DPAPI for your Windows user. Backups go to `PixelTrunk Backups/<project>/` using resumable, chunked uploads
+  (8 MB chunks), with progress and cancel. Each provider needs an app registration first: see
+  `docs/ONLINE_BACKUP_SETUP.md`.
+
+### Packaging
+
+- The package now carries the Qt Schannel TLS backend (`plugins/tls/qschannelbackend.dll`), needed for HTTPS, and the
+  SVG and TIFF image plugins.
+
+### Tests
+
+- New `test_v3` (25 tests): every new decoder plus damaged-file fuzzing, the Schannel TLS backend, export to folder and ZIP, engine sync through
+  all states, edition gating, the floating browser, the RFC 7636 PKCE test vector, auth URLs, token parsing, DPAPI
+  round trips and Dropbox / OneDrive / Google Drive uploads (small and chunked), token refresh, errors and cancel
+  against a local mock HTTP server.
+
 ## 2.0.0 — 2026-12-05
 
 ### New — game engines (Godot, Unity, Unreal)

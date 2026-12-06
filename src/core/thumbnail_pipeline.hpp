@@ -22,6 +22,9 @@
 
 namespace iao {
 
+// Decodes PSD / Aseprite (first frame) / DDS / QOI / SVG / TIFF / ICO at full size (SVG rendered to fit target_px).
+QImage decodeExtraImage(const std::wstring& path, ImageFormat fmt, int target_px, std::string* error_out = nullptr);
+
 class LibraryCache;
 
 struct ThumbCacheKey {
