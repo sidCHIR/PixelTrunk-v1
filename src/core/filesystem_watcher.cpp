@@ -24,7 +24,7 @@ bool isIgnoredWatchRelativePath(std::wstring_view rel_path) noexcept {
     // Check every path segment for temp staging or excluded infrastructure dirs
     std::size_t pos = 0;
     while (pos < rel_path.size()) {
-        const std::size_t next_sep = rel_path.find_first_of(L"\\/", pos);
+        const std::size_t next_sep = rel_path.find_first_of(platform::nat(L"\\/"), pos);
         const std::wstring_view seg = (next_sep == std::wstring_view::npos)
                                           ? rel_path.substr(pos)
                                           : rel_path.substr(pos, next_sep - pos);
@@ -378,7 +378,7 @@ void FilesystemWatcher::workerLoop() {
                     const std::wstring_view rel(fni->FileName, wchar_cnt);
                     if (!isIgnoredWatchRelativePath(rel)) {
                         std::wstring full = rw.root_path;
-                        if (!full.empty() && full.back() != L'\\') full.push_back(L'\\');
+                        if (!full.empty() && full.back() != platform::kSep) full.push_back(platform::kSep);
                         full.append(rel);
                         batch.append(QString::fromStdWString(platform::normalizeSeparators(full)));
                     }

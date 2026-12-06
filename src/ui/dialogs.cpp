@@ -29,6 +29,7 @@ NoticeDialog::NoticeDialog(
     QWidget* parent)
     : QDialog(parent) {
     setWindowTitle(title);
+    setProperty("chromeTitle", false);  // the large title below is enough
     setMinimumWidth(420);
     setMaximumWidth(540);
     setModal(true);

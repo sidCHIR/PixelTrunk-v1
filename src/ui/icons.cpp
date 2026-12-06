@@ -278,6 +278,38 @@ QPixmap renderIconPixmap(const QString& name, int size, const QString& color_hex
         const double m = s / 2.0;
         painter.drawLine(QPointF(m, 3.3), QPointF(m, s - 3.3));
         painter.drawLine(QPointF(3.3, m), QPointF(s - 3.3, m));
+    } else if (name == QStringLiteral("close")) {
+        const double a = s * 0.3, b = s * 0.7;
+        painter.drawLine(QPointF(a, a), QPointF(b, b));
+        painter.drawLine(QPointF(b, a), QPointF(a, b));
+    } else if (name == QStringLiteral("arrow_up")) {
+        const double m = s / 2.0;
+        painter.drawLine(QPointF(m, s * 0.8), QPointF(m, s * 0.22));
+        painter.drawLine(QPointF(m, s * 0.22), QPointF(s * 0.28, s * 0.44));
+        painter.drawLine(QPointF(m, s * 0.22), QPointF(s * 0.72, s * 0.44));
+    } else if (name == QStringLiteral("check")) {
+        painter.drawLine(QPointF(s * 0.22, s * 0.52), QPointF(s * 0.42, s * 0.72));
+        painter.drawLine(QPointF(s * 0.42, s * 0.72), QPointF(s * 0.8, s * 0.3));
+    } else if (name == QStringLiteral("warning")) {
+        QPainterPath tri;
+        tri.moveTo(s / 2.0, s * 0.14);
+        tri.lineTo(s * 0.9, s * 0.84);
+        tri.lineTo(s * 0.1, s * 0.84);
+        tri.closeSubpath();
+        painter.drawPath(tri);
+        painter.drawLine(QPointF(s / 2.0, s * 0.4), QPointF(s / 2.0, s * 0.6));
+        painter.drawPoint(QPointF(s / 2.0, s * 0.72));
+    } else if (name == QStringLiteral("link")) {
+        painter.drawLine(QPointF(s * 0.42, s * 0.58), QPointF(s * 0.74, s * 0.26));
+        painter.drawLine(QPointF(s * 0.56, s * 0.24), QPointF(s * 0.76, s * 0.24));
+        painter.drawLine(QPointF(s * 0.76, s * 0.24), QPointF(s * 0.76, s * 0.44));
+        QPainterPath box;
+        box.moveTo(s * 0.62, s * 0.56);
+        box.lineTo(s * 0.62, s * 0.78);
+        box.lineTo(s * 0.22, s * 0.78);
+        box.lineTo(s * 0.22, s * 0.38);
+        box.lineTo(s * 0.44, s * 0.38);
+        painter.drawPath(box);
     } else if (name == QStringLiteral("settings")) {
         const QPointF center(s / 2.0, s / 2.0);
         painter.drawEllipse(center, 2.3, 2.3);

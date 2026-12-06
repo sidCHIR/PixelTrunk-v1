@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/types.hpp"
+#include "platform/windows_platform.hpp"
 
 #include <mutex>
 #include <optional>
@@ -85,7 +86,7 @@ public:
     const std::wstring& directory() const noexcept { return recovery_dir_; }
     const std::string& projectId() const noexcept { return project_id_; }
     const std::wstring& workspace() const noexcept { return workspace_; }
-    std::wstring managedStorageRoot() const { return recovery_dir_ + L"\\stored"; }
+    std::wstring managedStorageRoot() const { return recovery_dir_ + platform::nat(L"\\stored"); }
 
     void close();
 

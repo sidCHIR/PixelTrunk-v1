@@ -9,7 +9,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 #include <QString>
 
@@ -93,7 +93,7 @@ int queryUserVersion(sqlite3* db) {
 
 MetadataRepository::MetadataRepository(std::wstring metadata_dir) {
     if (metadata_dir.empty()) {
-        metadata_dir_ = platform::defaultNativeDataDirectory() + L"\\metadata";
+        metadata_dir_ = platform::defaultNativeDataDirectory() + platform::nat(L"\\metadata");
     } else {
         metadata_dir_ = platform::normalizeSeparators(metadata_dir);
     }
@@ -118,7 +118,7 @@ std::wstring MetadataRepository::dbPath(std::string_view project_id, std::string
         if (error_out) *error_out = "Invalid project_id for metadata database.";
         return {};
     }
-    return metadata_dir_ + L"\\" + platform::utf8ToWide(safe_id) + L".db";
+    return metadata_dir_ + platform::kSepStr + platform::utf8ToWide(safe_id) + L".db";
 }
 
 void MetadataRepository::closeProjectConnection(std::string_view project_id) {
@@ -1308,7 +1308,7 @@ bool MetadataRepository::applyPathUpdates(
     for (const auto& [old_pref_w, new_pref_w] : prefix_rewrites) {
         if (old_pref_w == new_pref_w) continue;
         std::wstring old_sep = old_pref_w;
-        if (!old_sep.empty() && old_sep.back() != L'\\') old_sep.push_back(L'\\');
+        if (!old_sep.empty() && old_sep.back() != platform::kSep) old_sep.push_back(platform::kSep);
         const std::string pattern = platform::wideToUtf8(platform::caseFold(old_sep)) + "%";
 
         std::vector<std::string> matched_paths;
@@ -1359,7 +1359,7 @@ bool MetadataRepository::applyPathUpdates(
             if (cur_w.size() > old_sep.size() && platform::isSubpathOrEqual(cur_w, old_pref_w)) {
                 std::wstring rel = cur_w.substr(old_sep.size());
                 std::wstring updated_w = new_pref_w;
-                if (!updated_w.empty() && updated_w.back() != L'\\') updated_w.push_back(L'\\');
+                if (!updated_w.empty() && updated_w.back() != platform::kSep) updated_w.push_back(platform::kSep);
                 updated_w += rel;
                 if (!rekeyAssetPathInTx(db, cur_utf8, platform::wideToUtf8(updated_w), error_out)) {
                     return false;

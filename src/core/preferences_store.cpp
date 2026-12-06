@@ -53,7 +53,7 @@ UserPreferences UserPreferences::normalized() const {
 
 PreferencesStore::PreferencesStore(std::wstring file_path) {
     if (file_path.empty()) {
-        path_ = platform::defaultNativeDataDirectory() + L"\\preferences_v09.json";
+        path_ = platform::defaultNativeDataDirectory() + platform::nat(L"\\preferences_v09.json");
     } else {
         path_ = platform::normalizeSeparators(file_path);
     }

@@ -11,6 +11,34 @@
 
 namespace iao::platform {
 
+// Path separator used inside PixelTrunk: the native one. Windows builds keep backslashes (as before), Linux builds
+// use '/'. Paths built from fixed parts go through nat(), which turns the backslashes of a literal into kSep.
+#ifdef _WIN32
+inline constexpr wchar_t kSep = L'\\';
+inline constexpr const wchar_t* kSepStr = L"\\";
+inline constexpr char kSepA = '\\';
+#else
+inline constexpr wchar_t kSep = L'/';
+inline constexpr const wchar_t* kSepStr = L"/";
+inline constexpr char kSepA = '/';
+#endif
+inline std::wstring nat(std::wstring_view s) {
+    std::wstring r(s);
+#ifndef _WIN32
+    for (auto& c : r)
+        if (c == L'\\') c = L'/';
+#endif
+    return r;
+}
+// Appends `leaf` to `dir` with exactly one separator.
+inline std::wstring join(std::wstring_view dir, std::wstring_view leaf) {
+    std::wstring r(dir);
+    if (!r.empty() && r.back() != kSep) r.push_back(kSep);
+    r.append(leaf);
+    return r;
+}
+
+
 // Process-level security & desktop integration
 void hardenProcessDllSearchOrder() noexcept;
 void setWindowsAppUserModelId(const wchar_t* app_id = L"IndieAssetOrganizer.Native.v1") noexcept;

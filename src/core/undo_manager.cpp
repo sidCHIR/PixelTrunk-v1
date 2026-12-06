@@ -6,7 +6,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -16,7 +16,7 @@ namespace iao {
 namespace {
 
 bool isDirectoryCompletelyEmpty(std::wstring_view dir_path, std::string* error_out) {
-    const std::wstring pattern = platform::toExtendedPath(dir_path) + L"\\*";
+    const std::wstring pattern = platform::toExtendedPath(dir_path) + platform::nat(L"\\*");
     WIN32_FIND_DATAW fd{};
     HANDLE h = FindFirstFileExW(
         pattern.c_str(),
@@ -58,7 +58,7 @@ void collectRestoredIdentitiesRecursive(
         return;
     }
 
-    const std::wstring pattern = platform::toExtendedPath(norm) + L"\\*";
+    const std::wstring pattern = platform::toExtendedPath(norm) + platform::nat(L"\\*");
     WIN32_FIND_DATAW fd{};
     HANDLE h = FindFirstFileExW(
         pattern.c_str(),
@@ -74,7 +74,7 @@ void collectRestoredIdentitiesRecursive(
         const std::wstring_view name(fd.cFileName);
         if (name == L"." || name == L"..") continue;
         if (platform::isLinkReparse(fd.dwFileAttributes, fd.dwReserved0)) continue;
-        collectRestoredIdentitiesRecursive(norm + L"\\" + std::wstring(name), out);
+        collectRestoredIdentitiesRecursive(norm + platform::kSepStr + std::wstring(name), out);
     } while (FindNextFileW(h, &fd));
     FindClose(h);
 }
@@ -464,7 +464,7 @@ OperationOutcome UndoManager::executeUndoRename(
             out.failed.push_back({item.current_path, err});
             return out;
         }
-        reverse_plan.emplace_back(cit->second.canon_dir + L"\\" + eit->second.name, item.original_path);
+        reverse_plan.emplace_back(cit->second.canon_dir + platform::kSepStr + eit->second.name, item.original_path);
     }
 
     out = FilesystemEngine::executeBatchRename(reverse_plan, ctx, journal, nullptr, progress);
@@ -546,7 +546,7 @@ OperationOutcome UndoManager::executeUndoMove(
             out.failed.push_back({item.current_path, "Refusing to undo Move because file was modified after move."});
             continue;
         }
-        const std::wstring c_cur = src_dc.canon_dir + L"\\" + sit->second.name;
+        const std::wstring c_cur = src_dc.canon_dir + platform::kSepStr + sit->second.name;
 
         const std::filesystem::path orig_p(platform::normalizeSeparators(item.original_path));
         const auto& dst_dc = getOrLoadDir(orig_p.parent_path().wstring(), &err);
@@ -555,7 +555,7 @@ OperationOutcome UndoManager::executeUndoMove(
             continue;
         }
         const std::wstring orig_leaf = orig_p.filename().wstring();
-        const std::wstring target = dst_dc.canon_dir + L"\\" + orig_leaf;
+        const std::wstring target = dst_dc.canon_dir + platform::kSepStr + orig_leaf;
         const std::wstring target_cf = platform::caseFold(target);
         if (!planned_targets_cf.insert(target_cf).second) {
             out.failed.push_back({c_cur, "Duplicate undo target path."});
@@ -601,7 +601,7 @@ OperationOutcome UndoManager::executeUndoMove(
         if (!plan[k].same_volume) {
             const std::filesystem::path dp(plan[k].dst);
             je.temporary = platform::normalizeSeparators(dp.parent_path().wstring()) +
-                           L"\\.iao_umv_" + platform::utf8ToWide(platform::generateHexId32().substr(0, 16)) + L".tmp";
+                           platform::nat(L"\\.iao_umv_") + platform::utf8ToWide(platform::generateHexId32().substr(0, 16)) + L".tmp";
         }
         je.state = "planned";
         je.before_id = plan[k].src_id;
@@ -745,7 +745,7 @@ OperationOutcome UndoManager::executeUndoFolderRelocate(
     }
 
     const std::wstring orig_leaf = orig_p.filename().wstring();
-    const std::wstring target = c_orig_parent + L"\\" + orig_leaf;
+    const std::wstring target = c_orig_parent + platform::kSepStr + orig_leaf;
     const bool case_only = platform::equalsOrdinalIgnoreCase(c_cur, target);
 
     const auto cur_id = platform::queryFileIdentity(c_cur, &err);
@@ -774,7 +774,7 @@ OperationOutcome UndoManager::executeUndoFolderRelocate(
     je.source = c_cur;
     je.target = target;
     je.temporary = case_only
-                       ? (c_orig_parent + L"\\.iao_udir_" + platform::utf8ToWide(platform::generateHexId32().substr(0, 12)) + L".tmp")
+                       ? (c_orig_parent + platform::nat(L"\\.iao_udir_") + platform::utf8ToWide(platform::generateHexId32().substr(0, 12)) + L".tmp")
                        : std::wstring{};
     je.state = "planned";
     je.before_id = *cur_id;
@@ -819,7 +819,7 @@ OperationOutcome UndoManager::executeUndoFolderRelocate(
     upd.new_path = target;
     upd.is_dir = true;
     for (const auto& rel : op.folder_tree.relative_files) {
-        upd.descendant_mappings.emplace_back(c_cur + L"\\" + rel, target + L"\\" + rel);
+        upd.descendant_mappings.emplace_back(c_cur + platform::kSepStr + rel, target + platform::kSepStr + rel);
     }
 
     if (restored_identities != nullptr) {
@@ -911,7 +911,7 @@ void UndoManager::refreshPriorIdentitiesLocked(
         if ((prior.kind == UndoOpKind::FolderRename || prior.kind == UndoOpKind::FolderMove) &&
             !prior.current_dir.empty()) {
             for (auto& [rel, fid] : prior.folder_tree.entries) {
-                const std::wstring full = (rel == L".") ? prior.current_dir : (prior.current_dir + L"\\" + rel);
+                const std::wstring full = (rel == L".") ? prior.current_dir : (prior.current_dir + platform::kSepStr + rel);
                 auto it = by_path_cf.find(platform::caseFold(full));
                 if (it != by_path_cf.end() && it->second.is_directory == fid.is_directory) {
                     fid = it->second;

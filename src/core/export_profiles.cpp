@@ -9,7 +9,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -40,7 +40,6 @@ ProfileRunReport runExportProfile(const ExportProfile& profile, const std::vecto
         if (a == nullptr) continue;
         const std::wstring rel_folder = relative_folder ? relative_folder(*a) : std::wstring();
         std::string folder_cf = platform::wideToUtf8(platform::caseFold(rel_folder));
-        std::replace(folder_cf.begin(), folder_cf.end(), '\\', '/');
         int rule = -1;
         for (std::size_t i = 0; i < queries.size(); ++i) {
             if (profile.rules[i].destination.empty()) continue;

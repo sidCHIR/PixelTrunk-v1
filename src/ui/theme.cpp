@@ -801,6 +801,134 @@ QString buildStylesheet(const ThemeTokens& t) {
         font-size: 12px;
         font-weight: 400;
     }
+
+    /* ---------- dialogs: rounded card chrome (see dialog_chrome.cpp) ---------- */
+    QDialog[chrome="true"] {
+        background: transparent;
+    }
+    QWidget#ChromeHeader {
+        background: transparent;
+    }
+    QLabel#ChromeTitle {
+        font-size: 13.5px;
+        font-weight: 600;
+        color: {{text_primary}};
+    }
+    QToolButton#ChromeClose {
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 9px;
+        padding: 0px;
+        min-width: 0px;
+        min-height: 0px;
+    }
+    QToolButton#ChromeClose:hover {
+        background-color: {{danger_soft}};
+        border-color: {{danger}};
+    }
+    QToolButton#ChromeClose:pressed {
+        background-color: {{danger}};
+    }
+    QSizeGrip#ChromeGrip {
+        background: transparent;
+    }
+    QPushButton[variant="primary"]:disabled {
+        background-color: {{bg_button}};
+        color: {{text_disabled}};
+        border-color: {{border_subtle}};
+    }
+    QFrame#Card {
+        background-color: {{bg_surface}};
+        border: 1px solid {{border_subtle}};
+        border-radius: 12px;
+    }
+    QFrame#Card:hover {
+        border-color: {{border}};
+    }
+    QLabel[role="pill-ok"], QLabel[role="pill-warn"], QLabel[role="pill-idle"] {
+        border-radius: 10px;
+        padding: 2px 9px;
+        font-size: 11.5px;
+        font-weight: 600;
+    }
+    QLabel[role="pill-ok"] { background-color: {{workspace_bg}}; color: {{workspace_fg}}; border: 1px solid {{workspace_border}}; }
+    QLabel[role="pill-warn"] { background-color: {{source_bg}}; color: {{source_fg}}; border: 1px solid {{source_border}}; }
+    QLabel[role="pill-idle"] { background-color: {{bg_chip}}; color: {{text_secondary}}; border: 1px solid {{border_subtle}}; }
+    QLabel[role="dialog-title"] {
+        font-size: 18px;
+        font-weight: 600;
+        color: {{text_primary}};
+    }
+    QListWidget, QTableWidget, QTreeWidget[boxed="true"], QPlainTextEdit, QTextEdit {
+        background-color: {{bg_input}};
+        border: 1px solid {{border_subtle}};
+        border-radius: 10px;
+        padding: 4px;
+        outline: none;
+        selection-background-color: {{accent_soft}};
+        selection-color: {{text_primary}};
+    }
+    QListWidget::item {
+        border-radius: 8px;
+        padding: 4px;
+    }
+    QListWidget::item:hover {
+        background-color: {{bg_card_hover}};
+    }
+    QListWidget::item:selected {
+        background-color: {{accent_soft}};
+        border: 1px solid {{accent_border}};
+        color: {{text_primary}};
+    }
+    QHeaderView {
+        background: transparent;
+        border: none;
+    }
+    QHeaderView::section {
+        background-color: transparent;
+        color: {{text_muted}};
+        border: none;
+        border-bottom: 1px solid {{border_subtle}};
+        padding: 6px 8px;
+        font-size: 11.5px;
+        font-weight: 600;
+    }
+    QTableWidget {
+        gridline-color: {{border_subtle}};
+    }
+    QRadioButton {
+        spacing: 8px;
+        outline: none;
+    }
+    QRadioButton::indicator {
+        width: 16px;
+        height: 16px;
+        border-radius: 9px;
+        border: 1px solid {{border_strong}};
+        background-color: {{bg_input}};
+    }
+    QRadioButton::indicator:hover {
+        border-color: {{accent}};
+    }
+    QRadioButton::indicator:checked {
+        border: 1px solid {{accent}};
+        background-color: qradialgradient(cx:0.5, cy:0.5, radius:0.5, fx:0.5, fy:0.5, stop:0 {{accent_text}}, stop:0.34 {{accent_text}},
+                                          stop:0.42 {{accent}}, stop:1 {{accent}});
+    }
+    QCheckBox {
+        spacing: 8px;
+        outline: none;
+    }
+    QSpinBox, QDoubleSpinBox {
+        background-color: {{bg_input}};
+        border: 1px solid {{border_subtle}};
+        border-radius: 8px;
+        padding: 4px 6px;
+        min-height: 22px;
+    }
+    QSpinBox:focus, QDoubleSpinBox:focus {
+        border-color: {{accent}};
+    }
     )QSS");
 
     qss.replace(QStringLiteral("{{font_stack}}"), font_stack);
@@ -819,6 +947,7 @@ QString buildStylesheet(const ThemeTokens& t) {
     qss.replace(QStringLiteral("{{bg_surface}}"), t.bg_surface);
     qss.replace(QStringLiteral("{{bg_surface_alt}}"), t.bg_surface_alt);
     qss.replace(QStringLiteral("{{bg_input}}"), t.bg_input);
+    qss.replace(QStringLiteral("{{bg_card_hover}}"), t.bg_card_hover);
     qss.replace(QStringLiteral("{{bg_button}}"), t.bg_button);
     qss.replace(QStringLiteral("{{bg_button_hover}}"), t.bg_button_hover);
     qss.replace(QStringLiteral("{{bg_button_pressed}}"), t.bg_button_pressed);

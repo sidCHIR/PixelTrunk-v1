@@ -15,8 +15,25 @@ class QLabel;
 class QPushButton;
 class QComboBox;
 class QTreeWidget;
+class QLineEdit;
+class QFrame;
 
 namespace iao::ui {
+
+// One-time app registration for a provider, done inside PixelTrunk: the exact steps, a button to the provider's
+// console, the redirect addresses to paste, and fields for the IDs (saved to cloud_apps.json; no rebuild needed).
+class DriveSetupDialog : public QDialog {
+    Q_OBJECT
+public:
+    DriveSetupDialog(DriveProvider p, const DriveAppConfig& current, QWidget* parent = nullptr);
+    QString clientId() const;
+    QString clientSecret() const;
+
+private:
+    DriveProvider provider_;
+    QLineEdit* id_ = nullptr;
+    QLineEdit* secret_ = nullptr;
+};
 
 // Sign in to Google Drive, Dropbox or OneDrive in the browser, then back the project up there.
 class OnlineBackupDialog : public QDialog {
@@ -31,7 +48,10 @@ public:
 private:
     void refresh();
     void signIn(DriveProvider p);
+    void setUp(DriveProvider p);
     std::map<DriveProvider, DriveAppConfig> configs_;
+    ThemeTokens theme_;
+    std::map<DriveProvider, QLabel*> pill_;
     std::map<DriveProvider, DriveToken> tokens_;
     std::wstring tokens_file_;
     std::map<DriveProvider, QLabel*> status_;
@@ -72,6 +92,8 @@ private:
     QPushButton* up_ = nullptr;
     QLabel* path_ = nullptr;
     QTreeWidget* list_ = nullptr;
+    QFrame* empty_ = nullptr;
+    QPushButton* signin_ = nullptr;
     QLabel* status_ = nullptr;
     QPushButton* restore_ = nullptr;
     QPushButton* import_ = nullptr;

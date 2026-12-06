@@ -561,7 +561,7 @@ DriveEndpoints defaultEndpoints(DriveProvider p) {
 std::map<DriveProvider, DriveAppConfig> loadDriveAppConfigs(const std::wstring& data_dir) {
     std::map<DriveProvider, DriveAppConfig> out;
     QJsonObject file;
-    QFile f(QString::fromStdWString(data_dir + L"\\cloud_apps.json"));
+    QFile f(QString::fromStdWString(data_dir + platform::nat(L"\\cloud_apps.json")));
     if (f.open(QIODevice::ReadOnly)) file = QJsonDocument::fromJson(f.readAll()).object();
     const std::pair<DriveProvider, std::pair<const char*, const char*>> builtin[] = {
         {DriveProvider::GoogleDrive, {PIXELTRUNK_GOOGLE_CLIENT_ID, PIXELTRUNK_GOOGLE_CLIENT_SECRET}},
@@ -585,6 +585,24 @@ std::map<DriveProvider, DriveAppConfig> loadDriveAppConfigs(const std::wstring& 
         out[p] = c;
     }
     return out;
+}
+
+bool saveDriveAppConfig(const std::wstring& data_dir, DriveProvider p, const QString& client_id, const QString& client_secret,
+                        std::string* error_out) {
+    const std::wstring path = data_dir + platform::nat(L"\\cloud_apps.json");
+    QJsonObject file;
+    {
+        QFile f(QString::fromStdWString(path));
+        if (f.open(QIODevice::ReadOnly)) file = QJsonDocument::fromJson(f.readAll()).object();
+    }
+    QJsonObject o = file.value(QString::fromLatin1(driveProviderKey(p))).toObject();
+    o.insert(QStringLiteral("client_id"), client_id.trimmed());
+    if (client_secret.trimmed().isEmpty()) o.remove(QStringLiteral("client_secret"));
+    else o.insert(QStringLiteral("client_secret"), client_secret.trimmed());
+    if (client_id.trimmed().isEmpty()) file.remove(QString::fromLatin1(driveProviderKey(p)));
+    else file.insert(QString::fromLatin1(driveProviderKey(p)), o);
+    const QByteArray bytes = QJsonDocument(file).toJson();
+    return platform::atomicWriteFile(path, std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())), error_out);
 }
 
 QByteArray pkceVerifier() {

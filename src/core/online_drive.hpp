@@ -46,6 +46,9 @@ DriveEndpoints defaultEndpoints(DriveProvider p);
 // Reads <data>/cloud_apps.json: {"google":{"client_id":"…","client_secret":"…"},"dropbox":{"client_id":"…"},"onedrive":{"client_id":"…"}}.
 // Build-time defaults (PIXELTRUNK_GOOGLE_CLIENT_ID, …) are used when the file doesn't set one.
 std::map<DriveProvider, DriveAppConfig> loadDriveAppConfigs(const std::wstring& data_dir);
+// Writes (or, with an empty id, removes) one provider's app registration in <data>/cloud_apps.json.
+bool saveDriveAppConfig(const std::wstring& data_dir, DriveProvider p, const QString& client_id, const QString& client_secret,
+                        std::string* error_out = nullptr);
 
 struct DriveToken {
     QString access_token;

@@ -9,7 +9,7 @@
 #include <QRegularExpression>
 #include <QString>
 
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 #include <algorithm>
 #include <filesystem>
@@ -48,8 +48,8 @@ std::optional<EngineKind> engineKindFromKey(std::string_view key) noexcept {
 std::wstring defaultImportSubdir(EngineKind kind) {
     switch (kind) {
         case EngineKind::Godot: return L"assets";
-        case EngineKind::Unity: return L"Assets\\PixelTrunk";
-        case EngineKind::Unreal: return L"Content\\PixelTrunk";
+        case EngineKind::Unity: return platform::nat(L"Assets\\PixelTrunk");
+        case EngineKind::Unreal: return platform::nat(L"Content\\PixelTrunk");
     }
     return L"assets";
 }
@@ -167,9 +167,9 @@ std::string engineReferencePath(const EngineLink& link, const std::wstring& abs_
     std::wstring rel = norm;
     if (platform::isSubpathOrEqual(norm, root)) {
         rel = norm.substr(root.size());
-        while (!rel.empty() && (rel.front() == L'\\' || rel.front() == L'/')) rel.erase(rel.begin());
+        while (!rel.empty() && (rel.front() == platform::kSep || rel.front() == L'/')) rel.erase(rel.begin());
     }
-    std::replace(rel.begin(), rel.end(), L'\\', L'/');
+    std::replace(rel.begin(), rel.end(), platform::kSep, L'/');
     switch (link.kind) {
         case EngineKind::Godot:
             return "res://" + platform::wideToUtf8(rel);
@@ -294,7 +294,7 @@ EngineSendResult sendToEngine(const EngineLink& link, const std::vector<EngineSe
 // EngineLinkStore
 // ---------------------------------------------------------------------------
 EngineLinkStore::EngineLinkStore(std::wstring file_path) {
-    path_ = file_path.empty() ? platform::defaultNativeDataDirectory() + L"\\engine_links.json"
+    path_ = file_path.empty() ? platform::defaultNativeDataDirectory() + platform::nat(L"\\engine_links.json")
                               : platform::normalizeSeparators(file_path);
     load();
 }

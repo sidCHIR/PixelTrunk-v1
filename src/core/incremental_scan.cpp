@@ -7,7 +7,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 #include <algorithm>
 #include <map>
@@ -25,28 +25,28 @@ struct RootInfo {
 };
 
 std::wstring parentOf(const std::wstring& p) {
-    const auto sep = p.find_last_of(L'\\');
+    const auto sep = p.find_last_of(platform::kSep);
     if (sep == std::wstring::npos) return {};
     std::wstring parent = p.substr(0, sep);
-    if (parent.size() == 2 && parent[1] == L':') parent.push_back(L'\\');
+    if (parent.size() == 2 && parent[1] == L':') parent.push_back(platform::kSep);
     return parent;
 }
 
 std::wstring leafOf(const std::wstring& p) {
-    const auto sep = p.find_last_of(L'\\');
+    const auto sep = p.find_last_of(platform::kSep);
     return sep == std::wstring::npos ? p : p.substr(sep + 1);
 }
 
 // Depth of `dir_cf` below `root_cf` (both case-folded, normalized).
 int depthBelow(const std::wstring& dir_cf, const std::wstring& root_cf) {
     if (dir_cf.size() <= root_cf.size()) return 0;
-    return static_cast<int>(std::count(dir_cf.begin() + static_cast<std::ptrdiff_t>(root_cf.size()), dir_cf.end(), L'\\'));
+    return static_cast<int>(std::count(dir_cf.begin() + static_cast<std::ptrdiff_t>(root_cf.size()), dir_cf.end(), platform::kSep));
 }
 
 bool isUnder(const std::wstring& candidate_cf, const std::wstring& dir_cf) {
     // strict descendant
     return candidate_cf.size() > dir_cf.size() && candidate_cf.compare(0, dir_cf.size(), dir_cf) == 0 &&
-           (dir_cf.back() == L'\\' || candidate_cf[dir_cf.size()] == L'\\');
+           (dir_cf.back() == platform::kSep || candidate_cf[dir_cf.size()] == platform::kSep);
 }
 
 }  // namespace

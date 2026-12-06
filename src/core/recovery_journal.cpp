@@ -9,7 +9,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 #include <QFile>
 #include <QJsonArray>
@@ -85,7 +85,7 @@ bool DurableRecoveryJournal::rewriteRecordedRoots(
     std::wstring_view old_recovery_dir,
     std::wstring_view new_recovery_dir,
     std::string* error_out) {
-    const std::wstring db_path = platform::normalizeSeparators(recovery_dir) + L"\\journal_v2.db";
+    const std::wstring db_path = platform::normalizeSeparators(recovery_dir) + platform::nat(L"\\journal_v2.db");
     const DWORD attrs = GetFileAttributesW(platform::toExtendedPath(db_path).c_str());
     if (attrs == INVALID_FILE_ATTRIBUTES) {
         return true;  // nothing recorded yet
@@ -125,7 +125,7 @@ bool DurableRecoveryJournal::rewriteRecordedRoots(
         // exact match OR prefix followed by a path separator (never a sibling like "<name>2")
         const std::string sql = std::string("UPDATE ") + table + " SET " + column + " = ?3 || substr(" + column +
                                 ", ?1 + 1) WHERE lower(" + column + ") = lower(?2) OR lower(substr(" + column +
-                                ", 1, ?1 + 1)) = lower(?2 || '\\');";
+                                ", 1, ?1 + 1)) = lower(?2 || '" + std::string(1, platform::kSepA) + "');";
         JStmt st;
         if (!st.prep(db, sql.c_str(), error_out)) return false;
         st.bindI64(1, cpCount(p.from));
@@ -194,7 +194,7 @@ sqlite3* DurableRecoveryJournal::ensureDbOpenLocked(std::string* error_out) {
     std::error_code ec;
     std::filesystem::create_directories(recovery_dir_, ec);
 
-    const std::wstring db_path = recovery_dir_ + L"\\journal_v2.db";
+    const std::wstring db_path = recovery_dir_ + platform::nat(L"\\journal_v2.db");
     if (!platform::verifyNoReparseAncestors(db_path, error_out)) {
         return nullptr;
     }
@@ -696,7 +696,7 @@ std::vector<JournalBatchRecord> DurableRecoveryJournal::pendingBlockingBatches(b
     }
 
     // 2. Inspect native journal_v2.db if present
-    const std::wstring db_file = recovery_dir_ + L"\\journal_v2.db";
+    const std::wstring db_file = recovery_dir_ + platform::nat(L"\\journal_v2.db");
     if (!std::filesystem::exists(db_file, ec)) {
         return result;
     }
@@ -789,7 +789,7 @@ bool DurableRecoveryJournal::hasBlockingBatches(bool auto_reconcile_unambiguous)
 std::vector<JournalBatchRecord> DurableRecoveryJournal::listStoredDeletions() {
     std::vector<JournalBatchRecord> out;
     std::error_code ec;
-    const std::wstring db_file = recovery_dir_ + L"\\journal_v2.db";
+    const std::wstring db_file = recovery_dir_ + platform::nat(L"\\journal_v2.db");
     if (!std::filesystem::exists(db_file, ec)) return out;
 
     std::vector<std::string> ids;

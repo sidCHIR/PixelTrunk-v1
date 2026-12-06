@@ -7,7 +7,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 #include <QFile>
 #include <QJsonArray>
@@ -28,7 +28,7 @@ std::string trimAsciiAndUnicodeWhitespace(std::string_view s) {
 }
 
 bool isDirectoryAccessible(const std::wstring& canonical_dir, std::string* error_out) {
-    const std::wstring pattern = platform::toExtendedPath(canonical_dir + L"\\*");
+    const std::wstring pattern = platform::toExtendedPath(canonical_dir + platform::nat(L"\\*"));
     WIN32_FIND_DATAW wfd{};
     HANDLE h = FindFirstFileExW(pattern.c_str(), FindExInfoBasic, &wfd, FindExSearchNameMatch, nullptr, 0);
     if (h == INVALID_HANDLE_VALUE) {
@@ -54,7 +54,7 @@ bool isExistingDirectory(const std::wstring& path) {
 
 ProjectRegistry::ProjectRegistry(std::wstring registry_path) {
     if (registry_path.empty()) {
-        path_ = platform::defaultNativeDataDirectory() + L"\\projects.json";
+        path_ = platform::defaultNativeDataDirectory() + platform::nat(L"\\projects.json");
     } else {
         path_ = platform::normalizeSeparators(registry_path);
     }

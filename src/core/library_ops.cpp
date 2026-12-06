@@ -354,7 +354,7 @@ OperationOutcome exportAssets(const std::vector<ExportItem>& items0, const Expor
                 bytes = f.readAll();
             }
             std::wstring zname = e.relative_target;
-            std::replace(zname.begin(), zname.end(), L'\\', L'/');
+            std::replace(zname.begin(), zname.end(), platform::kSep, L'/');
             const std::string zn = platform::wideToUtf8(zname);
             if (!mz_zip_writer_add_mem(&zip, zn.c_str(), bytes.constData(), static_cast<size_t>(bytes.size()), MZ_DEFAULT_COMPRESSION)) {
                 out.failed.push_back({e.source, "could not add to the ZIP"});

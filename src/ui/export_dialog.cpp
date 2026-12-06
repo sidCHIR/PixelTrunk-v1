@@ -136,6 +136,10 @@ ExportProfilesDialog::ExportProfilesDialog(std::vector<ExportProfile> profiles, 
     rules_->setColumnWidth(ColRename, 120);
     rules_->setColumnWidth(ColConflict, 130);
     rules_->verticalHeader()->setVisible(false);
+    rules_->verticalHeader()->setDefaultSectionSize(38);
+    rules_->setWordWrap(false);
+    rules_->setTextElideMode(Qt::ElideMiddle);
+    rules_->setShowGrid(false);
     rules_->setAccessibleName(QStringLiteral("Rules"));
     right->addWidget(rules_, 1);
     auto* rbtns = new QHBoxLayout();
@@ -154,7 +158,7 @@ ExportProfilesDialog::ExportProfilesDialog(std::vector<ExportProfile> profiles, 
     root->addWidget(hint_);
     auto* btns = new QHBoxLayout();
     btns->addStretch(1);
-    auto* close = new QPushButton(QStringLiteral("Save & Close"), this);
+    auto* close = new QPushButton(QStringLiteral("Save && Close"), this);
     auto* preview = new QPushButton(QStringLiteral("Preview"), this);
     auto* run = new QPushButton(QStringLiteral("Run Profile"), this);
     run->setProperty("variant", QStringLiteral("primary"));
@@ -322,17 +326,17 @@ bool showExportPlan(QWidget* parent, const ExportPlan& plan, const QString& dest
     std::function<QTreeWidgetItem*(const QString&)> folderItem = [&](const QString& rel) -> QTreeWidgetItem* {
         if (rel.isEmpty() || rel == QStringLiteral(".")) return nullptr;
         if (auto it = folders.find(rel); it != folders.end()) return *it;
-        const int cut = rel.lastIndexOf(QLatin1Char('\\'));
+        const int cut = rel.lastIndexOf(QDir::separator());
         QTreeWidgetItem* parent_item = cut > 0 ? folderItem(rel.left(cut)) : nullptr;
         auto* item = parent_item ? new QTreeWidgetItem(parent_item) : new QTreeWidgetItem(tree);
-        item->setText(0, (cut > 0 ? rel.mid(cut + 1) : rel) + QStringLiteral("\\"));
+        item->setText(0, (cut > 0 ? rel.mid(cut + 1) : rel) + QDir::separator());
         item->setExpanded(true);
         folders.insert(rel, item);
         return item;
     };
     for (const auto& e : plan.entries) {
         const QString rel = QString::fromStdWString(e.relative_target);
-        const int cut = rel.lastIndexOf(QLatin1Char('\\'));
+        const int cut = rel.lastIndexOf(QDir::separator());
         QTreeWidgetItem* parent_item = cut > 0 ? folderItem(rel.left(cut)) : nullptr;
         auto* item = parent_item ? new QTreeWidgetItem(parent_item) : new QTreeWidgetItem(tree);
         item->setText(0, cut > 0 ? rel.mid(cut + 1) : rel);

@@ -7,7 +7,7 @@
 #include <QJsonObject>
 #include <QString>
 
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 #include <filesystem>
 

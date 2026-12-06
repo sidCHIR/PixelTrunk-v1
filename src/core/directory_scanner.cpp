@@ -51,7 +51,7 @@ std::int32_t readLe32Signed(const unsigned char* p) noexcept {
 }
 
 std::wstring leafNameOf(std::wstring_view norm_path) {
-    const auto sep = norm_path.find_last_of(L'\\');
+    const auto sep = norm_path.find_last_of(platform::kSep);
     if (sep == std::wstring_view::npos || sep + 1 >= norm_path.size()) {
         return std::wstring(norm_path);
     }
@@ -185,7 +185,7 @@ void sortByFoldedPath(std::vector<T>& v, std::size_t from, PathOf path_of) {
 
 std::wstring joinPath(const std::wstring& dir, std::wstring_view leaf) {
     std::wstring p = dir;
-    if (!p.empty() && p.back() != L'\\') p.push_back(L'\\');
+    if (!p.empty() && p.back() != platform::kSep) p.push_back(platform::kSep);
     p.append(leaf);
     return p;
 }

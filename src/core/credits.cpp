@@ -16,7 +16,7 @@ const SourcePackInfo* findPack(const std::vector<SourcePackInfo>& packs, const s
 }
 
 std::string leafName(const std::wstring& path) {
-    const auto sep = path.find_last_of(L'\\');
+    const auto sep = path.find_last_of(platform::kSep);
     return platform::wideToUtf8(sep == std::wstring::npos ? path : path.substr(sep + 1));
 }
 

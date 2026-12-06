@@ -13,6 +13,14 @@
 #include <QThread>
 #include <QUrl>
 #include <QVBoxLayout>
+#include "ui/icons.hpp"
+#include <QStyle>
+#include <QLineEdit>
+#include <QFrame>
+#include <QFormLayout>
+#include <QFileInfo>
+#include <QDir>
+#include <QClipboard>
 #include <QComboBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -20,42 +28,223 @@
 
 namespace iao::ui {
 
-OnlineBackupDialog::OnlineBackupDialog(std::map<DriveProvider, DriveAppConfig> configs, std::wstring tokens_file, const ThemeTokens&, QWidget* parent)
-    : QDialog(parent), configs_(std::move(configs)), tokens_file_(std::move(tokens_file)) {
-    setWindowTitle(QStringLiteral("Online backup"));
-    setMinimumWidth(620);
+namespace {
+
+struct ProviderLook {
+    QString name, letter, colour, console_url, console_label;
+};
+ProviderLook lookOf(DriveProvider p) {
+    switch (p) {
+        case DriveProvider::GoogleDrive:
+            return {QStringLiteral("Google Drive"), QStringLiteral("G"), QStringLiteral("#1A73E8"),
+                    QStringLiteral("https://console.cloud.google.com/apis/credentials"), QStringLiteral("Open Google Cloud Console")};
+        case DriveProvider::Dropbox:
+            return {QStringLiteral("Dropbox"), QStringLiteral("D"), QStringLiteral("#0061FE"), QStringLiteral("https://www.dropbox.com/developers/apps"),
+                    QStringLiteral("Open Dropbox App Console")};
+        case DriveProvider::OneDrive:
+            return {QStringLiteral("OneDrive"), QStringLiteral("O"), QStringLiteral("#0F6CBD"),
+                    QStringLiteral("https://entra.microsoft.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade"),
+                    QStringLiteral("Open Microsoft Entra")};
+    }
+    return {};
+}
+
+QLabel* providerBadge(DriveProvider p, QWidget* parent) {
+    const ProviderLook look = lookOf(p);
+    auto* b = new QLabel(look.letter, parent);
+    b->setFixedSize(40, 40);
+    b->setAlignment(Qt::AlignCenter);
+    b->setStyleSheet(QStringLiteral("background-color: %1; color: white; border-radius: 12px; font-size: 17px; font-weight: 700;").arg(look.colour));
+    return b;
+}
+
+QString setupSteps(DriveProvider p) {
+    switch (p) {
+        case DriveProvider::GoogleDrive:
+            return QStringLiteral(
+                "<ol style='margin-left:-20px'>"
+                "<li>In Google Cloud Console create a project, enable the <b>Google Drive API</b>, and set up the OAuth consent screen "
+                "(add yourself as a test user).</li>"
+                "<li><b>Create credentials → OAuth client ID → Desktop app</b>. No redirect URI is needed.</li>"
+                "<li>Paste the <b>Client ID</b> and <b>Client secret</b> below.</li></ol>");
+        case DriveProvider::Dropbox:
+            return QStringLiteral(
+                "<ol style='margin-left:-20px'>"
+                "<li>In the Dropbox App Console: <b>Create app → Scoped access → Full Dropbox</b>.</li>"
+                "<li>Permissions: tick <b>files.content.write</b>, <b>files.content.read</b>, <b>files.metadata.read</b>, "
+                "<b>account_info.read</b>.</li>"
+                "<li>Settings → OAuth 2 → Redirect URIs: add the three addresses below.</li>"
+                "<li>Paste the <b>App key</b> below (no secret is needed).</li></ol>");
+        case DriveProvider::OneDrive:
+            return QStringLiteral(
+                "<ol style='margin-left:-20px'>"
+                "<li>Microsoft Entra → <b>App registrations → New registration</b>, accounts in any organisation <b>and personal "
+                "Microsoft accounts</b>.</li>"
+                "<li>Authentication → <b>Add a platform → Mobile and desktop applications</b>, redirect URI below.</li>"
+                "<li>API permissions: <b>Files.ReadWrite</b>, <b>offline_access</b>, <b>User.Read</b> (delegated).</li>"
+                "<li>Paste the <b>Application (client) ID</b> below.</li></ol>");
+    }
+    return {};
+}
+
+QString redirectUris(DriveProvider p) {
+    switch (p) {
+        case DriveProvider::GoogleDrive: return {};
+        case DriveProvider::Dropbox: return QStringLiteral("http://localhost:53682/\nhttp://localhost:53683/\nhttp://localhost:53684/");
+        case DriveProvider::OneDrive: return QStringLiteral("http://localhost");
+    }
+    return {};
+}
+
+}  // namespace
+
+DriveSetupDialog::DriveSetupDialog(DriveProvider p, const DriveAppConfig& current, QWidget* parent) : QDialog(parent), provider_(p) {
+    const ProviderLook look = lookOf(p);
+    setWindowTitle(QStringLiteral("Connect %1").arg(look.name));
+    setMinimumWidth(560);
+    auto* root = new QVBoxLayout(this);
+    root->setContentsMargins(22, 18, 22, 20);
+    root->setSpacing(12);
+    auto* head = new QHBoxLayout();
+    head->setSpacing(14);
+    head->addWidget(providerBadge(p, this), 0, Qt::AlignTop);
+    auto* hcol = new QVBoxLayout();
+    hcol->setSpacing(4);
+    auto* t = new QLabel(QStringLiteral("One-time setup for %1").arg(look.name), this);
+    t->setProperty("role", QStringLiteral("dialog-title"));
+    auto* sub = new QLabel(QStringLiteral("Every app that signs in to %1 needs its own free registration. You do this once (about 5 minutes); "
+                                          "after that, signing in is one click in your browser.").arg(look.name), this);
+    sub->setWordWrap(true);
+    sub->setProperty("role", QStringLiteral("secondary"));
+    hcol->addWidget(t);
+    hcol->addWidget(sub);
+    head->addLayout(hcol, 1);
+    root->addLayout(head);
+
+    auto* card = new QFrame(this);
+    card->setObjectName(QStringLiteral("Card"));
+    auto* cl = new QVBoxLayout(card);
+    cl->setContentsMargins(16, 12, 16, 14);
+    cl->setSpacing(10);
+    auto* steps = new QLabel(setupSteps(p), card);
+    steps->setWordWrap(true);
+    steps->setTextFormat(Qt::RichText);
+    cl->addWidget(steps);
+    auto* open = new QPushButton(renderIcon(QStringLiteral("link"), 14, QStringLiteral("#9AA0A6")), look.console_label, card);
+    connect(open, &QPushButton::clicked, this, [url = look.console_url]() { QDesktopServices::openUrl(QUrl(url)); });
+    cl->addWidget(open, 0, Qt::AlignLeft);
+    const QString uris = redirectUris(p);
+    if (!uris.isEmpty()) {
+        auto* rl = new QHBoxLayout();
+        auto* box = new QLabel(uris, card);
+        box->setProperty("role", QStringLiteral("mono"));
+        box->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        auto* copy = new QPushButton(QStringLiteral("Copy"), card);
+        copy->setProperty("variant", QStringLiteral("ghost"));
+        connect(copy, &QPushButton::clicked, this, [uris, copy]() {
+            QApplication::clipboard()->setText(uris);
+            copy->setText(QStringLiteral("Copied"));
+        });
+        rl->addWidget(box, 1);
+        rl->addWidget(copy, 0, Qt::AlignTop);
+        cl->addLayout(rl);
+    }
+    root->addWidget(card);
+
+    auto* form = new QFormLayout();
+    form->setHorizontalSpacing(14);
+    form->setVerticalSpacing(10);
+    id_ = new QLineEdit(current.client_id, this);
+    id_->setPlaceholderText(p == DriveProvider::Dropbox ? QStringLiteral("App key") : QStringLiteral("Client ID"));
+    form->addRow(p == DriveProvider::Dropbox ? QStringLiteral("App key") : QStringLiteral("Client ID"), id_);
+    if (p == DriveProvider::GoogleDrive) {
+        secret_ = new QLineEdit(current.client_secret, this);
+        secret_->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+        secret_->setPlaceholderText(QStringLiteral("Client secret (Desktop apps' secret isn't confidential, but keep it private)"));
+        form->addRow(QStringLiteral("Client secret"), secret_);
+    }
+    root->addLayout(form);
+    auto* btns = new QHBoxLayout();
+    auto* guide = new QLabel(QStringLiteral("Full guide: docs/ONLINE_BACKUP_SETUP.md in the PixelTrunk folder."), this);
+    guide->setProperty("role", QStringLiteral("muted"));
+    btns->addWidget(guide, 1);
+    auto* cancel = new QPushButton(QStringLiteral("Cancel"), this);
+    auto* save = new QPushButton(QStringLiteral("Save && Sign in"), this);
+    save->setProperty("variant", QStringLiteral("primary"));
+    save->setDefault(true);
+    btns->addWidget(cancel);
+    btns->addWidget(save);
+    root->addLayout(btns);
+    connect(cancel, &QPushButton::clicked, this, &QDialog::reject);
+    connect(save, &QPushButton::clicked, this, [this]() {
+        if (id_->text().trimmed().isEmpty()) {
+            id_->setFocus();
+            return;
+        }
+        if (secret_ && secret_->text().trimmed().isEmpty()) {
+            secret_->setFocus();
+            return;
+        }
+        accept();
+    });
+}
+
+QString DriveSetupDialog::clientId() const { return id_->text().trimmed(); }
+QString DriveSetupDialog::clientSecret() const { return secret_ ? secret_->text().trimmed() : QString(); }
+
+OnlineBackupDialog::OnlineBackupDialog(std::map<DriveProvider, DriveAppConfig> configs, std::wstring tokens_file, const ThemeTokens& theme, QWidget* parent)
+    : QDialog(parent), configs_(std::move(configs)), tokens_file_(std::move(tokens_file)), theme_(theme) {
+    setWindowTitle(QStringLiteral("Online Drives"));
+    setMinimumWidth(640);
     tokens_ = loadDriveTokens(tokens_file_);
     auto* root = new QVBoxLayout(this);
-    auto* title = new QLabel(QStringLiteral("Back up to your online drive"), this);
-    QFont f = title->font();
-    f.setPixelSize(17);
-    f.setWeight(QFont::DemiBold);
-    title->setFont(f);
+    root->setContentsMargins(22, 18, 22, 20);
+    root->setSpacing(12);
+    auto* title = new QLabel(QStringLiteral("Back up and browse your online drives"), this);
+    title->setProperty("role", QStringLiteral("dialog-title"));
     root->addWidget(title);
-    auto* note = new QLabel(QStringLiteral("Sign-in happens in your browser on the provider's own page; PixelTrunk never sees your password. "
-                                           "It gets permission to add its backup files and to read your files when you browse them, and the "
-                                           "sign-in is stored encrypted for your Windows account."), this);
+    auto* note = new QLabel(QStringLiteral("You sign in on the provider's own page in your browser, so PixelTrunk never sees your password. "
+                                           "The sign-in is kept encrypted for your user account on this PC."), this);
     note->setWordWrap(true);
     note->setProperty("role", QStringLiteral("secondary"));
     root->addWidget(note);
-    auto* grid = new QGridLayout();
-    int row = 0;
+    root->addSpacing(4);
     for (DriveProvider p : {DriveProvider::GoogleDrive, DriveProvider::Dropbox, DriveProvider::OneDrive}) {
-        auto* name = new QLabel(QString::fromLatin1(driveProviderName(p)), this);
+        auto* card = new QFrame(this);
+        card->setObjectName(QStringLiteral("Card"));
+        auto* h = new QHBoxLayout(card);
+        h->setContentsMargins(14, 12, 14, 12);
+        h->setSpacing(14);
+        h->addWidget(providerBadge(p, card));
+        auto* col = new QVBoxLayout();
+        col->setSpacing(3);
+        auto* name_row = new QHBoxLayout();
+        name_row->setSpacing(8);
+        auto* name = new QLabel(lookOf(p).name, card);
         QFont nf = name->font();
+        nf.setPixelSize(14);
         nf.setWeight(QFont::DemiBold);
         name->setFont(nf);
-        status_[p] = new QLabel(this);
+        pill_[p] = new QLabel(card);
+        name_row->addWidget(name);
+        name_row->addWidget(pill_[p]);
+        name_row->addStretch(1);
+        col->addLayout(name_row);
+        status_[p] = new QLabel(card);
         status_[p]->setProperty("role", QStringLiteral("muted"));
-        sign_btn_[p] = new QPushButton(this);
-        backup_btn_[p] = new QPushButton(QStringLiteral("Back up here"), this);
+        status_[p]->setWordWrap(true);
+        col->addWidget(status_[p]);
+        h->addLayout(col, 1);
+        sign_btn_[p] = new QPushButton(card);
+        backup_btn_[p] = new QPushButton(QStringLiteral("Back up now"), card);
         backup_btn_[p]->setProperty("variant", QStringLiteral("primary"));
-        grid->addWidget(name, row, 0);
-        grid->addWidget(status_[p], row, 1);
-        grid->addWidget(sign_btn_[p], row, 2);
-        grid->addWidget(backup_btn_[p], row, 3);
+        h->addWidget(sign_btn_[p]);
+        h->addWidget(backup_btn_[p]);
+        root->addWidget(card);
         connect(sign_btn_[p], &QPushButton::clicked, this, [this, p]() {
-            if (tokens_.contains(p) && tokens_[p].valid()) {
+            if (!configs_.at(p).configured()) {
+                setUp(p);
+            } else if (tokens_.contains(p) && tokens_[p].valid()) {
                 tokens_.erase(p);
                 saveDriveTokens(tokens_file_, tokens_);
                 refresh();
@@ -64,20 +253,44 @@ OnlineBackupDialog::OnlineBackupDialog(std::map<DriveProvider, DriveAppConfig> c
             }
         });
         connect(backup_btn_[p], &QPushButton::clicked, this, [this, p]() {
+            if (!configs_.at(p).configured()) {
+                setUp(p);
+                return;
+            }
+            if (!(tokens_.contains(p) && tokens_[p].valid())) {
+                signIn(p);
+                return;
+            }
             chosen_ = p;
             accept();
         });
-        ++row;
     }
-    grid->setColumnStretch(1, 1);
-    root->addLayout(grid);
-    files_ = new QCheckBox(QStringLiteral("Include Workspace files (uncheck to back up only tags, notes, credits and the manifest)"), this);
+    files_ = new QCheckBox(QStringLiteral("Include Workspace files (untick to back up only tags, notes, credits and the manifest)"), this);
     files_->setChecked(true);
+    root->addSpacing(2);
     root->addWidget(files_);
+    auto* btns = new QHBoxLayout();
+    btns->addStretch(1);
     auto* close = new QPushButton(QStringLiteral("Close"), this);
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
-    root->addWidget(close, 0, Qt::AlignRight);
+    btns->addWidget(close);
+    root->addLayout(btns);
     refresh();
+}
+
+void OnlineBackupDialog::setUp(DriveProvider p) {
+    DriveSetupDialog dlg(p, configs_.at(p), this);
+    if (dlg.exec() != QDialog::Accepted) return;
+    const std::wstring data_dir = QFileInfo(QString::fromStdWString(tokens_file_)).absolutePath().toStdWString();
+    std::string err;
+    if (!saveDriveAppConfig(QDir::toNativeSeparators(QString::fromStdWString(data_dir)).toStdWString(), p, dlg.clientId(), dlg.clientSecret(), &err)) {
+        QMessageBox::warning(this, QStringLiteral("Online drives"), QString::fromStdString(err));
+        return;
+    }
+    configs_[p].client_id = dlg.clientId();
+    configs_[p].client_secret = dlg.clientSecret();
+    refresh();
+    signIn(p);
 }
 
 bool OnlineBackupDialog::includeWorkspaceFiles() const { return files_->isChecked(); }
@@ -88,25 +301,45 @@ DriveToken OnlineBackupDialog::tokenFor(DriveProvider p) const {
 }
 
 void OnlineBackupDialog::refresh() {
+    auto pill = [this](DriveProvider p, const QString& text, const char* role) {
+        pill_[p]->setText(text);
+        pill_[p]->setProperty("role", QString::fromLatin1(role));
+        pill_[p]->style()->unpolish(pill_[p]);
+        pill_[p]->style()->polish(pill_[p]);
+    };
     for (const auto& [p, cfg] : configs_) {
+        if (!status_.contains(p)) continue;
         const bool signed_in = tokens_.contains(p) && tokens_.at(p).valid();
-        if (!cfg.configured()) {
-            status_[p]->setText(QStringLiteral("Not set up in this build (see ONLINE_BACKUP_SETUP.md)"));
-            sign_btn_[p]->setText(QStringLiteral("Sign in"));
-            sign_btn_[p]->setEnabled(false);
-            backup_btn_[p]->setEnabled(false);
-            continue;
-        }
-        status_[p]->setText(signed_in ? QStringLiteral("Signed in%1").arg(tokens_.at(p).account.isEmpty() ? QString() : QStringLiteral(" as ") + tokens_.at(p).account)
-                                      : QStringLiteral("Not signed in"));
-        sign_btn_[p]->setText(signed_in ? QStringLiteral("Sign out") : QStringLiteral("Sign in…"));
         sign_btn_[p]->setEnabled(true);
-        backup_btn_[p]->setEnabled(signed_in);
+        if (!cfg.configured()) {
+            pill(p, QStringLiteral("Needs setup"), "pill-warn");
+            status_[p]->setText(QStringLiteral("Connect it once with your own free app registration; PixelTrunk walks you through it."));
+            sign_btn_[p]->setText(QStringLiteral("Connect…"));
+            sign_btn_[p]->setProperty("variant", QStringLiteral("primary"));
+            backup_btn_[p]->setVisible(false);
+        } else if (signed_in) {
+            pill(p, QStringLiteral("Connected"), "pill-ok");
+            const QString acc = tokens_.at(p).account;
+            status_[p]->setText(acc.isEmpty() ? QStringLiteral("Signed in.") : QStringLiteral("Signed in as %1").arg(acc));
+            sign_btn_[p]->setText(QStringLiteral("Sign out"));
+            sign_btn_[p]->setProperty("variant", QStringLiteral("ghost"));
+            backup_btn_[p]->setVisible(true);
+            backup_btn_[p]->setEnabled(true);
+        } else {
+            pill(p, QStringLiteral("Not signed in"), "pill-idle");
+            status_[p]->setText(QStringLiteral("Ready. Sign in once in your browser."));
+            sign_btn_[p]->setText(QStringLiteral("Sign in"));
+            sign_btn_[p]->setProperty("variant", QStringLiteral("primary"));
+            backup_btn_[p]->setVisible(false);
+        }
+        sign_btn_[p]->style()->unpolish(sign_btn_[p]);
+        sign_btn_[p]->style()->polish(sign_btn_[p]);
     }
 }
 
 void OnlineBackupDialog::signIn(DriveProvider p) {
-    status_[p]->setText(QStringLiteral("Waiting for you to sign in in the browser…"));
+    status_[p]->setText(QStringLiteral("Your browser is open: finish signing in there, then come back here…"));
+    sign_btn_[p]->setText(QStringLiteral("Waiting…"));
     sign_btn_[p]->setEnabled(false);
     QPointer<OnlineBackupDialog> self(this);
     const DriveAppConfig cfg = configs_.at(p);
@@ -144,12 +377,13 @@ CloudBrowserDialog::CloudBrowserDialog(std::map<DriveProvider, DriveAppConfig> c
     provider_ = new QComboBox(this);
     provider_->setAccessibleName(QStringLiteral("Online drive"));
     top->addWidget(provider_);
-    up_ = new QPushButton(QStringLiteral("↑ Up"), this);
+    up_ = new QPushButton(renderIcon(QStringLiteral("arrow_up"), 14, theme_.text_secondary), QStringLiteral("Up"), this);
     top->addWidget(up_);
     path_ = new QLabel(this);
     path_->setProperty("role", QStringLiteral("secondary"));
     top->addWidget(path_, 1);
-    auto* signin = new QPushButton(QStringLiteral("Sign in…"), this);
+    signin_ = new QPushButton(renderIcon(QStringLiteral("cloud"), 14, theme_.text_secondary), QStringLiteral("Drives…"), this);
+    auto* signin = signin_;
     top->addWidget(signin);
     root->addLayout(top);
     list_ = new QTreeWidget(this);
@@ -158,7 +392,44 @@ CloudBrowserDialog::CloudBrowserDialog(std::map<DriveProvider, DriveAppConfig> c
     list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     list_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     list_->setAccessibleName(QStringLiteral("Files"));
+    list_->setProperty("boxed", true);
     root->addWidget(list_, 1);
+    // Empty state shown instead of the list until a drive is connected.
+    empty_ = new QFrame(this);
+    empty_->setObjectName(QStringLiteral("Card"));
+    {
+        auto* el = new QVBoxLayout(empty_);
+        el->setContentsMargins(30, 40, 30, 40);
+        el->setSpacing(10);
+        el->addStretch(1);
+        auto* ic = new QLabel(empty_);
+        ic->setPixmap(renderIconPixmap(QStringLiteral("cloud"), 40, theme_.accent));
+        ic->setAlignment(Qt::AlignCenter);
+        auto* et = new QLabel(QStringLiteral("Connect an online drive"), empty_);
+        et->setProperty("role", QStringLiteral("dialog-title"));
+        et->setAlignment(Qt::AlignCenter);
+        auto* ex = new QLabel(QStringLiteral("Browse Google Drive, Dropbox or OneDrive here, download assets straight into your Workspace, and "
+                                             "restore PixelTrunk backups from the cloud."), empty_);
+        ex->setWordWrap(true);
+        ex->setAlignment(Qt::AlignCenter);
+        ex->setProperty("role", QStringLiteral("secondary"));
+        auto* go = new QPushButton(QStringLiteral("Connect a Drive…"), empty_);
+        go->setProperty("variant", QStringLiteral("primary"));
+        go->setMinimumWidth(180);
+        connect(go, &QPushButton::clicked, this, [this]() {
+            OnlineBackupDialog dlg(configs_, tokens_file_, theme_, this);
+            dlg.exec();
+            reloadProviders();
+        });
+        el->addWidget(ic);
+        el->addWidget(et);
+        el->addWidget(ex);
+        el->addSpacing(6);
+        el->addWidget(go, 0, Qt::AlignCenter);
+        el->addStretch(1);
+    }
+    root->insertWidget(root->indexOf(list_), empty_, 1);
+    empty_->setVisible(false);
     status_ = new QLabel(this);
     status_->setProperty("role", QStringLiteral("muted"));
     status_->setWordWrap(true);
@@ -222,6 +493,7 @@ CloudBrowserDialog::CloudBrowserDialog(std::map<DriveProvider, DriveAppConfig> c
 
 void CloudBrowserDialog::reloadProviders() {
     tokens_ = loadDriveTokens(tokens_file_);
+    configs_ = loadDriveAppConfigs(QDir::toNativeSeparators(QFileInfo(QString::fromStdWString(tokens_file_)).absolutePath()).toStdWString());
     QSignalBlocker b(provider_);
     provider_->clear();
     for (DriveProvider p : {DriveProvider::GoogleDrive, DriveProvider::Dropbox, DriveProvider::OneDrive}) {
@@ -230,11 +502,20 @@ void CloudBrowserDialog::reloadProviders() {
     }
     stack_.clear();
     stack_.push_back({QString(), QStringLiteral("My files")});
+    provider_->setVisible(provider_->count() > 0);
+    up_->setVisible(provider_->count() > 0);
+    empty_->setVisible(provider_->count() == 0);
+    signin_->setVisible(provider_->count() > 0);
+    import_->setVisible(provider_->count() > 0);
+    list_->setVisible(provider_->count() > 0);
+    path_->setVisible(provider_->count() > 0);
     if (provider_->count() == 0) {
         list_->clear();
         entries_.clear();
-        status_->setText(QStringLiteral("Sign in to Google Drive, Dropbox or OneDrive first (Sign in…)."));
+        status_->clear();
         path_->clear();
+        provider_->setVisible(false);
+        up_->setVisible(false);
         return;
     }
     load();
@@ -278,7 +559,8 @@ void CloudBrowserDialog::load() {
             for (std::size_t i = 0; i < self->entries_.size(); ++i) {
                 const auto& e = self->entries_[i];
                 auto* it = new QTreeWidgetItem(self->list_);
-                it->setText(0, (e.is_folder ? QStringLiteral("📁 ") : QString()) + e.name);
+                it->setText(0, e.name);
+                if (e.is_folder) it->setIcon(0, renderIcon(QStringLiteral("folder"), 16, self->theme_.accent));
                 it->setText(1, e.is_folder ? QString() : QString::fromStdString(formatByteSize(e.size)));
                 it->setText(2, e.modified.left(10));
                 it->setData(0, Qt::UserRole, static_cast<int>(i));

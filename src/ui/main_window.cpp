@@ -8,6 +8,7 @@
 #include "ui/floating_browser.hpp"
 #include "ui/export_dialog.hpp"
 #include "ui/smart_search_ui.hpp"
+#include "ui/dialog_chrome.hpp"
 #include "ui/drop_forwarder.hpp"
 #include "core/engine_sync.hpp"
 #include "core/edition.hpp"
@@ -71,13 +72,13 @@ MainWindow::MainWindow(const AppStartupOptions& opts, QWidget* parent)
       startup_opts_(opts),
       data_dir_(opts.data_dir.empty() ? platform::defaultNativeDataDirectory()
                                       : platform::normalizeSeparators(opts.data_dir)),
-      prefs_store_(opts.prefs_file.empty() ? (data_dir_ + L"\\preferences_v09.json")
+      prefs_store_(opts.prefs_file.empty() ? (data_dir_ + platform::nat(L"\\preferences_v09.json"))
                                            : platform::normalizeSeparators(opts.prefs_file)),
-      registry_(opts.projects_file.empty() ? (data_dir_ + L"\\projects.json")
+      registry_(opts.projects_file.empty() ? (data_dir_ + platform::nat(L"\\projects.json"))
                                            : platform::normalizeSeparators(opts.projects_file)),
-      engine_links_(data_dir_ + L"\\engine_links.json"),
-      metadata_repo_(data_dir_ + L"\\metadata"),
-      library_cache_(data_dir_ + L"\\cache\\library_cache.db"),
+      engine_links_(data_dir_ + platform::nat(L"\\engine_links.json")),
+      metadata_repo_(data_dir_ + platform::nat(L"\\metadata")),
+      library_cache_(data_dir_ + platform::nat(L"\\cache\\library_cache.db")),
       thumbnails_(ThumbnailPipeline::kDefaultMaxCacheBytes, 0, nullptr),
       header_probe_(asset_index_, 0, nullptr),
       watcher_(this, 260),
@@ -250,7 +251,7 @@ MainWindow::MainWindow(const AppStartupOptions& opts, QWidget* parent)
             const std::wstring rc_dir = platform::defaultPythonRc62DataDirectory();
             std::error_code ec;
             if (!platform::equalsOrdinalIgnoreCase(rc_dir, data_dir_) &&
-                std::filesystem::exists(rc_dir + L"\\projects.json", ec)) {
+                std::filesystem::exists(rc_dir + platform::nat(L"\\projects.json"), ec)) {
                 QTimer::singleShot(150, this, [this, rc_dir]() {
                     if (shutting_down_ || !registry_.projects().empty()) return;
                     ConfirmationRequest req;
@@ -1160,7 +1161,7 @@ void MainWindow::actionExportProfiles() {
         const std::wstring parent = std::filesystem::path(a.path).parent_path().wstring();
         if (root.empty() || !platform::isSubpathOrEqual(parent, root) || parent.size() <= root.size()) return {};
         std::wstring rel = parent.substr(root.size());
-        while (!rel.empty() && rel.front() == L'\\') rel.erase(rel.begin());
+        while (!rel.empty() && rel.front() == platform::kSep) rel.erase(rel.begin());
         return rel;
     };
     const std::string pid = p->id;
@@ -1198,7 +1199,7 @@ void MainWindow::actionExport() {
         const std::wstring parent = std::filesystem::path(a.path).parent_path().wstring();
         if (!root.empty() && platform::isSubpathOrEqual(parent, root) && parent.size() > root.size()) {
             it.relative_folder = parent.substr(root.size());
-            while (!it.relative_folder.empty() && it.relative_folder.front() == L'\\') it.relative_folder.erase(it.relative_folder.begin());
+            while (!it.relative_folder.empty() && it.relative_folder.front() == platform::kSep) it.relative_folder.erase(it.relative_folder.begin());
         }
         items.push_back(it);
         if (snap) {
@@ -1285,6 +1286,7 @@ void MainWindow::applyPreferences(const UserPreferences& prefs, bool persist) {
 
     qApp->setPalette(buildPalette(tokens_));
     setStyleSheet(buildStylesheet(tokens_));
+    DialogChrome::install(qobject_cast<QApplication*>(QCoreApplication::instance()), &tokens_);
 
     top_logo_->setPixmap(officialAppIcon().pixmap(QSize(22, 22)));
     btn_new_folder_->setIcon(renderIcon(QStringLiteral("new_folder"), 14, tokens_.icon_secondary));
@@ -1539,7 +1541,7 @@ void MainWindow::remapNavigationTo(const IndexSnapshot& next) {
             current_folder_id_ = nf->id;
             return;
         }
-        const auto sep = path.find_last_of(L'\\');
+        const auto sep = path.find_last_of(platform::kSep);
         if (sep == std::wstring::npos || sep < 3) break;
         path.resize(sep);
     }
@@ -2180,7 +2182,7 @@ void MainWindow::actionSendToEngine(const std::wstring& engine_root, const std::
         const std::wstring parent = std::filesystem::path(a.path).parent_path().wstring();
         if (!root.empty() && platform::isSubpathOrEqual(parent, root) && parent.size() > root.size()) {
             it.relative_folder = parent.substr(root.size());
-            while (!it.relative_folder.empty() && it.relative_folder.front() == L'\\') it.relative_folder.erase(it.relative_folder.begin());
+            while (!it.relative_folder.empty() && it.relative_folder.front() == platform::kSep) it.relative_folder.erase(it.relative_folder.begin());
         }
         items.push_back(std::move(it));
     }
@@ -2528,18 +2530,18 @@ void MainWindow::runTool(const QString& id) {
         actionRestoreFromBackup();
     } else if (id == QStringLiteral("versions")) {
         if (selected.size() != 1 || !p) return;
-        VersionStore store(data_dir_ + L"\\versions\\" + platform::utf8ToWide(p->id));
+        VersionStore store(data_dir_ + platform::nat(L"\\versions\\") + platform::utf8ToWide(p->id));
         VersionHistoryDialog dlg(selected[0].path, store, tokens_, this);
         dlg.exec();
         if (!dlg.restoredPath().empty()) requestAsyncProjectScan({dlg.restoredPath()});
     } else if (id == QStringLiteral("variant")) {
         if (selected.size() != 1 || !p) return;
-        VariantStore store(data_dir_ + L"\\variants\\" + platform::utf8ToWide(p->id) + L".json");
+        VariantStore store(data_dir_ + platform::nat(L"\\variants\\") + platform::utf8ToWide(p->id) + L".json");
         VariantDialog dlg(selected[0].path, store, tokens_, this);
         if (dlg.exec() == QDialog::Accepted) requestAsyncProjectScan({dlg.builtPath()});
     } else if (id == QStringLiteral("rebuild_variants")) {
         if (!p) return;
-        VariantStore store(data_dir_ + L"\\variants\\" + platform::utf8ToWide(p->id) + L".json");
+        VariantStore store(data_dir_ + platform::nat(L"\\variants\\") + platform::utf8ToWide(p->id) + L".json");
         const auto stale = store.stale();
         std::string err;
         const int n = store.rebuildStale(&err);
@@ -2647,12 +2649,12 @@ void MainWindow::runTool(const QString& id) {
             rec.settings["import_folder"] = platform::wideToUtf8(l->import_subdir);
         }
         QApplication::restoreOverrideCursor();
-        const std::wstring dir = data_dir_ + L"\\releases\\" + platform::utf8ToWide(p->id);
+        const std::wstring dir = data_dir_ + platform::nat(L"\\releases\\") + platform::utf8ToWide(p->id);
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         QString safe = name.trimmed();
         safe.replace(QRegularExpression(QStringLiteral("[<>:\"/\\\\|?*]")), QStringLiteral("_"));
-        const std::wstring file = dir + L"\\" + safe.toStdWString() + L".json";
+        const std::wstring file = dir + platform::kSepStr + safe.toStdWString() + L".json";
         std::string err;
         if (!platform::atomicWriteFile(file, releaseToJson(rec), &err)) {
             NoticeDialog::showNotice(this, QStringLiteral("Record release"), QString::fromStdString(err), tokens_);
@@ -2665,7 +2667,7 @@ void MainWindow::runTool(const QString& id) {
     } else if (id == QStringLiteral("release_verify")) {
         if (!p) return;
         const QString f = QFileDialog::getOpenFileName(this, QStringLiteral("Choose a release record"),
-                                                       QString::fromStdWString(data_dir_ + L"\\releases\\" + platform::utf8ToWide(p->id)), QStringLiteral("Release (*.json)"));
+                                                       QString::fromStdWString(data_dir_ + platform::nat(L"\\releases\\") + platform::utf8ToWide(p->id)), QStringLiteral("Release (*.json)"));
         if (f.isEmpty()) return;
         QFile rf(f);
         rf.open(QIODevice::ReadOnly);
@@ -2940,7 +2942,7 @@ void MainWindow::actionReleaseAudit() {
 
 EngineSyncStore& MainWindow::engineSync(const std::string& pid) {
     auto& slot = sync_stores_[pid];
-    if (!slot) slot = std::make_unique<EngineSyncStore>(data_dir_ + L"\\engine_sync\\" + platform::utf8ToWide(pid) + L".json");
+    if (!slot) slot = std::make_unique<EngineSyncStore>(data_dir_ + platform::nat(L"\\engine_sync\\") + platform::utf8ToWide(pid) + L".json");
     return *slot;
 }
 
@@ -2999,7 +3001,7 @@ void MainWindow::showSyncStatus() {
         creq.undoable = false;
         creq.default_cancel = true;
         if (!ConfirmationDialog::ask(this, creq, QStringLiteral("Use engine version"), false, tokens_)) return;
-        VersionStore vs(data_dir_ + L"\\versions\\" + platform::utf8ToWide(pid));
+        VersionStore vs(data_dir_ + platform::nat(L"\\versions\\") + platform::utf8ToWide(pid));
         vs.save(st.record.source, "before taking the engine's version");
         std::string err;
         if (!engineSync(pid).pullFromEngine(st.record.source, &err)) {
@@ -3016,7 +3018,7 @@ void MainWindow::actionOnlineBackup() {
     if (!requirePro(ProFeature::OnlineBackup)) return;
     const ProjectEntry* p = registry_.active();
     if (!p) return;
-    OnlineBackupDialog dlg(loadDriveAppConfigs(data_dir_), data_dir_ + L"\\cloud_tokens.bin", tokens_, this);
+    OnlineBackupDialog dlg(loadDriveAppConfigs(data_dir_), data_dir_ + platform::nat(L"\\cloud_tokens.bin"), tokens_, this);
     if (dlg.exec() != QDialog::Accepted || !dlg.chosenProvider()) return;
     const DriveProvider provider = *dlg.chosenProvider();
     const DriveAppConfig cfg = dlg.config(provider);
@@ -3028,7 +3030,7 @@ void MainWindow::actionOnlineBackup() {
     opts.workspace_root = p->workspace;
     opts.source_roots = p->sources;
     opts.include_workspace_files = dlg.includeWorkspaceFiles();
-    const std::wstring staging = data_dir_ + L"\\tmp\\online_backup";
+    const std::wstring staging = data_dir_ + platform::nat(L"\\tmp\\online_backup");
     std::error_code ec;
     std::filesystem::remove_all(staging, ec);
     std::filesystem::create_directories(staging, ec);
@@ -3099,19 +3101,19 @@ void MainWindow::actionBrowseOnlineDrive() {
     if (!requirePro(ProFeature::OnlineBackup)) return;
     const ProjectEntry* p = registry_.active();
     if (!p) return;
-    CloudBrowserDialog dlg(loadDriveAppConfigs(data_dir_), data_dir_ + L"\\cloud_tokens.bin", tokens_, this);
+    CloudBrowserDialog dlg(loadDriveAppConfigs(data_dir_), data_dir_ + platform::nat(L"\\cloud_tokens.bin"), tokens_, this);
     if (dlg.exec() != QDialog::Accepted || dlg.action() == CloudBrowserDialog::Action::None || !dlg.provider()) return;
     const DriveProvider provider = *dlg.provider();
     const DriveAppConfig cfg = dlg.config(provider);
     auto token = std::make_shared<DriveToken>(dlg.tokenFor(provider));
-    const std::wstring tokens_file = data_dir_ + L"\\cloud_tokens.bin";
+    const std::wstring tokens_file = data_dir_ + platform::nat(L"\\cloud_tokens.bin");
     const bool restore = dlg.action() == CloudBrowserDialog::Action::Restore;
     const std::vector<DriveEntry> entries = dlg.chosen();
 
     // Where the files go: the folder open in the Workspace (or its root); a restore stages in a temp folder first.
     std::wstring target;
     if (restore) {
-        target = data_dir_ + L"\\tmp\\cloud_restore\\" + safeBackupFolderName(dlg.backupName().toStdString());
+        target = data_dir_ + platform::nat(L"\\tmp\\cloud_restore\\") + safeBackupFolderName(dlg.backupName().toStdString());
         std::error_code ec;
         std::filesystem::remove_all(target, ec);
         std::filesystem::create_directories(target, ec);
@@ -4673,9 +4675,9 @@ QString MainWindow::referenceTextFor(const AssetEntry& a, int kind) const {
         std::wstring rel = a.path;
         if (!root.empty() && platform::isSubpathOrEqual(a.path, root)) {
             rel = a.path.substr(root.size());
-            while (!rel.empty() && rel.front() == L'\\') rel.erase(rel.begin());
+            while (!rel.empty() && rel.front() == platform::kSep) rel.erase(rel.begin());
         }
-        std::replace(rel.begin(), rel.end(), L'\\', L'/');
+        std::replace(rel.begin(), rel.end(), platform::kSep, L'/');
         return rel;
     };
     switch (kind) {
@@ -4834,7 +4836,7 @@ void MainWindow::actionExportCredits(const std::wstring& output_path) {
     CreditsFormat fmt = CreditsFormat::Markdown;
     if (out_path.empty()) {
         QString selected_filter;
-        const QString start = QString::fromStdWString(p->workspace + L"\\CREDITS.md");
+        const QString start = QString::fromStdWString(p->workspace + platform::nat(L"\\CREDITS.md"));
         const QString chosen = QFileDialog::getSaveFileName(
             this, QStringLiteral("Export Credits"), start,
             QStringLiteral("Markdown (*.md);;Plain text (*.txt);;CSV (*.csv)"), &selected_filter);

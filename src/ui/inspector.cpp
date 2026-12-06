@@ -548,10 +548,10 @@ std::wstring InspectorPanel::relativeDisplayFor(const AssetEntry& a) const {
         const std::wstring display_root = root_name.empty() ? root_path : root_name;
         if (norm_path.size() <= root_path.size()) return display_root;
         std::wstring rel = norm_path.substr(root_path.size());
-        if (!rel.empty() && (rel.front() == L'\\' || rel.front() == L'/')) {
+        if (!rel.empty() && (rel.front() == platform::kSep || rel.front() == L'/')) {
             rel.erase(rel.begin());
         }
-        return rel.empty() ? display_root : (display_root + L"\\" + rel);
+        return rel.empty() ? display_root : (display_root + platform::kSepStr + rel);
     };
     std::wstring rel_disp;
     if (a.scope == ScopeKind::Workspace) {

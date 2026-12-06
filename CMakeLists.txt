@@ -3,7 +3,7 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 2.3.0
+    VERSION 2.3.1
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
     LANGUAGES C CXX RC
 )
@@ -258,6 +258,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
     add_library(iao_ui STATIC
         resources/resources.qrc
         src/ui/smart_search_ui.cpp
+        src/ui/dialog_chrome.cpp
+        src/ui/dialog_chrome.hpp
         src/ui/smart_search_ui.hpp
         src/ui/theme.cpp
         src/ui/theme.hpp
@@ -309,6 +311,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
         )
         target_link_libraries(PixelTrunk PRIVATE iao_ui)
     endif()
+    # Developer tool: renders the dialogs into PNGs for visual review (not shipped).
+    add_executable(ui_gallery tools/ui_gallery.cpp)
+    target_link_libraries(ui_gallery PRIVATE iao_ui)
     # Command-line tool for build pipelines (H10): console subsystem, core library only.
     add_executable(pixeltrunk-cli tools/cli_main.cpp)
     target_link_libraries(pixeltrunk-cli PRIVATE iao_core)

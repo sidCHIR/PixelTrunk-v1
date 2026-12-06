@@ -20,6 +20,11 @@
 #include <QThreadPool>
 #include <QUrl>
 #include <QVBoxLayout>
+#include <QPainter>
+#include <QWindow>
+#include <QToolButton>
+#include "ui/icons.hpp"
+#include "ui/dialog_chrome.hpp"
 
 namespace iao::ui {
 
@@ -37,6 +42,16 @@ FileDragList::FileDragList(QWidget* parent) : QListWidget(parent) {
     setAccessibleName(QStringLiteral("Assets; drag them into your engine or editor"));
 }
 
+QIcon FileDragList::placeholderIcon() {
+    // Items get their real thumbnail later; a full-size placeholder keeps the (uniform) cell size right from the start.
+    static const QIcon icon = []() {
+        QPixmap pm(96, 96);
+        pm.fill(Qt::transparent);
+        return QIcon(pm);
+    }();
+    return icon;
+}
+
 QMimeData* FileDragList::mimeData(const QList<QListWidgetItem*>& items) const {
     auto* md = new QMimeData;
     QList<QUrl> urls;
@@ -48,20 +63,33 @@ QMimeData* FileDragList::mimeData(const QList<QListWidgetItem*>& items) const {
 FloatingBrowser::FloatingBrowser(QWidget* parent) : QWidget(parent, Qt::Tool | Qt::WindowStaysOnTopHint | Qt::FramelessWindowHint) {
     setObjectName(QStringLiteral("FloatingBrowser"));
     setWindowTitle(QStringLiteral("PixelTrunk mini browser"));
-    resize(360, 560);
+    setAttribute(Qt::WA_TranslucentBackground);  // rounded card + shadow are painted in paintEvent
+    resize(380, 600);
     auto* root = new QVBoxLayout(this);
-    root->setContentsMargins(10, 8, 10, 10);
-    root->setSpacing(6);
+    const int sh = DialogChrome::kShadow;
+    root->setContentsMargins(sh + 12, sh + 6, sh + 12, sh + 12);
+    root->setSpacing(8);
     auto* bar = new QHBoxLayout();
-    auto* title = new QLabel(QStringLiteral("PixelTrunk  ·  drag assets into your engine"), this);
-    title->setProperty("role", QStringLiteral("muted"));
-    auto* close = new QPushButton(QStringLiteral("✕"), this);
-    close->setFixedSize(26, 26);
-    close->setAccessibleName(QStringLiteral("Hide mini browser (Esc)"));
-    connect(close, &QPushButton::clicked, this, &QWidget::hide);
-    bar->addWidget(title, 1);
-    bar->addWidget(close);
+    bar->setSpacing(8);
+    logo_ = new QLabel(this);
+    auto* title = new QLabel(QStringLiteral("Mini browser"), this);
+    title->setObjectName(QStringLiteral("ChromeTitle"));
+    auto* hint = new QLabel(QStringLiteral("drag into your engine"), this);
+    hint->setProperty("role", QStringLiteral("muted"));
+    close_ = new QToolButton(this);
+    close_->setObjectName(QStringLiteral("ChromeClose"));
+    close_->setFixedSize(32, 32);
+    close_->setIconSize(QSize(16, 16));
+    close_->setCursor(Qt::PointingHandCursor);
+    close_->setToolTip(QStringLiteral("Hide (Esc)"));
+    close_->setAccessibleName(QStringLiteral("Hide mini browser"));
+    connect(close_, &QToolButton::clicked, this, &QWidget::hide);
+    bar->addWidget(logo_);
+    bar->addWidget(title);
+    bar->addWidget(hint, 1);
+    bar->addWidget(close_);
     root->addLayout(bar);
+    root->addSpacing(4);
     auto* row = new QHBoxLayout();
     search_ = new QLineEdit(this);
     search_->setPlaceholderText(QStringLiteral("Search… (is:3d  #enemy  w<=32)"));
@@ -108,7 +136,16 @@ FloatingBrowser::FloatingBrowser(QWidget* parent) : QWidget(parent, Qt::Tool | Q
 }
 
 void FloatingBrowser::setTokens(const ThemeTokens& t) {
-    setStyleSheet(QStringLiteral("QWidget#FloatingBrowser { background: %1; border: 1px solid %2; border-radius: 12px; }").arg(t.bg_panel, t.border));
+    tokens_ = t;
+    have_tokens_ = true;
+    setStyleSheet(QString());
+    logo_->setPixmap(renderIconPixmap(QStringLiteral("logo"), 18, t.accent));
+    close_->setIcon(renderIcon(QStringLiteral("close"), 16, t.text_secondary));
+    update();
+}
+
+void FloatingBrowser::paintEvent(QPaintEvent*) {
+    if (have_tokens_) DialogChrome::paintCard(this, tokens_, DialogChrome::kShadow, DialogChrome::kRadius, 50);
 }
 
 void FloatingBrowser::setEngineLabel(const QString& label) {
@@ -163,7 +200,7 @@ void FloatingBrowser::refill() {
         if (!q.matches(a)) continue;
         ++matched;
         if (shown >= 400) continue;
-        auto* it = new QListWidgetItem(QString::fromStdWString(a.name), list_);
+        auto* it = new QListWidgetItem(FileDragList::placeholderIcon(), QString::fromStdWString(a.name), list_);
         const QString path = QString::fromStdWString(a.path);
         it->setData(Qt::UserRole, path);
         it->setToolTip(path);
@@ -223,7 +260,10 @@ void FloatingBrowser::keyPressEvent(QKeyEvent* e) {
     QWidget::keyPressEvent(e);
 }
 
-void FloatingBrowser::mousePressEvent(QMouseEvent* e) { drag_offset_ = e->globalPosition().toPoint() - frameGeometry().topLeft(); }
+void FloatingBrowser::mousePressEvent(QMouseEvent* e) {
+    if (e->button() == Qt::LeftButton && windowHandle() && windowHandle()->startSystemMove()) return;
+    drag_offset_ = e->globalPosition().toPoint() - frameGeometry().topLeft();
+}
 
 void FloatingBrowser::mouseMoveEvent(QMouseEvent* e) {
     if (e->buttons() & Qt::LeftButton) move(e->globalPosition().toPoint() - drag_offset_);

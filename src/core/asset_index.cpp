@@ -230,10 +230,10 @@ std::shared_ptr<const IndexSnapshot> AssetIndex::rebuildFromScan(
     for (std::size_t i = 1; i < next->folders.size(); ++i) {
         auto& fe = next->folders[i];
         if (fe.is_root) continue;
-        const std::size_t sep = fe.path.find_last_of(L'\\');
+        const std::size_t sep = fe.path.find_last_of(platform::kSep);
         if (sep != std::wstring::npos) {
             std::wstring parent_p = fe.path.substr(0, sep);
-            if (parent_p.size() == 2 && parent_p[1] == L':') parent_p.push_back(L'\\');
+            if (parent_p.size() == 2 && parent_p[1] == L':') parent_p.push_back(platform::kSep);
             const auto pit = next->folder_by_path_cf.find(platform::caseFold(parent_p));
             if (pit != next->folder_by_path_cf.end()) {
                 fe.parent_id = pit->second;

@@ -89,18 +89,18 @@ std::optional<QByteArray> ZipPack::read(const std::string& name, std::uint64_t m
 std::optional<std::wstring> ZipPack::safeRelativePath(const std::string& name) {
     std::wstring w = QString::fromUtf8(name.c_str()).toStdWString();
     for (auto& c : w) {
-        if (c == L'/') c = L'\\';
+        if (c == L'/') c = platform::kSep;
     }
-    if (w.empty() || w.front() == L'\\' || w.find(L':') != std::wstring::npos) return std::nullopt;
+    if (w.empty() || w.front() == platform::kSep || w.find(L':') != std::wstring::npos) return std::nullopt;
     std::wstring out;
     std::size_t start = 0;
     while (start <= w.size()) {
-        const std::size_t end = w.find(L'\\', start);
+        const std::size_t end = w.find(platform::kSep, start);
         const std::wstring part = w.substr(start, end == std::wstring::npos ? std::wstring::npos : end - start);
         if (part == L"..") return std::nullopt;
         if (!part.empty() && part != L".") {
             if (!platform::validateWindowsLeafName(part, nullptr)) return std::nullopt;
-            out += (out.empty() ? L"" : L"\\") + part;
+            out += (out.empty() ? L"" : platform::kSepStr) + part;
         }
         if (end == std::wstring::npos) break;
         start = end + 1;

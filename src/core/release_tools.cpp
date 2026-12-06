@@ -399,7 +399,7 @@ UsageMap buildGodotUsageMap(const std::wstring& project_root) {
                 fs::path asset = it->path();
                 asset.replace_extension();
                 std::wstring rel = fs::relative(asset, root, e2).wstring();
-                std::replace(rel.begin(), rel.end(), L'\\', L'/');
+                std::replace(rel.begin(), rel.end(), platform::kSep, L'/');
                 uid_to_res[m.captured(1).toStdString()] = "res://" + platform::wideToUtf8(rel);
             }
         } else if (ext == L".tscn" || ext == L".tres" || ext == L".gd" || ext == L".gdshader" || ext == L".godot" || ext == L".cfg") {
@@ -511,7 +511,7 @@ ReleaseRecord recordRelease(const std::string& name, const std::wstring& ws, con
         if (progress && progress->isCancelled && progress->isCancelled()) break;
         ReleaseEntry e;
         std::wstring rel = fs::relative(f, ws, ec).wstring();
-        std::replace(rel.begin(), rel.end(), L'\\', L'/');
+        std::replace(rel.begin(), rel.end(), platform::kSep, L'/');
         e.relative_path = platform::wideToUtf8(rel);
         e.size = fs::file_size(f, ec);
         e.sha256 = shaOf(f.wstring());
@@ -587,7 +587,7 @@ ReleaseCheck verifyRelease(const ReleaseRecord& r, const std::wstring& ws, const
             continue;
         }
         std::wstring rel = fs::relative(it->path(), ws, e2).wstring();
-        std::replace(rel.begin(), rel.end(), L'\\', L'/');
+        std::replace(rel.begin(), rel.end(), platform::kSep, L'/');
         if (!listed.contains(platform::wideToUtf8(rel))) c.extra.push_back(platform::wideToUtf8(rel));
     }
     return c;
@@ -605,7 +605,7 @@ std::vector<PackUpdateItem> reviewPackUpdate(const std::wstring& old_root, const
             std::error_code e2;
             if (!it->is_regular_file(e2)) continue;
             std::wstring rel = fs::relative(it->path(), root, e2).wstring();
-            std::replace(rel.begin(), rel.end(), L'\\', L'/');
+            std::replace(rel.begin(), rel.end(), platform::kSep, L'/');
             m[platform::caseFoldUtf8(platform::wideToUtf8(rel))] = it->path();
         }
         return m;
@@ -614,7 +614,7 @@ std::vector<PackUpdateItem> reviewPackUpdate(const std::wstring& old_root, const
     for (const auto& [key, op] : olds) {
         PackUpdateItem item;
         std::wstring rel = fs::relative(op, old_root).wstring();
-        std::replace(rel.begin(), rel.end(), L'\\', L'/');
+        std::replace(rel.begin(), rel.end(), platform::kSep, L'/');
         item.relative = platform::wideToUtf8(rel);
         item.old_file = op.wstring();
         if (auto w = ws_by_source.find(platform::caseFold(platform::normalizeSeparators(op.wstring()))); w != ws_by_source.end()) item.workspace_copy = w->second;
@@ -642,7 +642,7 @@ std::vector<PackUpdateItem> reviewPackUpdate(const std::wstring& old_root, const
         PackUpdateItem item;
         item.kind = PackUpdateKind::NewInPack;
         std::wstring rel = fs::relative(np, new_root).wstring();
-        std::replace(rel.begin(), rel.end(), L'\\', L'/');
+        std::replace(rel.begin(), rel.end(), platform::kSep, L'/');
         item.relative = platform::wideToUtf8(rel);
         item.new_file = np.wstring();
         out.push_back(item);

@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.3.1 — 2026-12-06
+
+### Fixed
+
+- **Mini browser:** the close button was invisible (the font had no ✕ glyph) and thumbnails showed as thin strips
+  (list cells were sized before thumbnails arrived). Now a drawn close icon and correctly sized cells; the window is a
+  rounded card with a soft shadow and can be dragged by its title row.
+- **"Back up here" looked clickable when it wasn't:** disabled primary buttons now look disabled.
+- **Signing in:** a provider that wasn't set up only said "Not set up in this build". Now **Connect…** opens an in-app
+  setup: the exact steps for that provider, a button to its developer console, the redirect addresses to copy, and
+  fields for the IDs. Saving writes `cloud_apps.json` and starts the browser sign-in right away — no rebuild needed.
+- Button labels with "&" ("Save & Close") showed an underscore.
+
+### New — a finished look for every dialog
+
+- All dialogs now share one design: a rounded card with a soft shadow, PixelTrunk's own title row with the logo, the
+  title and a clear close button (red on hover), drag-to-move, a resize grip on resizable dialogs, and comfortable
+  padding. Message boxes get PixelTrunk's warning / info badges instead of the system icon.
+- **Online Drives** is redesigned: one card per provider with its badge, a status pill (*Needs setup*, *Not signed in*,
+  *Connected*), the signed-in account, and only the actions that make sense in that state.
+- **Browse Online Drive** shows a proper empty state with a *Connect a Drive…* button until a drive is connected,
+  folder icons in the file list and an icon-only *Up* button.
+- New styles for radio buttons, lists, tables, headers, spin boxes, cards and status pills, in all three themes.
+
+### Distribution
+
+- `docs/DISTRIBUTION.md` explains the "Windows protected your PC" warning and the ways to remove it. Every zip now has
+  a `store` folder (MSIX manifest, logos, `build_msix.ps1`) for the free Microsoft Store route, where the Store signs the
+  app, and `scripts/sign_windows.sh` signs zip releases once you have a certificate.
+
 ## 2.3.0 — 2026-12-06
 
 ### New — Smart search, offline visual and text search (H11, Pro)

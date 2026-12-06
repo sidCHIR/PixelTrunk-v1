@@ -149,7 +149,8 @@ SearchQuery SearchQuery::parse(std::string_view utf8) {
             if (key == "tag") { q.tags_.push_back(val); continue; }
             if (key == "in" || key == "path" || key == "folder") {
                 std::string p = val;
-                std::replace(p.begin(), p.end(), '/', '\\');
+                std::replace(p.begin(), p.end(), '/', platform::kSepA);
+                std::replace(p.begin(), p.end(), '\\', platform::kSepA);
                 q.path_terms_.push_back(p);
                 continue;
             }

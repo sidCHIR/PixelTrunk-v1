@@ -494,7 +494,7 @@ EngineLinkDialog::EngineLinkDialog(const EngineLink& link, bool is_new, const Th
 EngineLink EngineLinkDialog::result() const {
     EngineLink l = base_;
     QString sub = QDir::toNativeSeparators(subdir_->text().trimmed());
-    while (sub.startsWith(QLatin1Char('\\'))) sub.remove(0, 1);
+    while (sub.startsWith(QLatin1Char('\\')) || sub.startsWith(QLatin1Char('/'))) sub.remove(0, 1);
     if (sub.contains(QStringLiteral(".."))) sub = QString::fromStdWString(defaultImportSubdir(l.kind));
     l.import_subdir = sub.toStdWString();
     l.layout = layout_->currentIndex() == 1 ? EngineFolderLayout::Flat : EngineFolderLayout::KeepStructure;

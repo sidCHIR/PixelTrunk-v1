@@ -7,7 +7,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -204,7 +204,7 @@ bool PendingCutManager::beginFileCut(
             return false;
         }
 
-        std::wstring canon = pit->second.canon_dir + L"\\" + eit->second.name;
+        std::wstring canon = pit->second.canon_dir + platform::kSepStr + eit->second.name;
         std::wstring cf = platform::caseFold(canon);
         if (!seen_cf.insert(cf).second) continue;
 
@@ -311,7 +311,7 @@ std::unordered_map<std::wstring, std::wstring> FilesystemEngine::enumerateDirect
     std::unordered_map<std::wstring, std::wstring> out;
     std::wstring base = platform::normalizeSeparators(dir_path);
     std::wstring pat = base;
-    if (!pat.empty() && pat.back() != L'\\') pat.push_back(L'\\');
+    if (!pat.empty() && pat.back() != platform::kSep) pat.push_back(platform::kSep);
     pat.push_back(L'*');
 
     WIN32_FIND_DATAW wfd{};
@@ -328,7 +328,7 @@ std::unordered_map<std::wstring, std::wstring> FilesystemEngine::enumerateDirect
         const std::wstring_view name(wfd.cFileName);
         if (name == L"." || name == L"..") continue;
         std::wstring full = base;
-        if (!full.empty() && full.back() != L'\\') full.push_back(L'\\');
+        if (!full.empty() && full.back() != platform::kSep) full.push_back(platform::kSep);
         full.append(name);
         out.emplace(platform::caseFold(name), std::move(full));
     } while (FindNextFileW(h, &wfd));
@@ -357,7 +357,7 @@ std::optional<FolderTreeSnapshot> FilesystemEngine::captureFolderTree(
         const std::wstring cur = std::move(stack.back());
         stack.pop_back();
 
-        std::wstring pat = cur + L"\\*";
+        std::wstring pat = cur + platform::nat(L"\\*");
         WIN32_FIND_DATAW wfd{};
         HANDLE h = FindFirstFileExW(
             platform::toExtendedPath(pat).c_str(),
@@ -375,7 +375,7 @@ std::optional<FolderTreeSnapshot> FilesystemEngine::captureFolderTree(
         do {
             const std::wstring_view name(wfd.cFileName);
             if (name == L"." || name == L"..") continue;
-            const std::wstring child = cur + L"\\" + std::wstring(name);
+            const std::wstring child = cur + platform::kSepStr + std::wstring(name);
             if (platform::isLinkReparse(wfd.dwFileAttributes, wfd.dwReserved0)) {
                 failed = true;
                 if (error_out) *error_out = "Links/reparse points inside folder tree are refused: " + platform::wideToUtf8(child);
@@ -482,7 +482,7 @@ std::optional<CopyPreFlightPlan> FilesystemEngine::planCopyOrImport(
             std::vector<ScannedAssetRaw> f_assets;
             DirectoryScanner::scanRootTree(*c_item, ScopeKind::Source, f_ignore, f_assets, false, nullptr);
             for (const auto& a : f_assets) {
-                const std::wstring target_cand = plan.destination_dir + L"\\" + a.name;
+                const std::wstring target_cand = plan.destination_dir + platform::kSepStr + a.name;
                 if (platform::equalsOrdinalIgnoreCase(a.path, target_cand)) continue;
                 const std::wstring name_cf = platform::caseFold(a.name);
                 if (plan.existing_dest_names_cf.contains(name_cf) || seen_targets_cf.contains(name_cf)) {
@@ -497,7 +497,7 @@ std::optional<CopyPreFlightPlan> FilesystemEngine::planCopyOrImport(
             if (!isSupportedImageExtension(*c_item)) continue;
             const std::filesystem::path sp(*c_item);
             const std::wstring leaf = sp.filename().wstring();
-            const std::wstring target_cand = plan.destination_dir + L"\\" + leaf;
+            const std::wstring target_cand = plan.destination_dir + platform::kSepStr + leaf;
             if (platform::equalsOrdinalIgnoreCase(*c_item, target_cand)) continue;
 
             if (auto qid = platform::queryFileIdentity(*c_item)) {
@@ -547,7 +547,7 @@ OperationOutcome FilesystemEngine::executeCopyPlan(
 
         std::wstring final_leaf = leaf;
         if (occupied_cf.contains(leaf_cf) ||
-            GetFileAttributesW(platform::toExtendedPath(plan.destination_dir + L"\\" + leaf).c_str()) != INVALID_FILE_ATTRIBUTES) {
+            GetFileAttributesW(platform::toExtendedPath(plan.destination_dir + platform::kSepStr + leaf).c_str()) != INVALID_FILE_ATTRIBUTES) {
             if (collision_policy == CollisionChoice::SkipExisting) {
                 out.skipped.push_back(src);
                 if (progress && progress->onAdvance) {
@@ -561,11 +561,11 @@ OperationOutcome FilesystemEngine::executeCopyPlan(
             do {
                 final_leaf = stem + L"_" + platform::utf8ToWide(platform::generateHexId32().substr(0, 8)) + ext;
             } while (occupied_cf.contains(platform::caseFold(final_leaf)) ||
-                     GetFileAttributesW(platform::toExtendedPath(plan.destination_dir + L"\\" + final_leaf).c_str()) != INVALID_FILE_ATTRIBUTES);
+                     GetFileAttributesW(platform::toExtendedPath(plan.destination_dir + platform::kSepStr + final_leaf).c_str()) != INVALID_FILE_ATTRIBUTES);
         }
 
-        const std::wstring dst_path = plan.destination_dir + L"\\" + final_leaf;
-        const std::wstring tmp_path = plan.destination_dir + L"\\.import_" + platform::utf8ToWide(platform::generateHexId32().substr(0, 16)) + L".tmp";
+        const std::wstring dst_path = plan.destination_dir + platform::kSepStr + final_leaf;
+        const std::wstring tmp_path = plan.destination_dir + platform::nat(L"\\.import_") + platform::utf8ToWide(platform::generateHexId32().substr(0, 16)) + L".tmp";
 
         std::string err;
         std::uint64_t file_bytes = 0;
@@ -700,7 +700,7 @@ OperationOutcome FilesystemEngine::executeMoveFiles(
             continue;
         }
 
-        const std::wstring src_canon = cit->second.canon_dir + L"\\" + eit->second.name;
+        const std::wstring src_canon = cit->second.canon_dir + platform::kSepStr + eit->second.name;
         if (platform::equalsOrdinalIgnoreCase(cit->second.canon_dir, dest_canon)) {
             out.skipped.push_back(src_canon);  // Same-folder move is a verified no-op!
             continue;
@@ -722,7 +722,7 @@ OperationOutcome FilesystemEngine::executeMoveFiles(
         }
 
         const std::wstring leaf = eit->second.name;
-        const std::wstring target = dest_canon + L"\\" + leaf;
+        const std::wstring target = dest_canon + platform::kSepStr + leaf;
         if (dest_existing_cf.contains(platform::caseFold(leaf))) {
             collisions.emplace_back(src_canon, target);
         }
@@ -782,7 +782,7 @@ OperationOutcome FilesystemEngine::executeMoveFiles(
                 const std::wstring cand_leaf = stem + L"_" + std::to_wstring(idx) + ext;
                 if (!reserved_cf.contains(platform::caseFold(cand_leaf))) {
                     cm.leaf = cand_leaf;
-                    cm.target = dest_canon + L"\\" + cand_leaf;
+                    cm.target = dest_canon + platform::kSepStr + cand_leaf;
                     break;
                 }
                 ++idx;
@@ -795,7 +795,7 @@ OperationOutcome FilesystemEngine::executeMoveFiles(
         je.source = cm.cut.path;
         je.target = cm.target;
         je.temporary = cm.cross_volume
-                           ? (dest_canon + L"\\.iao_move_" + platform::utf8ToWide(platform::generateHexId32().substr(0, 16)) + L".tmp")
+                           ? (dest_canon + platform::nat(L"\\.iao_move_") + platform::utf8ToWide(platform::generateHexId32().substr(0, 16)) + L".tmp")
                            : std::wstring{};
         je.state = "planned";
         je.before_id = cm.cut.identity;
@@ -1020,7 +1020,7 @@ BatchRenamePreviewResult FilesystemEngine::buildAndValidateBatchRenamePattern(
             continue;
         }
 
-        const std::wstring target_path = parent_dir + L"\\" + new_name;
+        const std::wstring target_path = parent_dir + platform::kSepStr + new_name;
         const std::wstring target_cf = platform::caseFold(target_path);
         if (!seen_targets_cf.insert(target_cf).second) {
             res.error_message = "Two files would receive the same name.";
@@ -1106,7 +1106,7 @@ OperationOutcome FilesystemEngine::executeSingleFileRename(
     }
 
     const std::wstring parent_dir = platform::normalizeSeparators(sp.parent_path().wstring());
-    const std::wstring target_path = parent_dir + L"\\" + std::wstring(new_leaf_name);
+    const std::wstring target_path = parent_dir + platform::kSepStr + std::wstring(new_leaf_name);
     const auto siblings = enumerateDirectoryCaseFolded(parent_dir);
     if (const auto hit = siblings.find(platform::caseFold(new_leaf_name)); hit != siblings.end()) {
         if (!platform::equalsOrdinalIgnoreCase(hit->second, canon_src)) {
@@ -1183,7 +1183,7 @@ OperationOutcome FilesystemEngine::executeBatchRename(
             return out;
         }
 
-        const std::wstring c_src = cit->second.canon_dir + L"\\" + sit->second.name;
+        const std::wstring c_src = cit->second.canon_dir + platform::kSepStr + sit->second.name;
         const std::filesystem::path dp(platform::normalizeSeparators(raw_dst));
         const std::wstring dst_leaf = dp.filename().wstring();
         if (!platform::validateWindowsLeafName(dst_leaf, &err)) {
@@ -1192,7 +1192,7 @@ OperationOutcome FilesystemEngine::executeBatchRename(
         }
 
         if (const auto ex = cit->second.entries.find(platform::caseFold(dst_leaf)); ex != cit->second.entries.end()) {
-            const std::wstring ex_full = cit->second.canon_dir + L"\\" + ex->second.name;
+            const std::wstring ex_full = cit->second.canon_dir + platform::kSepStr + ex->second.name;
             if (!sources_cf.contains(platform::caseFold(ex_full))) {
                 out.message = "Destination already exists: " + platform::wideToUtf8(ex_full);
                 return out;
@@ -1202,8 +1202,8 @@ OperationOutcome FilesystemEngine::executeBatchRename(
         JournalEntryRecord je;
         je.idx = static_cast<int>(i);
         je.source = c_src;
-        je.target = cit->second.canon_dir + L"\\" + dst_leaf;
-        je.temporary = cit->second.canon_dir + L"\\.iao_ren_" + platform::utf8ToWide(platform::generateHexId32().substr(0, 16)) + L".tmp";
+        je.target = cit->second.canon_dir + platform::kSepStr + dst_leaf;
+        je.temporary = cit->second.canon_dir + platform::nat(L"\\.iao_ren_") + platform::utf8ToWide(platform::generateHexId32().substr(0, 16)) + L".tmp";
         je.state = "planned";
         je.before_id = sit->second.identity;
         j_entries.push_back(std::move(je));
@@ -1334,7 +1334,7 @@ OperationOutcome FilesystemEngine::createNewFolder(
         return out;
     }
 
-    const std::wstring target = c_parent + L"\\" + std::wstring(folder_name);
+    const std::wstring target = c_parent + platform::kSepStr + std::wstring(folder_name);
     if (!platform::verifyNoReparseAncestors(target, &err)) {
         out.message = err;
         return out;
@@ -1405,7 +1405,7 @@ OperationOutcome FilesystemEngine::renameSubfolder(
     }
 
     const std::wstring parent_dir = platform::normalizeSeparators(sp.parent_path().wstring());
-    const std::wstring target = parent_dir + L"\\" + std::wstring(new_name);
+    const std::wstring target = parent_dir + platform::kSepStr + std::wstring(new_name);
     const bool case_only = platform::equalsOrdinalIgnoreCase(old_leaf, new_name);
 
     const auto siblings = enumerateDirectoryCaseFolded(parent_dir);
@@ -1418,7 +1418,7 @@ OperationOutcome FilesystemEngine::renameSubfolder(
     je.idx = 0;
     je.source = c_src;
     je.target = target;
-    je.temporary = case_only ? (parent_dir + L"\\.iao_dir_ren_" + platform::utf8ToWide(platform::generateHexId32().substr(0, 12)) + L".tmp") : std::wstring{};
+    je.temporary = case_only ? (parent_dir + platform::nat(L"\\.iao_dir_ren_") + platform::utf8ToWide(platform::generateHexId32().substr(0, 12)) + L".tmp") : std::wstring{};
     je.state = "planned";
     je.before_id = tree->entries.at(L".");
     je.is_dir = true;
@@ -1461,7 +1461,7 @@ OperationOutcome FilesystemEngine::renameSubfolder(
     upd.new_path = target;
     upd.is_dir = true;
     for (const auto& rel : tree->relative_files) {
-        upd.descendant_mappings.emplace_back(c_src + L"\\" + rel, target + L"\\" + rel);
+        upd.descendant_mappings.emplace_back(c_src + platform::kSepStr + rel, target + platform::kSepStr + rel);
     }
     if (out_tree_before) *out_tree_before = std::move(*tree);
 
@@ -1602,7 +1602,7 @@ OperationOutcome FilesystemEngine::moveSubfolder(
 
     const std::filesystem::path sp(c_src);
     const std::wstring leaf = sp.filename().wstring();
-    const std::wstring target = c_dest_parent + L"\\" + leaf;
+    const std::wstring target = c_dest_parent + platform::kSepStr + leaf;
     if (platform::equalsOrdinalIgnoreCase(c_src, target)) {
         out.ok = true;
         out.skipped.push_back(c_src);
@@ -1672,7 +1672,7 @@ OperationOutcome FilesystemEngine::moveSubfolder(
     upd.new_path = target;
     upd.is_dir = true;
     for (const auto& rel : folder_cut.tree.relative_files) {
-        upd.descendant_mappings.emplace_back(c_src + L"\\" + rel, target + L"\\" + rel);
+        upd.descendant_mappings.emplace_back(c_src + platform::kSepStr + rel, target + platform::kSepStr + rel);
     }
 
     out.ok = true;
@@ -1728,10 +1728,10 @@ OperationOutcome FilesystemEngine::managedDeleteFiles(
 
     for (const auto& t : targets) {
         const std::filesystem::path sp(t.path);
-        const std::wstring slot_dir = journal.managedStorageRoot() + L"\\" + platform::utf8ToWide(platform::generateHexId32());
+        const std::wstring slot_dir = journal.managedStorageRoot() + platform::kSepStr + platform::utf8ToWide(platform::generateHexId32());
         std::error_code ec;
         std::filesystem::create_directories(slot_dir, ec);
-        const std::wstring stored_target = slot_dir + L"\\" + sp.filename().wstring();
+        const std::wstring stored_target = slot_dir + platform::kSepStr + sp.filename().wstring();
 
         FolderTreeSnapshot single_tree;
         single_tree.entries.emplace(L".", t.id);
@@ -1795,10 +1795,10 @@ OperationOutcome FilesystemEngine::managedDeleteFolder(
     }
 
     const std::filesystem::path sp(c_dir);
-    const std::wstring slot_dir = journal.managedStorageRoot() + L"\\" + platform::utf8ToWide(platform::generateHexId32());
+    const std::wstring slot_dir = journal.managedStorageRoot() + platform::kSepStr + platform::utf8ToWide(platform::generateHexId32());
     std::error_code ec;
     std::filesystem::create_directories(slot_dir, ec);
-    const std::wstring stored_target = slot_dir + L"\\" + sp.filename().wstring();
+    const std::wstring stored_target = slot_dir + platform::kSepStr + sp.filename().wstring();
 
     JournalEntryRecord je;
     je.idx = 0;

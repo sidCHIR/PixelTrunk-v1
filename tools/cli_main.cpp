@@ -179,13 +179,13 @@ int main(int argc, char* argv[]) {
         const QString proj = opt(a, QStringLiteral("--project"));
         const QString outp = opt(a, QStringLiteral("--out"));
         if (proj.isEmpty() || outp.isEmpty()) return fail(QStringLiteral("--project and --out are required."));
-        ProjectRegistry reg(wpath(data) + L"\\projects.json");
+        ProjectRegistry reg(wpath(data) + platform::nat(L"\\projects.json"));
         reg.load();
         const ProjectEntry* p = nullptr;
         for (const auto& e : reg.projects())
             if (QString::fromStdString(e.id) == proj || QString::fromStdString(e.name).compare(proj, Qt::CaseInsensitive) == 0) p = &e;
         if (!p) return fail(QStringLiteral("No project named %1.").arg(proj));
-        MetadataRepository repo(wpath(data) + L"\\metadata");
+        MetadataRepository repo(wpath(data) + platform::nat(L"\\metadata"));
         const auto assets = scanFolder(p->workspace);
         std::vector<const AssetEntry*> ptrs;
         for (const auto& x : assets) ptrs.push_back(&x);
