@@ -3,7 +3,7 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 2.4.0
+    VERSION 2.4.1
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
     LANGUAGES C CXX RC
 )

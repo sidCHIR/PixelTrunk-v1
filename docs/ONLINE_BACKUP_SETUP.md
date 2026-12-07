@@ -15,7 +15,7 @@ rather than in the public repository if you prefer.
 3. **Permissions** tab: tick `files.content.write`, `files.content.read`, `files.metadata.read` and
    `account_info.read`, then **Submit**.
 4. **Settings** tab → *OAuth 2* → *Redirect URIs*: add all three:
-   `http://localhost:53682/`, `http://localhost:53683/`, `http://localhost:53684/`
+   `http://localhost:53682`, `http://localhost:53683`, `http://localhost:53684` (no trailing slash: Dropbox matches them exactly)
 5. Copy the **App key** (no secret is needed; PKCE is used).
 
 ## 2. Google Drive

@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.4.1 — 2026-12-07
+
+- **Google Drive and Dropbox sign-in work out of the box:** releases ship PixelTrunk's own app registrations, so users
+  click *Sign in*, log in on Google's or Dropbox's page and press Allow. Dropbox uses an app folder
+  (`Dropbox/Apps/PixelTrunk`), so PixelTrunk can't see the rest of the user's Dropbox.
+- Fixed: Dropbox sign-in sent its return address with a trailing slash, which Dropbox rejects as a mismatch.
+- OneDrive is paused: its card is hidden until PixelTrunk has a Microsoft app registration.
+
 ## 2.4.0 — 2026-12-06
 
 ### New look (the design we settled on)

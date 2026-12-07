@@ -4477,7 +4477,7 @@ std::vector<AppCommand> MainWindow::buildCommands() {
         needProject, [this]() { runTool(QStringLiteral("pack_update")); });
 
     const QString g_bak = QStringLiteral("Backup & online drives");
-    add(g_bak, QStringLiteral("drives"), pro(QStringLiteral("Online drives…")), QStringLiteral("Sign in to Google Drive, Dropbox or OneDrive and back up there."), {},
+    add(g_bak, QStringLiteral("drives"), pro(QStringLiteral("Online drives…")), QStringLiteral("Sign in to Google Drive or Dropbox and back up there."), {},
         QStringLiteral("google dropbox onedrive cloud sign in"), needProject, [this]() { actionOnlineBackup(); });
     add(g_bak, QStringLiteral("drive_browse"), pro(QStringLiteral("Browse online drive…")), QStringLiteral("Download or restore files from a connected drive."), {},
         QStringLiteral("cloud download restore"), needProject, [this]() { actionBrowseOnlineDrive(); });

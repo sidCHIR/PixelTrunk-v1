@@ -739,8 +739,11 @@ std::optional<DriveToken> signInInteractive(const DriveAppConfig& cfg, std::stri
         if (err) *err = "Couldn't open the local sign-in listener (ports 53682-53684 may be in use).";
         return std::nullopt;
     }
+    // Dropbox compares the redirect address character for character with the registered one, which has no trailing
+    // slash (http://localhost:53682); the browser still requests "/?code=…", so the listener is unchanged.
     const QString redirect = google ? QStringLiteral("http://127.0.0.1:%1/").arg(server.serverPort())
-                                    : QStringLiteral("http://localhost:%1/").arg(server.serverPort());
+                             : cfg.provider == DriveProvider::Dropbox ? QStringLiteral("http://localhost:%1").arg(server.serverPort())
+                                                                      : QStringLiteral("http://localhost:%1/").arg(server.serverPort());
     const QByteArray verifier = pkceVerifier();
     const QString state = QString::fromLatin1(pkceVerifier().left(24));
     const QString url = buildAuthUrl(cfg, redirect, pkceChallenge(verifier), state);

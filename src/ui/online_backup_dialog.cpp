@@ -92,7 +92,7 @@ QString setupSteps(DriveProvider p) {
 QString redirectUris(DriveProvider p) {
     switch (p) {
         case DriveProvider::GoogleDrive: return {};
-        case DriveProvider::Dropbox: return QStringLiteral("http://localhost:53682/\nhttp://localhost:53683/\nhttp://localhost:53684/");
+        case DriveProvider::Dropbox: return QStringLiteral("http://localhost:53682\nhttp://localhost:53683\nhttp://localhost:53684");
         case DriveProvider::OneDrive: return QStringLiteral("http://localhost");
     }
     return {};
@@ -214,6 +214,9 @@ OnlineBackupDialog::OnlineBackupDialog(std::map<DriveProvider, DriveAppConfig> c
     for (DriveProvider p : {DriveProvider::GoogleDrive, DriveProvider::Dropbox, DriveProvider::OneDrive}) {
         auto* card = new QFrame(this);
         card->setObjectName(QStringLiteral("Card"));
+        // OneDrive is paused until PixelTrunk has a Microsoft app registration; its card only appears once a build or
+        // a developer cloud_apps.json provides one, so users never see a button that can't work.
+        card->setVisible(p != DriveProvider::OneDrive || (configs_.contains(p) && configs_.at(p).configured()));
         auto* h = new QHBoxLayout(card);
         h->setContentsMargins(14, 12, 14, 12);
         h->setSpacing(14);
@@ -424,7 +427,7 @@ CloudBrowserDialog::CloudBrowserDialog(std::map<DriveProvider, DriveAppConfig> c
         auto* et = new QLabel(QStringLiteral("Connect an online drive"), empty_);
         et->setProperty("role", QStringLiteral("dialog-title"));
         et->setAlignment(Qt::AlignCenter);
-        auto* ex = new QLabel(QStringLiteral("Browse Google Drive, Dropbox or OneDrive here, download assets straight into your Workspace, and "
+        auto* ex = new QLabel(QStringLiteral("Browse Google Drive or Dropbox here, download assets straight into your Workspace, and "
                                              "restore PixelTrunk backups from the cloud."), empty_);
         ex->setWordWrap(true);
         ex->setAlignment(Qt::AlignCenter);
