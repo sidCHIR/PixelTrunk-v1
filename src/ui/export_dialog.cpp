@@ -1,4 +1,6 @@
 #include "ui/export_dialog.hpp"
+#include "ui/dialogs.hpp"
+#include "ui/prompt_dialogs.hpp"
 
 #include <QCheckBox>
 #include <QDir>
@@ -13,7 +15,6 @@
 #include <QTreeWidget>
 #include <QComboBox>
 #include <QHeaderView>
-#include <QInputDialog>
 #include <QListWidget>
 #include <QTableWidget>
 #include <QMessageBox>
@@ -173,7 +174,14 @@ ExportProfilesDialog::ExportProfilesDialog(std::vector<ExportProfile> profiles, 
         loadProfile(row);
     });
     connect(add_p, &QPushButton::clicked, this, [this]() {
-        const QString name = QInputDialog::getText(this, QStringLiteral("New profile"), QStringLiteral("Name (e.g. Slime Quest build):"));
+        PromptSpec spec;
+        spec.title = QStringLiteral("New profile");
+        spec.headline = QStringLiteral("Name the export profile");
+        spec.hint = QStringLiteral("A profile remembers where each kind of asset goes in your game, so exports are one click.");
+        spec.placeholder = QStringLiteral("e.g. Slime Quest build");
+        spec.ok_text = QStringLiteral("Create");
+        spec.icon = QStringLiteral("export");
+        const QString name = PromptDialog::ask(this, spec);
         if (name.trimmed().isEmpty()) return;
         storeProfile();
         ExportProfile p;
@@ -224,7 +232,7 @@ ExportProfilesDialog::ExportProfilesDialog(std::vector<ExportProfile> profiles, 
         if (current_ < 0 || !runner_) return;
         const ExportProfile& p = profiles_[static_cast<std::size_t>(current_)];
         if (std::none_of(p.rules.begin(), p.rules.end(), [](const ExportProfileRule& r) { return !r.destination.empty(); })) {
-            QMessageBox::information(this, QStringLiteral("Export Profiles"), QStringLiteral("Give at least one rule a destination folder."));
+            NoticeDialog::showNotice(this, QStringLiteral("Export Profiles"), QStringLiteral("Give at least one rule a destination folder."), activeTokens());
             return;
         }
         showReport(runner_(p, dry), dry);

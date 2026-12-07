@@ -36,13 +36,20 @@ bool excluded(QDialog* d) {
 }
 }  // namespace
 
+namespace {
+DialogChrome* g_chrome = nullptr;
+}
+
+const ThemeTokens* DialogChrome::tokens() { return g_chrome ? g_chrome->tokens_ : nullptr; }
+
 void DialogChrome::install(QApplication* app, const ThemeTokens* tokens) {
-    static DialogChrome* instance = nullptr;
+    DialogChrome*& instance = g_chrome;
+    if (!tokens) return;
     if (instance) {
-        instance->tokens_ = tokens;
+        instance->theme_ = *tokens;
         return;
     }
-    instance = new DialogChrome(tokens, app);
+    instance = new DialogChrome(*tokens, app);
     app->installEventFilter(instance);
 }
 

@@ -17,6 +17,9 @@ class QComboBox;
 class QTreeWidget;
 class QLineEdit;
 class QFrame;
+class QHBoxLayout;
+class QStackedWidget;
+class QToolButton;
 
 namespace iao::ui {
 
@@ -74,10 +77,20 @@ public:
     std::optional<DriveProvider> provider() const;
     DriveToken tokenFor(DriveProvider p) const;
     const DriveAppConfig& config(DriveProvider p) const { return configs_.at(p); }
+    // Opens a folder chain directly: (folder id, display name) pairs from "My files" down. Used to reopen a folder
+    // and by the UI gallery.
+    void openFolderChain(std::vector<std::pair<QString, QString>> chain);
+
+protected:
+    bool eventFilter(QObject* obj, QEvent* e) override;
 
 private:
+    enum class BodyState { List, Loading, Empty, Error };
     void reloadProviders();
     void load();
+    void openLevel(std::size_t depth);  // keep stack_[0..depth] and reload
+    void rebuildCrumbs();               // path segments that always fit: middle ones fold into a "…" menu
+    void showState(BodyState s, const QString& title = {}, const QString& text = {});
     std::map<DriveProvider, DriveAppConfig> configs_;
     std::map<DriveProvider, DriveToken> tokens_;
     std::wstring tokens_file_;
@@ -89,8 +102,15 @@ private:
     Action action_ = Action::None;
     quint64 ticket_ = 0;
     QComboBox* provider_ = nullptr;
-    QPushButton* up_ = nullptr;
-    QLabel* path_ = nullptr;
+    QToolButton* up_ = nullptr;
+    QFrame* crumbs_ = nullptr;
+    QHBoxLayout* crumbs_row_ = nullptr;
+    QStackedWidget* body_ = nullptr;
+    QWidget* state_ = nullptr;
+    QLabel* state_icon_ = nullptr;
+    QLabel* state_title_ = nullptr;
+    QLabel* state_text_ = nullptr;
+    QPushButton* retry_ = nullptr;
     QTreeWidget* list_ = nullptr;
     QFrame* empty_ = nullptr;
     QPushButton* signin_ = nullptr;

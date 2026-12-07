@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.5.1 — 2026-12-07
+
+### Polished
+
+- **Progress windows** (online backup, drive downloads, Smart Search model download) now match the rest of the app:
+  a clear headline, the current file on one line (long names are shortened in the middle, so the window never
+  stretches), a slim bar with "x of y" and the percentage beside it, and a Cancel that says "Cancelling…" while the
+  job stops safely. The cut-off window title and the "%" squeezed into the bar are gone.
+- **Browse Online Drive:** the folder path is now a row of clickable steps under the drive picker. Deep paths no
+  longer widen the window: middle folders fold into a "…" menu and long names are shortened. Loading, empty folders
+  and errors show a centred message (with "Try again") instead of a blank list; the footer counts folders and files.
+- **Collections in the Inspector:** the empty drop-down and grey "Assign" button are replaced by a "+ Add to
+  collection" chip with a menu of your collections (ticked = already in, click to take it out) and
+  "New collection…", which creates one and adds the selection in one step.
+- **Name prompts** (new folder, collection, saved search, tag, release, renames, export profile, animation clip) use
+  PixelTrunk's own prompt: a headline, one sentence on what happens, a roomy field with an example, and a button that
+  names the action and stays disabled until you type something. The remaining system message boxes are now themed
+  notices.
+- Adding a tag from the grid accepts several at once, separated by commas.
+
 ## 2.5.0 — 2026-12-07
 
 ### New: Linux and handheld edition

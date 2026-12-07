@@ -1,4 +1,5 @@
 #include "ui/inspector.hpp"
+#include <QMenu>
 #include "core/model_loader.hpp"
 #include "core/audio.hpp"
 #include "core/font_preview.hpp"
@@ -45,10 +46,10 @@ QString insertZeroWidthBreaks(const QString& text) {
     return out;
 }
 
-void clearFlow(QLayout* layout) {
+void clearFlow(QLayout* layout, QWidget* keep = nullptr) {
     if (!layout) return;
     while (QLayoutItem* it = layout->takeAt(0)) {
-        if (QWidget* w = it->widget()) w->deleteLater();
+        if (QWidget* w = it->widget(); w && w != keep) w->deleteLater();
         delete it;
     }
 }
@@ -434,7 +435,7 @@ InspectorPanel::InspectorPanel(ThumbnailPipeline* pipeline, QWidget* parent)
     tag_row->addWidget(btn_add_tag_, 0);
     body->addLayout(tag_row);
 
-    // COLLECTIONS Section
+    // NOTES Section
     auto* notes_hdr = new QLabel(QStringLiteral("Notes"), content);
     notes_hdr->setProperty("role", QStringLiteral("section-title"));
     body->addWidget(notes_hdr);
@@ -458,24 +459,15 @@ InspectorPanel::InspectorPanel(ThumbnailPipeline* pipeline, QWidget* parent)
     body->addWidget(cols_hdr);
 
     cols_host_ = new QWidget(content);
-    cols_flow_ = new FlowLayout(cols_host_, 0, 5, 5);
+    cols_flow_ = new FlowLayout(cols_host_, 0, 6, 6);
     body->addWidget(cols_host_);
-
-    auto* col_row = new QHBoxLayout();
-    col_row->setSpacing(6);
-    col_combo_ = new QComboBox(content);
-    col_combo_->setEnabled(false);
-    btn_assign_col_ = new QPushButton(QStringLiteral("Assign"), content);
-    btn_assign_col_->setEnabled(false);
-    connect(btn_assign_col_, &QPushButton::clicked, this, [this]() {
-        const std::string cid = col_combo_->currentData().toString().toStdString();
-        if (!cid.empty() && !selected_ids_.empty()) {
-            emit assignCollectionRequested(selected_ids_, cid);
-        }
-    });
-    col_row->addWidget(col_combo_, 1);
-    col_row->addWidget(btn_assign_col_, 0);
-    body->addLayout(col_row);
+    // The add button lives in the chip flow (after the collections the asset is in) and is re-added on each selection.
+    btn_add_col_ = new QPushButton(QStringLiteral("+  Add to collection"), cols_host_);
+    btn_add_col_->setProperty("variant", QStringLiteral("add-chip"));
+    btn_add_col_->setCursor(Qt::PointingHandCursor);
+    btn_add_col_->setAccessibleName(QStringLiteral("Add to collection"));
+    btn_add_col_->setMenu(new QMenu(btn_add_col_));
+    btn_add_col_->setEnabled(false);
 
     body->addStretch(1);
     scroll->setWidget(content);
@@ -779,12 +771,8 @@ void InspectorPanel::setSelection(
     }
 
     clearFlow(tags_flow_);
-    clearFlow(cols_flow_);
+    clearFlow(cols_flow_, btn_add_col_);
 
-    col_combo_->clear();
-    for (const auto& c : all_collections) {
-        col_combo_->addItem(QString::fromStdString(c.name), QString::fromStdString(c.id));
-    }
 
     if (selected_assets.empty()) {
         last_single_asset_.reset();
@@ -814,16 +802,10 @@ void InspectorPanel::setSelection(
         btn_delete_->setEnabled(false);
         tag_input_->setEnabled(false);
         btn_add_tag_->setEnabled(false);
-        col_combo_->setEnabled(false);
-        btn_assign_col_->setEnabled(false);
-
-        auto* nt = new QLabel(QStringLiteral("No tags assigned"), tags_host_);
-        nt->setProperty("role", QStringLiteral("muted"));
-        tags_flow_->addWidget(nt);
-
-        auto* nc = new QLabel(QStringLiteral("Not in any collection"), cols_host_);
-        nc->setProperty("role", QStringLiteral("muted"));
-        cols_flow_->addWidget(nc);
+        tags_host_->setVisible(false);
+        btn_add_col_->setEnabled(false);
+        btn_add_col_->setText(QStringLiteral("+  Add to collection"));
+        cols_flow_->addWidget(btn_add_col_);
         return;
     }
 
@@ -919,8 +901,6 @@ void InspectorPanel::setSelection(
 
     tag_input_->setEnabled(true);
     btn_add_tag_->setEnabled(true);
-    col_combo_->setEnabled(!all_collections.empty());
-    btn_assign_col_->setEnabled(!all_collections.empty());
 
     // Union of tags across selected assets (clicking × removes from all selected assets!)
     std::set<std::string> union_tags;
@@ -930,11 +910,8 @@ void InspectorPanel::setSelection(
         for (const auto& c : a.collection_ids) union_cols.insert(c);
     }
 
-    if (union_tags.empty()) {
-        auto* nt = new QLabel(QStringLiteral("No tags assigned"), tags_host_);
-        nt->setProperty("role", QStringLiteral("muted"));
-        tags_flow_->addWidget(nt);
-    } else {
+    tags_host_->setVisible(!union_tags.empty());  // the "Add tag" field right below says the rest
+    if (!union_tags.empty()) {
         for (const auto& t : union_tags) {
             auto* chip = new QPushButton(QStringLiteral("#%1  ×").arg(QString::fromStdString(t)), tags_host_);
             chip->setProperty("variant", QStringLiteral("chip"));
@@ -946,23 +923,42 @@ void InspectorPanel::setSelection(
         }
     }
 
-    if (union_cols.empty()) {
-        auto* nc = new QLabel(QStringLiteral("Not in any collection"), cols_host_);
-        nc->setProperty("role", QStringLiteral("muted"));
-        cols_flow_->addWidget(nc);
-    } else {
-        for (const auto& col : all_collections) {
-            if (!union_cols.contains(col.id)) continue;
-            auto* chip = new QPushButton(QStringLiteral("%1  ×").arg(QString::fromStdString(col.name)), cols_host_);
-            chip->setProperty("variant", QStringLiteral("chip"));
-            const auto ids_copy = selected_ids_;
-            const std::string cid = col.id;
-            connect(chip, &QPushButton::clicked, this, [this, ids_copy, cid]() {
-                emit removeCollectionRequested(ids_copy, cid);
-            });
-            cols_flow_->addWidget(chip);
-        }
+    for (const auto& col : all_collections) {
+        if (!union_cols.contains(col.id)) continue;
+        auto* chip = new QPushButton(QStringLiteral("%1  ×").arg(QString::fromStdString(col.name)), cols_host_);
+        chip->setProperty("variant", QStringLiteral("chip"));
+        chip->setIcon(renderIcon(QStringLiteral("collection"), 12, QString::fromStdString(col.color_hex)));
+        chip->setToolTip(QStringLiteral("Remove from “%1”").arg(QString::fromStdString(col.name)));
+        const auto ids_copy = selected_ids_;
+        const std::string cid = col.id;
+        connect(chip, &QPushButton::clicked, this, [this, ids_copy, cid]() {
+            emit removeCollectionRequested(ids_copy, cid);
+        });
+        cols_flow_->addWidget(chip);
     }
+
+    // "+ Add to collection" menu: every collection (ticked = the selection is already in it; picking a ticked one
+    // takes it out) and "New collection…", which creates one and adds the selection straight away.
+    QMenu* menu = btn_add_col_->menu();
+    menu->clear();
+    const auto ids_copy = selected_ids_;
+    for (const auto& col : all_collections) {
+        QAction* a = menu->addAction(renderIcon(QStringLiteral("collection"), 14, QString::fromStdString(col.color_hex)),
+                                     QString::fromStdString(col.name));
+        a->setCheckable(true);
+        a->setChecked(union_cols.contains(col.id));
+        const std::string cid = col.id;
+        connect(a, &QAction::triggered, this, [this, ids_copy, cid](bool on) {
+            if (on) emit assignCollectionRequested(ids_copy, cid);
+            else emit removeCollectionRequested(ids_copy, cid);
+        });
+    }
+    if (!all_collections.empty()) menu->addSeparator();
+    connect(menu->addAction(renderIcon(QStringLiteral("plus"), 14, tokens_.accent), QStringLiteral("New collection…")), &QAction::triggered, this,
+            [this, ids_copy]() { emit newCollectionForSelectionRequested(ids_copy); });
+    btn_add_col_->setEnabled(true);
+    btn_add_col_->setText(union_cols.empty() ? QStringLiteral("+  Add to collection") : QStringLiteral("+  Add"));
+    cols_flow_->addWidget(btn_add_col_);
 }
 
 }  // namespace iao::ui

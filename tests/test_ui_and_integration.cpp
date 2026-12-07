@@ -4,6 +4,11 @@
 #include "platform/single_instance.hpp"
 #include "platform/windows_platform.hpp"
 #include "ui/dialogs.hpp"
+#include "ui/prompt_dialogs.hpp"
+#include <QLineEdit>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QSignalSpy>
 #include "ui/icons.hpp"
 #include "ui/main_window.hpp"
 #include "ui/theme.hpp"
@@ -495,6 +500,47 @@ private slots:
         QVERIFY(!std::filesystem::exists(ws_dir));  // Must NOT auto-create missing Workspace!
 
         win.close();
+    }
+
+    void testProgressAndPromptDialogs() {
+        const ThemeTokens tk = buildThemeTokens("black", "lime");
+        // Progress: fixed width whatever the file name, % beside the bar, Cancel emits once and keeps the window open.
+        TaskProgressDialog d(QStringLiteral("Online backup"), QStringLiteral("cloud"), QStringLiteral("Backing up"), tk);
+        const int w = d.width();
+        d.setStep(QStringLiteral("Uploading ") + QString(400, QLatin1Char('x')) + QStringLiteral(".png"));
+        d.setBytes(25, 100);
+        d.adjustSize();
+        QCOMPARE(d.width(), w);
+        bool has_percent = false;
+        for (auto* l : d.findChildren<QLabel*>()) has_percent = has_percent || l->text() == QStringLiteral("25%");
+        QVERIFY(has_percent);
+        QCOMPARE(d.findChild<QProgressBar*>()->value(), 250);
+        QSignalSpy spy(&d, &TaskProgressDialog::canceled);
+        d.reject();
+        d.reject();
+        QCOMPARE(spy.count(), 1);
+        QVERIFY(d.wasCanceled());
+        QCOMPARE(d.result(), 0);
+        d.setBytes(0, 0);  // busy bar
+        QCOMPARE(d.findChild<QProgressBar*>()->maximum(), 0);
+
+        // Prompt: the action button is disabled until something is typed (unless empty is allowed).
+        PromptSpec spec;
+        spec.title = QStringLiteral("New collection");
+        spec.ok_text = QStringLiteral("Create");
+        PromptDialog p(spec, tk);
+        QPushButton* create = nullptr;
+        for (auto* b : p.findChildren<QPushButton*>())
+            if (b->text() == QStringLiteral("Create")) create = b;
+        QVERIFY(create);
+        QVERIFY(!create->isEnabled());
+        p.findChild<QLineEdit*>()->setText(QStringLiteral("Props"));
+        QVERIFY(create->isEnabled());
+        QCOMPARE(p.value(), QStringLiteral("Props"));
+        spec.choices = {QStringLiteral("A"), QStringLiteral("B")};
+        spec.initial = QStringLiteral("B");
+        PromptDialog c(spec, tk);
+        QCOMPARE(c.value(), QStringLiteral("B"));
     }
 };
 

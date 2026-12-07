@@ -9,12 +9,12 @@
 #include "ui/export_dialog.hpp"
 #include "ui/smart_search_ui.hpp"
 #include "ui/dialog_chrome.hpp"
+#include "ui/prompt_dialogs.hpp"
 #include "ui/drop_forwarder.hpp"
 #include "core/engine_sync.hpp"
 #include "core/edition.hpp"
 #include "core/online_drive.hpp"
 #include "ui/online_backup_dialog.hpp"
-#include <QProgressDialog>
 #include <QThread>
 #include "core/release_tools.hpp"
 #include "core/credits.hpp"
@@ -56,7 +56,6 @@
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QHBoxLayout>
-#include <QInputDialog>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMetaObject>
@@ -645,8 +644,14 @@ void MainWindow::buildUi() {
     connect(sidebar_, &ExplorerSidebar::newCollectionRequested, this, [this]() {
         if (!registry_.active()) return;
         bool ok = false;
-        const QString name = QInputDialog::getText(
-            this, QStringLiteral("New Collection"), QStringLiteral("Collection name:"), QLineEdit::Normal, {}, &ok);
+        PromptSpec spec;
+        spec.title = QStringLiteral("New collection");
+        spec.headline = QStringLiteral("Name the new collection");
+        spec.hint = QStringLiteral("Collections group assets from any folder without moving them, like a playlist.");
+        spec.placeholder = QStringLiteral("e.g. Level 1 props");
+        spec.ok_text = QStringLiteral("Create");
+        spec.icon = QStringLiteral("collection");
+        const QString name = PromptDialog::ask(this, spec, &ok);
         if (!ok || name.trimmed().isEmpty()) return;
         std::string err;
         auto col = metadata_repo_.createCollection(registry_.activeId(), name.trimmed().toStdString(), "#4F8CFF", &err);
@@ -778,8 +783,14 @@ void MainWindow::buildUi() {
     connect(filter_bar_, &FilterBar::saveSearchRequested, this, [this]() {
         if (!registry_.active()) return;
         bool ok = false;
-        const QString name = QInputDialog::getText(
-            this, QStringLiteral("Save Search"), QStringLiteral("Saved search name:"), QLineEdit::Normal, {}, &ok);
+        PromptSpec spec;
+        spec.title = QStringLiteral("Save search");
+        spec.headline = QStringLiteral("Save this search");
+        spec.hint = QStringLiteral("The search text and filters are kept in the sidebar so you can run them again in one click.");
+        spec.placeholder = QStringLiteral("e.g. Unused UI sprites");
+        spec.ok_text = QStringLiteral("Save");
+        spec.icon = QStringLiteral("bookmark");
+        const QString name = PromptDialog::ask(this, spec, &ok);
         if (!ok || name.trimmed().isEmpty()) return;
         const FilterCriteria c = filter_bar_->criteria();
         SavedSearchItem item;
@@ -882,17 +893,26 @@ void MainWindow::buildUi() {
     connect(grid_panel_, &AssetGridPanel::addTagDialogRequested, this, [this](const std::vector<AssetId>& ids) {
         if (!registry_.active() || ids.empty()) return;
         bool ok = false;
-        const QString raw = QInputDialog::getText(
-            this, QStringLiteral("Add Tag"), QStringLiteral("Tag name:"), QLineEdit::Normal, {}, &ok);
+        PromptSpec spec;
+        spec.title = QStringLiteral("Add tag");
+        spec.headline = ids.size() == 1 ? QStringLiteral("Tag this asset") : QStringLiteral("Tag %1 assets").arg(ids.size());
+        spec.hint = QStringLiteral("Tags are searchable: type #tag in the search bar. Separate several with commas.");
+        spec.placeholder = QStringLiteral("e.g. enemy, pixel-art");
+        spec.ok_text = QStringLiteral("Add tag");
+        spec.icon = QStringLiteral("tag");
+        const QString raw = PromptDialog::ask(this, spec, &ok);
         if (!ok || raw.trimmed().isEmpty()) return;
         std::vector<std::wstring> paths;
         for (AssetId id : ids) {
             if (const AssetEntry* a = grid_model_->assetById(id)) paths.push_back(a->path);
         }
         std::string err;
-        if (!metadata_repo_.addTagBulk(registry_.activeId(), paths, raw.trimmed().toStdString(), &err)) {
-            NoticeDialog::showNotice(this, QStringLiteral("Tag"), QString::fromStdString(err), tokens_);
-            return;
+        for (const QString& tag : raw.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+            if (tag.trimmed().isEmpty()) continue;
+            if (!metadata_repo_.addTagBulk(registry_.activeId(), paths, tag.trimmed().toStdString(), &err)) {
+                NoticeDialog::showNotice(this, QStringLiteral("Tag"), QString::fromStdString(err), tokens_);
+                break;
+            }
         }
         refreshMetadataOnly();
     });
@@ -1006,6 +1026,32 @@ void MainWindow::buildUi() {
                 metadata_repo_.addToCollectionBulk(registry_.activeId(), paths, cid);
                 refreshMetadataOnly();
             });
+    connect(inspector_, &InspectorPanel::newCollectionForSelectionRequested, this, [this](const std::vector<AssetId>& ids) {
+        if (!registry_.active() || ids.empty()) return;
+        bool ok = false;
+        PromptSpec spec;
+        spec.title = QStringLiteral("New collection");
+        spec.headline = QStringLiteral("Name the new collection");
+        spec.hint = ids.size() == 1 ? QStringLiteral("The selected asset goes into it right away.")
+                                    : QStringLiteral("The %1 selected assets go into it right away.").arg(ids.size());
+        spec.placeholder = QStringLiteral("e.g. Level 1 props");
+        spec.ok_text = QStringLiteral("Create");
+        spec.icon = QStringLiteral("collection");
+        const QString name = PromptDialog::ask(this, spec, &ok);
+        if (!ok || name.trimmed().isEmpty()) return;
+        std::string err;
+        auto col = metadata_repo_.createCollection(registry_.activeId(), name.trimmed().toStdString(), "#C6F432", &err);
+        if (!col) {
+            NoticeDialog::showNotice(this, QStringLiteral("Collection"), QString::fromStdString(err), tokens_);
+            return;
+        }
+        std::vector<std::wstring> paths;
+        for (AssetId id : ids)
+            if (const AssetEntry* a = grid_model_->assetById(id)) paths.push_back(a->path);
+        metadata_repo_.addToCollectionBulk(registry_.activeId(), paths, col->id);
+        refreshMetadataOnly();
+        setStatusMessage(QStringLiteral("Created collection '%1' with %2 asset(s).").arg(name.trimmed()).arg(paths.size()));
+    });
     connect(inspector_, &InspectorPanel::removeCollectionRequested, this,
             [this](const std::vector<AssetId>& ids, const std::string& cid) {
                 if (!registry_.active() || ids.empty()) return;
@@ -1974,13 +2020,13 @@ void MainWindow::actionRenameProject() {
     const ProjectEntry* p = registry_.active();
     if (!p) return;
     bool ok = false;
-    const QString next_name = QInputDialog::getText(
-        this,
-        QStringLiteral("Rename Project"),
-        QStringLiteral("Project name:"),
-        QLineEdit::Normal,
-        QString::fromStdString(p->name),
-        &ok);
+    PromptSpec spec;
+    spec.title = QStringLiteral("Rename project");
+    spec.headline = QStringLiteral("Rename the project");
+    spec.hint = QStringLiteral("Only the name shown in PixelTrunk changes; no folders are moved.");
+    spec.initial = QString::fromStdString(p->name);
+    spec.ok_text = QStringLiteral("Rename");
+    const QString next_name = PromptDialog::ask(this, spec, &ok);
     if (!ok || next_name.trimmed().isEmpty()) return;
     std::string err;
     if (!registry_.renameProject(p->id, next_name.trimmed().toStdString(), &err)) {
@@ -2381,8 +2427,14 @@ void MainWindow::showTrayMenu() {
         const ProjectEntry* p = registry_.active();
         if (!p || tray_paths_.empty()) return;
         bool ok = false;
-        const QString name = QInputDialog::getText(this, QStringLiteral("Save tray"), QStringLiteral("Collection name:"), QLineEdit::Normal,
-                                                   QStringLiteral("Candidates"), &ok);
+        PromptSpec spec;
+        spec.title = QStringLiteral("Save tray");
+        spec.headline = QStringLiteral("Save the tray as a collection");
+        spec.hint = QStringLiteral("All %1 item(s) in the tray go into the new collection.").arg(tray_paths_.size());
+        spec.initial = QStringLiteral("Candidates");
+        spec.ok_text = QStringLiteral("Save");
+        spec.icon = QStringLiteral("collection");
+        const QString name = PromptDialog::ask(this, spec, &ok);
         if (!ok || name.trimmed().isEmpty()) return;
         std::string err;
         auto col = metadata_repo_.createCollection(p->id, name.trimmed().toStdString(), "#C6F432", &err);
@@ -2671,8 +2723,14 @@ void MainWindow::runTool(const QString& id) {
         QStringList names;
         for (const auto& s2 : p->sources) names << QString::fromStdWString(s2);
         bool ok = false;
-        const QString old_root = names.size() == 1 ? names[0]
-                                 : QInputDialog::getItem(this, QStringLiteral("Pack update"), QStringLiteral("Which Source pack has a new version?"), names, 0, false, &ok);
+        PromptSpec spec;
+        spec.title = QStringLiteral("Pack update");
+        spec.headline = QStringLiteral("Which Source pack has a new version?");
+        spec.hint = QStringLiteral("Next you'll pick the folder of the new version; PixelTrunk then shows what changed.");
+        spec.choices = names;
+        spec.ok_text = QStringLiteral("Continue");
+        spec.icon = QStringLiteral("source_folder");
+        const QString old_root = names.size() == 1 ? names[0] : PromptDialog::ask(this, spec, &ok);
         if (old_root.isEmpty() || (names.size() > 1 && !ok)) return;
         const QString new_root = QFileDialog::getExistingDirectory(this, QStringLiteral("Choose the folder of the NEW version of the pack"));
         if (new_root.isEmpty()) return;
@@ -2712,7 +2770,14 @@ void MainWindow::runTool(const QString& id) {
     } else if (id == QStringLiteral("release_record")) {
         if (!p) return;
         bool ok = false;
-        const QString name = QInputDialog::getText(this, QStringLiteral("Record release"), QStringLiteral("Release name (e.g. v0.3 demo):"), QLineEdit::Normal, {}, &ok);
+        PromptSpec spec;
+        spec.title = QStringLiteral("Record release");
+        spec.headline = QStringLiteral("Name this release");
+        spec.hint = QStringLiteral("PixelTrunk saves which assets (and which versions) this build ships, for credits and later comparisons.");
+        spec.placeholder = QStringLiteral("e.g. v0.3 demo");
+        spec.ok_text = QStringLiteral("Record");
+        spec.icon = QStringLiteral("check");
+        const QString name = PromptDialog::ask(this, spec, &ok);
         if (!ok || name.trimmed().isEmpty()) return;
         std::map<std::wstring, std::wstring> origins;
         for (const auto& [k, o] : metadata_repo_.getAssetOriginsMap(p->id)) origins[platform::caseFold(platform::normalizeSeparators(o.asset_path))] = o.source_path;
@@ -3111,16 +3176,16 @@ void MainWindow::actionOnlineBackup() {
     std::filesystem::create_directories(staging, ec);
     opts.destination_root = staging;
 
-    auto* progress = new QProgressDialog(QStringLiteral("Preparing the backup…"), QStringLiteral("Cancel"), 0, 1000, this);
-    progress->setWindowTitle(QStringLiteral("Online backup to %1").arg(QString::fromLatin1(driveProviderName(provider))));
-    progress->setWindowModality(Qt::WindowModal);
-    progress->setMinimumDuration(0);
-    progress->setAutoClose(false);
-    progress->setAutoReset(false);
+    const QString drive_name = QString::fromLatin1(driveProviderName(provider));
+    auto* progress = new TaskProgressDialog(QStringLiteral("Online backup"), QStringLiteral("cloud"),
+                                            QStringLiteral("Backing up “%1” to %2").arg(QString::fromStdString(p->name), drive_name), tokens_, this);
+    progress->setStep(QStringLiteral("Preparing the backup"));
+    progress->setBusy(QStringLiteral("Packing the manifest, metadata and files…"));
+    progress->show();
     auto cancel = std::make_shared<std::atomic<bool>>(false);
-    connect(progress, &QProgressDialog::canceled, this, [cancel]() { cancel->store(true); });
+    connect(progress, &TaskProgressDialog::canceled, this, [cancel]() { cancel->store(true); });
     QPointer<MainWindow> self(this);
-    QPointer<QProgressDialog> pd(progress);
+    QPointer<TaskProgressDialog> pd(progress);
     const QString remote_root = QStringLiteral("PixelTrunk Backups/") + QString::fromStdWString(safeBackupFolderName(p->name));
     QThread* t = QThread::create([self, pd, opts, cfg, token, tokens_file, provider, cancel, staging, remote_root, pid = p->id]() {
         std::string err;
@@ -3143,9 +3208,9 @@ void MainWindow::actionOnlineBackup() {
             prog.onProgress = [pd](std::uint64_t done, std::uint64_t total, const QString& current) {
                 QMetaObject::invokeMethod(qApp, [pd, done, total, current]() {
                     if (!pd) return;
-                    pd->setLabelText(QStringLiteral("Uploading %1  (%2 of %3)").arg(QFileInfo(current).fileName(),
-                        QString::fromStdString(formatByteSize(done)), QString::fromStdString(formatByteSize(total))));
-                    pd->setValue(total ? static_cast<int>(done * 1000 / total) : 0);
+                    if (pd->wasCanceled()) return;
+                    pd->setStep(QStringLiteral("Uploading %1").arg(QFileInfo(current).fileName()));
+                    pd->setBytes(done, total);
                 }, Qt::QueuedConnection);
             };
             ok = uploadFolder(cfg, *token, dir, remote_root, prog, &err);
@@ -3198,25 +3263,28 @@ void MainWindow::actionBrowseOnlineDrive() {
             if (const FolderEntry* f = snap->findFolder(current_folder_id_); f && f->scope == ScopeKind::Workspace && f->available) target = f->path;
         }
     }
-    auto* progress = new QProgressDialog(QStringLiteral("Downloading…"), QStringLiteral("Cancel"), 0, 1000, this);
-    progress->setWindowTitle(QStringLiteral("Download from %1").arg(QString::fromLatin1(driveProviderName(provider))));
-    progress->setWindowModality(Qt::WindowModal);
-    progress->setMinimumDuration(0);
-    progress->setAutoClose(false);
-    progress->setAutoReset(false);
+    const QString drive_name = QString::fromLatin1(driveProviderName(provider));
+    auto* progress = new TaskProgressDialog(QStringLiteral("Online drive"), QStringLiteral("cloud"),
+                                            restore ? QStringLiteral("Downloading the backup from %1").arg(drive_name)
+                                                    : QStringLiteral("Downloading from %1").arg(drive_name),
+                                            tokens_, this);
+    progress->setStep(restore ? QStringLiteral("It's restored as soon as the download finishes")
+                              : QStringLiteral("Into %1").arg(QDir::toNativeSeparators(QString::fromStdWString(target))));
+    progress->setBusy(QStringLiteral("Connecting…"));
+    progress->show();
     auto cancel = std::make_shared<std::atomic<bool>>(false);
-    connect(progress, &QProgressDialog::canceled, this, [cancel]() { cancel->store(true); });
+    connect(progress, &TaskProgressDialog::canceled, this, [cancel]() { cancel->store(true); });
     QPointer<MainWindow> self(this);
-    QPointer<QProgressDialog> pd(progress);
+    QPointer<TaskProgressDialog> pd(progress);
     QThread* t = QThread::create([self, pd, cfg, token, tokens_file, provider, cancel, target, entries, restore, pid = p->id]() {
         DriveProgress prog;
         prog.cancel = cancel.get();
         prog.onProgress = [pd](std::uint64_t done, std::uint64_t total, const QString& current) {
             QMetaObject::invokeMethod(qApp, [pd, done, total, current]() {
                 if (!pd) return;
-                pd->setLabelText(QStringLiteral("Downloading %1  (%2 of %3)").arg(QFileInfo(current).fileName().remove(QStringLiteral(".pt-download")),
-                    QString::fromStdString(formatByteSize(done)), QString::fromStdString(formatByteSize(total))));
-                pd->setValue(total ? static_cast<int>(done * 1000 / total) : 0);
+                if (pd->wasCanceled()) return;
+                pd->setStep(QStringLiteral("Downloading %1").arg(QFileInfo(current).fileName().remove(QStringLiteral(".pt-download"))));
+                pd->setBytes(done, total);
             }, Qt::QueuedConnection);
         };
         std::vector<std::wstring> written;
@@ -3340,13 +3408,14 @@ void MainWindow::actionRenameWorkspace() {
     const std::filesystem::path old_fs(old_ws);
     const std::wstring current_leaf = old_fs.filename().wstring();
     bool ok = false;
-    const QString input = QInputDialog::getText(
-        this,
-        QStringLiteral("Rename Workspace"),
-        QStringLiteral("New Workspace folder name:"),
-        QLineEdit::Normal,
-        QString::fromStdWString(current_leaf),
-        &ok);
+    PromptSpec spec;
+    spec.title = QStringLiteral("Rename Workspace");
+    spec.headline = QStringLiteral("Rename the Workspace folder");
+    spec.hint = QStringLiteral("The folder is renamed on disk; everything inside, and your tags and notes, stay as they are.");
+    spec.initial = QString::fromStdWString(current_leaf);
+    spec.ok_text = QStringLiteral("Rename");
+    spec.icon = QStringLiteral("workspace");
+    const QString input = PromptDialog::ask(this, spec, &ok);
     if (!ok) return;
     const std::wstring new_leaf = input.trimmed().toStdWString();
     if (new_leaf.empty() || new_leaf == current_leaf) return;
@@ -3603,8 +3672,14 @@ void MainWindow::actionNewFolder(FolderId explicit_parent_id) {
     }
 
     bool ok = false;
-    const QString name = QInputDialog::getText(
-        this, QStringLiteral("New Folder"), QStringLiteral("Folder name:"), QLineEdit::Normal, {}, &ok);
+    PromptSpec spec;
+    spec.title = QStringLiteral("New folder");
+    spec.headline = QStringLiteral("Name the new folder");
+    spec.hint = QStringLiteral("Created inside %1.").arg(QString::fromStdWString(pf->name));
+    spec.placeholder = QStringLiteral("e.g. Enemies");
+    spec.ok_text = QStringLiteral("Create");
+    spec.icon = QStringLiteral("new_folder");
+    const QString name = PromptDialog::ask(this, spec, &ok);
     if (!ok || name.trimmed().isEmpty()) return;
 
     watcher_.suppress();
@@ -4121,13 +4196,14 @@ void MainWindow::actionRenameFolder(FolderId folder_id) {
     if (!ensureRecoveryClearInteractive(*journal)) return;
 
     bool ok = false;
-    const QString new_name = QInputDialog::getText(
-        this,
-        QStringLiteral("Rename Folder"),
-        QStringLiteral("New folder name:"),
-        QLineEdit::Normal,
-        QString::fromStdWString(f->name),
-        &ok);
+    PromptSpec spec;
+    spec.title = QStringLiteral("Rename folder");
+    spec.headline = QStringLiteral("Rename “%1”").arg(QString::fromStdWString(f->name));
+    spec.hint = QStringLiteral("Tags, notes and collections follow the files to the new name.");
+    spec.initial = QString::fromStdWString(f->name);
+    spec.ok_text = QStringLiteral("Rename");
+    spec.icon = QStringLiteral("folder");
+    const QString new_name = PromptDialog::ask(this, spec, &ok);
     if (!ok || new_name.trimmed().isEmpty()) return;
 
     watcher_.suppress();

@@ -1,4 +1,5 @@
 #include "ui/quick_look.hpp"
+#include "ui/prompt_dialogs.hpp"
 
 #include "core/blend_loader.hpp"
 
@@ -14,7 +15,6 @@
 #include <QSignalBlocker>
 #include <QRegularExpression>
 #include <QComboBox>
-#include <QInputDialog>
 #include <QFileDialog>
 #include <QSettings>
 #include <QLocale>
@@ -541,9 +541,14 @@ QuickLookDialog::QuickLookDialog(QWidget* parent) : QDialog(parent) {
     connect(clip_combo_, &QComboBox::currentIndexChanged, this, [this](int) { applyClip(); });
     connect(btn_save_clip_, &QPushButton::clicked, this, [this]() {
         bool ok = false;
-        const QString range = QInputDialog::getText(this, QStringLiteral("Save clip"),
-                                                    QStringLiteral("Clip name and frames, e.g.  walk 0-5  (frames count from 0):"),
-                                                    QLineEdit::Normal, QStringLiteral("idle 0-3"), &ok);
+        PromptSpec spec;
+        spec.title = QStringLiteral("Save clip");
+        spec.headline = QStringLiteral("Save an animation clip");
+        spec.hint = QStringLiteral("Type a name and a frame range. Frames count from 0, so “walk 0-5” is the first six frames.");
+        spec.initial = QStringLiteral("idle 0-3");
+        spec.ok_text = QStringLiteral("Save clip");
+        spec.icon = QStringLiteral("play");
+        const QString range = PromptDialog::ask(this, spec, &ok);
         if (!ok) return;
         const QRegularExpression re(QStringLiteral("^\\s*(\\S+)\\s+(\\d+)\\s*-\\s*(\\d+)\\s*$"));
         const auto m = re.match(range);

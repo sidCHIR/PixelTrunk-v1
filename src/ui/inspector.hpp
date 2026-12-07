@@ -84,6 +84,7 @@ signals:
     void removeTagRequested(const std::vector<iao::AssetId>& ids, const std::string& tag);
     void assignCollectionRequested(const std::vector<iao::AssetId>& ids, const std::string& collection_id);
     void removeCollectionRequested(const std::vector<iao::AssetId>& ids, const std::string& collection_id);
+    void newCollectionForSelectionRequested(const std::vector<iao::AssetId>& ids);
 
     void copyPathRequested(const std::wstring& path);
     void copyAssetsRequested();
@@ -164,8 +165,7 @@ private:
 
     QWidget* cols_host_ = nullptr;
     FlowLayout* cols_flow_ = nullptr;
-    QComboBox* col_combo_ = nullptr;
-    QPushButton* btn_assign_col_ = nullptr;
+    QPushButton* btn_add_col_ = nullptr;  // "+ Add to collection": a menu of collections (checked = already in) and "New collection…"
 };
 
 }  // namespace iao::ui

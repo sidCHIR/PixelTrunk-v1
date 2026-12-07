@@ -1,4 +1,5 @@
 #include "ui/release_dialogs.hpp"
+#include "ui/prompt_dialogs.hpp"
 #include "platform/windows_platform.hpp"
 
 #include <QCheckBox>
@@ -9,7 +10,6 @@
 #include <QFormLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
-#include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
@@ -108,7 +108,15 @@ VersionHistoryDialog::VersionHistoryDialog(std::wstring asset, VersionStore& sto
     connect(zoom_, &QSpinBox::valueChanged, this, [this](int) { showDiff(); });
     connect(save, &QPushButton::clicked, this, [this]() {
         bool ok = false;
-        const QString label = QInputDialog::getText(this, QStringLiteral("Save version"), QStringLiteral("Label (optional):"), QLineEdit::Normal, {}, &ok);
+        PromptSpec spec;
+        spec.title = QStringLiteral("Save version");
+        spec.headline = QStringLiteral("Save a version of this asset");
+        spec.hint = QStringLiteral("A copy is kept so you can compare or roll back later. The label is optional.");
+        spec.placeholder = QStringLiteral("e.g. before recolour");
+        spec.ok_text = QStringLiteral("Save version");
+        spec.icon = QStringLiteral("check");
+        spec.allow_empty = true;
+        const QString label = PromptDialog::ask(this, spec, &ok);
         if (!ok) return;
         std::string err;
         if (!store_.save(asset_, label.toStdString(), &err)) info_->setText(QString::fromStdString(err));

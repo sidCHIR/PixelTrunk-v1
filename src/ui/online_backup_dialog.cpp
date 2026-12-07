@@ -1,4 +1,6 @@
 #include "ui/online_backup_dialog.hpp"
+#include "ui/prompt_dialogs.hpp"
+#include "ui/dialogs.hpp"
 
 #include "core/types.hpp"
 
@@ -13,6 +15,8 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QThread>
+#include <QTimer>
+#include <QResizeEvent>
 #include <QUrl>
 #include <QVBoxLayout>
 #include "ui/icons.hpp"
@@ -27,6 +31,10 @@
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QTreeWidget>
+#include <QStackedWidget>
+#include <QToolButton>
+#include <QKeySequence>
+#include <QFontMetrics>
 
 namespace iao::ui {
 
@@ -301,7 +309,7 @@ void OnlineBackupDialog::setUp(DriveProvider p) {
     const std::wstring data_dir = QFileInfo(QString::fromStdWString(tokens_file_)).absolutePath().toStdWString();
     std::string err;
     if (!saveDriveAppConfig(QDir::toNativeSeparators(QString::fromStdWString(data_dir)).toStdWString(), p, dlg.clientId(), dlg.clientSecret(), &err)) {
-        QMessageBox::warning(this, QStringLiteral("Online drives"), QString::fromStdString(err));
+        NoticeDialog::showNotice(this, QStringLiteral("Online drives"), QString::fromStdString(err), activeTokens());
         return;
     }
     configs_[p].client_id = dlg.clientId();
@@ -374,7 +382,7 @@ void OnlineBackupDialog::signIn(DriveProvider p) {
                 std::string serr;
                 saveDriveTokens(self->tokens_file_, self->tokens_, &serr);
             } else {
-                QMessageBox::warning(self, QStringLiteral("Sign-in"), QString::fromStdString(err));
+                NoticeDialog::showNotice(self, QStringLiteral("Sign-in"), QString::fromStdString(err), activeTokens());
             }
             self->refresh();
         }, Qt::QueuedConnection);
@@ -390,30 +398,109 @@ CloudBrowserDialog::CloudBrowserDialog(std::map<DriveProvider, DriveAppConfig> c
                                        QWidget* parent)
     : QDialog(parent), configs_(std::move(configs)), tokens_file_(std::move(tokens_file)), theme_(theme) {
     setWindowTitle(QStringLiteral("Browse Online Drive"));
-    resize(760, 540);
+    setMinimumSize(640, 460);
+    resize(780, 560);
     auto* root = new QVBoxLayout(this);
+    root->setSpacing(12);
+
+    // Row 1: which drive, and the drives manager.
     auto* top = new QHBoxLayout();
+    top->setSpacing(8);
     provider_ = new QComboBox(this);
     provider_->setAccessibleName(QStringLiteral("Online drive"));
+    provider_->setMinimumWidth(280);
+    provider_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    provider_->setMinimumContentsLength(28);
     top->addWidget(provider_);
-    up_ = new QPushButton(renderIcon(QStringLiteral("arrow_up"), 14, theme_.text_secondary), QStringLiteral("Up"), this);
-    top->addWidget(up_);
-    path_ = new QLabel(this);
-    path_->setProperty("role", QStringLiteral("secondary"));
-    top->addWidget(path_, 1);
+    top->addStretch(1);
     signin_ = new QPushButton(renderIcon(QStringLiteral("cloud"), 14, theme_.text_secondary), QStringLiteral("Drives…"), this);
+    signin_->setToolTip(QStringLiteral("Connect or disconnect Google Drive and Dropbox"));
     auto* signin = signin_;
     top->addWidget(signin);
     root->addLayout(top);
-    list_ = new QTreeWidget(this);
+
+    // Row 2: Up + the path. The path never widens the window: segments fold into "…" when they don't fit.
+    crumbs_ = new QFrame(this);
+    crumbs_->setObjectName(QStringLiteral("Crumbs"));
+    crumbs_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    crumbs_->setFixedHeight(38);
+    auto* cl = new QHBoxLayout(crumbs_);
+    cl->setContentsMargins(4, 3, 8, 3);
+    cl->setSpacing(2);
+    up_ = new QToolButton(crumbs_);
+    up_->setObjectName(QStringLiteral("Crumb"));
+    up_->setIcon(renderIcon(QStringLiteral("arrow_up"), 14, theme_.text_secondary));
+    up_->setIconSize(QSize(14, 14));
+    up_->setToolTip(QStringLiteral("Up one folder (Backspace)"));
+    up_->setAccessibleName(QStringLiteral("Up one folder"));
+    up_->setShortcut(QKeySequence(Qt::Key_Backspace));
+    up_->setCursor(Qt::PointingHandCursor);
+    cl->addWidget(up_);
+    auto* divider = new QFrame(crumbs_);
+    divider->setFixedSize(1, 18);
+    divider->setStyleSheet(QStringLiteral("background-color: %1;").arg(theme_.border_subtle));
+    cl->addSpacing(4);
+    cl->addWidget(divider);
+    cl->addSpacing(4);
+    crumbs_row_ = new QHBoxLayout();
+    crumbs_row_->setSpacing(0);
+    cl->addLayout(crumbs_row_, 1);
+    root->addWidget(crumbs_);
+    crumbs_->installEventFilter(this);
+
+    // Body: the file list, or a centred state (loading / empty folder / error) in its place.
+    body_ = new QStackedWidget(this);
+    list_ = new QTreeWidget(body_);
     list_->setHeaderLabels({QStringLiteral("Name"), QStringLiteral("Size"), QStringLiteral("Modified")});
     list_->setRootIsDecorated(false);
     list_->setSelectionMode(QAbstractItemView::ExtendedSelection);
     list_->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    list_->header()->setSectionResizeMode(1, QHeaderView::Fixed);
+    list_->header()->setSectionResizeMode(2, QHeaderView::Fixed);
+    list_->header()->resizeSection(1, 96);
+    list_->header()->resizeSection(2, 120);
+    list_->header()->setStretchLastSection(false);
+    list_->setTextElideMode(Qt::ElideMiddle);
+    list_->setUniformRowHeights(true);
+    list_->setIconSize(QSize(16, 16));
     list_->setAccessibleName(QStringLiteral("Files"));
     list_->setProperty("boxed", true);
-    root->addWidget(list_, 1);
-    // Empty state shown instead of the list until a drive is connected.
+    body_->addWidget(list_);
+    state_ = new QFrame(body_);
+    state_->setObjectName(QStringLiteral("Card"));
+    {
+        auto* sl = new QVBoxLayout(state_);
+        sl->setContentsMargins(40, 30, 40, 30);
+        sl->setSpacing(8);
+        sl->addStretch(1);
+        state_icon_ = new QLabel(state_);
+        state_icon_->setAlignment(Qt::AlignCenter);
+        state_title_ = new QLabel(state_);
+        state_title_->setObjectName(QStringLiteral("PromptHeadline"));
+        state_title_->setAlignment(Qt::AlignCenter);
+        state_text_ = new QLabel(state_);
+        state_text_->setProperty("role", QStringLiteral("secondary"));
+        state_text_->setAlignment(Qt::AlignCenter);
+        state_text_->setWordWrap(true);
+        state_text_->setFixedWidth(420);  // fixed so the wrapped height is computed correctly
+        state_text_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        retry_ = new QPushButton(QStringLiteral("Try again"), state_);
+        retry_->setMinimumWidth(120);
+        sl->addWidget(state_icon_);
+        sl->addWidget(state_title_);
+        auto* tr = new QHBoxLayout();
+        tr->addStretch(1);
+        tr->addWidget(state_text_);
+        tr->addStretch(1);
+        sl->addLayout(tr);
+        sl->addSpacing(6);
+        sl->addWidget(retry_, 0, Qt::AlignCenter);
+        sl->addStretch(1);
+    }
+    body_->addWidget(state_);
+    root->addWidget(body_, 1);
+
+    // Empty state shown instead of everything above until a drive is connected.
     empty_ = new QFrame(this);
     empty_->setObjectName(QStringLiteral("Card"));
     {
@@ -447,18 +534,20 @@ CloudBrowserDialog::CloudBrowserDialog(std::map<DriveProvider, DriveAppConfig> c
         el->addWidget(go, 0, Qt::AlignCenter);
         el->addStretch(1);
     }
-    root->insertWidget(root->indexOf(list_), empty_, 1);
+    root->insertWidget(root->indexOf(body_), empty_, 1);
     empty_->setVisible(false);
+
+    // Footer: one quiet line of help on the left, actions on the right.
+    auto* btns = new QHBoxLayout();
+    btns->setSpacing(8);
     status_ = new QLabel(this);
     status_->setProperty("role", QStringLiteral("muted"));
-    status_->setWordWrap(true);
-    root->addWidget(status_);
-    auto* btns = new QHBoxLayout();
+    status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    btns->addWidget(status_, 1);
     restore_ = new QPushButton(QStringLiteral("Restore This Backup…"), this);
     restore_->setToolTip(QStringLiteral("This folder is a PixelTrunk backup (it has manifest.json): download it and restore the project"));
     restore_->setVisible(false);
     btns->addWidget(restore_);
-    btns->addStretch(1);
     auto* close = new QPushButton(QStringLiteral("Close"), this);
     import_ = new QPushButton(QStringLiteral("Download into Workspace"), this);
     import_->setProperty("variant", QStringLiteral("primary"));
@@ -468,16 +557,14 @@ CloudBrowserDialog::CloudBrowserDialog(std::map<DriveProvider, DriveAppConfig> c
     root->addLayout(btns);
 
     connect(close, &QPushButton::clicked, this, &QDialog::reject);
+    connect(retry_, &QPushButton::clicked, this, [this]() { load(); });
     connect(provider_, &QComboBox::currentIndexChanged, this, [this](int) {
         stack_.clear();
         stack_.push_back({QString(), QStringLiteral("My files")});
         load();
     });
-    connect(up_, &QPushButton::clicked, this, [this]() {
-        if (stack_.size() > 1) {
-            stack_.pop_back();
-            load();
-        }
+    connect(up_, &QToolButton::clicked, this, [this]() {
+        if (stack_.size() > 1) openLevel(stack_.size() - 2);
     });
     connect(list_, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem* it, int) {
         const int i = it->data(0, Qt::UserRole).toInt();
@@ -485,7 +572,11 @@ CloudBrowserDialog::CloudBrowserDialog(std::map<DriveProvider, DriveAppConfig> c
         stack_.push_back({entries_[static_cast<std::size_t>(i)].id, entries_[static_cast<std::size_t>(i)].name});
         load();
     });
-    connect(list_, &QTreeWidget::itemSelectionChanged, this, [this]() { import_->setEnabled(!list_->selectedItems().isEmpty()); });
+    connect(list_, &QTreeWidget::itemSelectionChanged, this, [this]() {
+        const int n = static_cast<int>(list_->selectedItems().size());
+        import_->setEnabled(n > 0);
+        import_->setText(n > 1 ? QStringLiteral("Download %1 items").arg(n) : QStringLiteral("Download into Workspace"));
+    });
     connect(import_, &QPushButton::clicked, this, [this]() {
         chosen_.clear();
         for (auto* it : list_->selectedItems()) {
@@ -508,6 +599,127 @@ CloudBrowserDialog::CloudBrowserDialog(std::map<DriveProvider, DriveAppConfig> c
         reloadProviders();
     });
     reloadProviders();
+    QTimer::singleShot(0, list_, [l = list_]() { l->setFocus(); });
+}
+
+bool CloudBrowserDialog::eventFilter(QObject* obj, QEvent* e) {
+    // Re-fit the path whenever its bar changes width (window resize, first layout after showing).
+    if (obj == crumbs_ && e->type() == QEvent::Resize) {
+        const auto* re = static_cast<QResizeEvent*>(e);
+        if (re->size().width() != re->oldSize().width()) QTimer::singleShot(0, this, [this]() { rebuildCrumbs(); });
+    }
+    return QDialog::eventFilter(obj, e);
+}
+
+void CloudBrowserDialog::openFolderChain(std::vector<std::pair<QString, QString>> chain) {
+    if (chain.empty() || provider_->count() == 0) return;
+    stack_ = std::move(chain);
+    load();
+}
+
+void CloudBrowserDialog::openLevel(std::size_t depth) {
+    if (depth >= stack_.size()) return;
+    stack_.resize(depth + 1);
+    load();
+}
+
+void CloudBrowserDialog::rebuildCrumbs() {
+    while (QLayoutItem* it = crumbs_row_->takeAt(0)) {
+        if (QWidget* w = it->widget()) {
+            w->hide();  // deleteLater runs on the next loop pass; don't leave the old path painted under the new one
+            w->deleteLater();
+        }
+        delete it;
+    }
+    if (stack_.empty()) return;
+    const QFontMetrics fm(font());
+    const int n = static_cast<int>(stack_.size());
+    // Room for the path: the frame minus Up, the divider and margins.
+    const int room = std::max(120, crumbs_->width() - 64);
+    constexpr int kPad = 16, kSep = 16, kMore = 34, kLastMax = 280, kMidMax = 150;
+    auto seg = [&](int i) {
+        const int w = fm.horizontalAdvance(stack_[static_cast<std::size_t>(i)].second) + kPad;
+        if (i == 0) return w + 20;  // root: never elided, plus its icon
+        return i == n - 1 ? std::min(w, kLastMax) : std::min(w, kMidMax);
+    };
+    // Always show the first and the last; then as many of the deepest ones as fit; the rest fold into "…".
+    std::vector<bool> shown(static_cast<std::size_t>(n), false);
+    shown[0] = true;
+    shown[static_cast<std::size_t>(n - 1)] = true;
+    int used = seg(0) + (n > 1 ? kSep + seg(n - 1) : 0);
+    bool folded = false;
+    for (int i = n - 2; i >= 1; --i) {
+        const int need = seg(i) + kSep + (i > 1 ? kMore + kSep : 0);
+        if (!folded && used + need <= room) {
+            shown[static_cast<std::size_t>(i)] = true;
+            used += seg(i) + kSep;
+        } else {
+            folded = true;
+        }
+    }
+    auto addSep = [this]() {
+        auto* sep = new QLabel(QStringLiteral("›"), crumbs_);
+        sep->setObjectName(QStringLiteral("CrumbSep"));
+        crumbs_row_->addWidget(sep);
+    };
+    bool more_added = false;
+    for (int i = 0; i < n; ++i) {
+        if (!shown[static_cast<std::size_t>(i)]) {
+            if (more_added) continue;
+            more_added = true;
+            addSep();
+            auto* more = new QToolButton(crumbs_);
+            more->setObjectName(QStringLiteral("Crumb"));
+            more->setText(QStringLiteral("…"));
+            more->setToolTip(QStringLiteral("Folders in between"));
+            more->setPopupMode(QToolButton::InstantPopup);
+            more->setCursor(Qt::PointingHandCursor);
+            auto* menu = new QMenu(more);
+            for (int j = 1; j < n - 1; ++j) {
+                if (shown[static_cast<std::size_t>(j)]) continue;
+                menu->addAction(renderIcon(QStringLiteral("folder"), 14, theme_.accent), stack_[static_cast<std::size_t>(j)].second, this,
+                                [this, j]() { openLevel(static_cast<std::size_t>(j)); });
+            }
+            more->setMenu(menu);
+            crumbs_row_->addWidget(more);
+            continue;
+        }
+        if (i > 0) addSep();
+        auto* b = new QToolButton(crumbs_);
+        b->setObjectName(QStringLiteral("Crumb"));
+        const QString& name = stack_[static_cast<std::size_t>(i)].second;
+        b->setText(i == 0 ? name : fm.elidedText(name, Qt::ElideMiddle, seg(i) - kPad));
+        if (b->text() != name) b->setToolTip(name);
+        b->setCursor(Qt::PointingHandCursor);
+        if (i == n - 1) {
+            b->setProperty("current", true);
+            b->setEnabled(true);
+        } else {
+            connect(b, &QToolButton::clicked, this, [this, i]() { openLevel(static_cast<std::size_t>(i)); });
+        }
+        if (i == 0) {
+            b->setIcon(renderIcon(QStringLiteral("cloud"), 14, theme_.text_secondary));
+            b->setIconSize(QSize(14, 14));
+            b->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        }
+        crumbs_row_->addWidget(b);
+    }
+    crumbs_row_->addStretch(1);
+}
+
+void CloudBrowserDialog::showState(BodyState s, const QString& title, const QString& text) {
+    if (s == BodyState::List) {
+        body_->setCurrentWidget(list_);
+        return;
+    }
+    const QString icon = s == BodyState::Error ? QStringLiteral("warning") : s == BodyState::Empty ? QStringLiteral("folder") : QStringLiteral("cloud");
+    const QString colour = s == BodyState::Error ? theme_.danger : s == BodyState::Empty ? theme_.text_muted : theme_.accent;
+    state_icon_->setPixmap(renderIconPixmap(icon, 34, colour));
+    state_title_->setText(title);
+    state_text_->setText(text);
+    state_text_->setVisible(!text.isEmpty());
+    retry_->setVisible(s == BodyState::Error);
+    body_->setCurrentWidget(state_);
 }
 
 void CloudBrowserDialog::reloadProviders() {
@@ -517,24 +729,24 @@ void CloudBrowserDialog::reloadProviders() {
     provider_->clear();
     for (DriveProvider p : {DriveProvider::GoogleDrive, DriveProvider::Dropbox, DriveProvider::OneDrive}) {
         if (!configs_.contains(p) || !configs_.at(p).configured() || !tokens_.contains(p) || !tokens_.at(p).valid()) continue;
-        provider_->addItem(QStringLiteral("%1 · %2").arg(QString::fromLatin1(driveProviderName(p)), tokens_.at(p).account), static_cast<int>(p));
+        provider_->addItem(renderIcon(QStringLiteral("cloud"), 14, theme_.accent),
+                           QStringLiteral("%1 · %2").arg(QString::fromLatin1(driveProviderName(p)), tokens_.at(p).account), static_cast<int>(p));
     }
     stack_.clear();
     stack_.push_back({QString(), QStringLiteral("My files")});
-    provider_->setVisible(provider_->count() > 0);
-    up_->setVisible(provider_->count() > 0);
-    empty_->setVisible(provider_->count() == 0);
-    signin_->setVisible(provider_->count() > 0);
-    import_->setVisible(provider_->count() > 0);
-    list_->setVisible(provider_->count() > 0);
-    path_->setVisible(provider_->count() > 0);
-    if (provider_->count() == 0) {
+    const bool any = provider_->count() > 0;
+    provider_->setVisible(any);
+    crumbs_->setVisible(any);
+    body_->setVisible(any);
+    empty_->setVisible(!any);
+    signin_->setVisible(any);
+    import_->setVisible(any);
+    status_->setVisible(any);
+    if (!any) {
         list_->clear();
         entries_.clear();
         status_->clear();
-        path_->clear();
-        provider_->setVisible(false);
-        up_->setVisible(false);
+        restore_->setVisible(false);
         return;
     }
     load();
@@ -543,15 +755,15 @@ void CloudBrowserDialog::reloadProviders() {
 void CloudBrowserDialog::load() {
     if (provider_->currentIndex() < 0) return;
     const DriveProvider p = static_cast<DriveProvider>(provider_->currentData().toInt());
-    QStringList crumbs;
-    for (const auto& [id, name] : stack_) crumbs << name;
-    path_->setText(crumbs.join(QStringLiteral(" › ")));
+    rebuildCrumbs();
     up_->setEnabled(stack_.size() > 1);
     list_->clear();
     entries_.clear();
     restore_->setVisible(false);
     import_->setEnabled(false);
-    status_->setText(QStringLiteral("Loading…"));
+    import_->setText(QStringLiteral("Download into Workspace"));
+    status_->clear();
+    showState(BodyState::Loading, QStringLiteral("Loading %1…").arg(stack_.back().second), QString());
     const quint64 ticket = ++ticket_;
     const DriveAppConfig cfg = configs_.at(p);
     DriveToken token = tokens_.at(p);
@@ -570,25 +782,41 @@ void CloudBrowserDialog::load() {
             if (!self || ticket != self->ticket_) return;
             self->tokens_[p] = token;
             if (!entries) {
-                self->status_->setText(QString::fromStdString(err));
+                self->showState(BodyState::Error, QStringLiteral("Couldn't open this folder"), QString::fromStdString(err));
                 return;
             }
             self->entries_ = *entries;
             bool backup = false;
+            int folders = 0;
             for (std::size_t i = 0; i < self->entries_.size(); ++i) {
                 const auto& e = self->entries_[i];
                 auto* it = new QTreeWidgetItem(self->list_);
                 it->setText(0, e.name);
-                if (e.is_folder) it->setIcon(0, renderIcon(QStringLiteral("folder"), 16, self->theme_.accent));
-                it->setText(1, e.is_folder ? QString() : QString::fromStdString(formatByteSize(e.size)));
+                it->setToolTip(0, e.name);
+                it->setIcon(0, e.is_folder ? renderIcon(QStringLiteral("folder"), 16, self->theme_.accent)
+                                           : renderIcon(QStringLiteral("grid"), 16, self->theme_.icon_muted));
+                it->setText(1, e.is_folder ? QStringLiteral("—") : QString::fromStdString(formatByteSize(e.size)));
+                it->setTextAlignment(1, Qt::AlignRight | Qt::AlignVCenter);
                 it->setText(2, e.modified.left(10));
+                it->setForeground(1, QColor(self->theme_.text_secondary));
+                it->setForeground(2, QColor(self->theme_.text_secondary));
                 it->setData(0, Qt::UserRole, static_cast<int>(i));
+                folders += e.is_folder ? 1 : 0;
                 backup = backup || (!e.is_folder && e.name == QLatin1String("manifest.json"));
             }
             self->restore_->setVisible(backup);
-            self->status_->setText(self->entries_.empty() ? QStringLiteral("This folder is empty.")
-                                                          : QStringLiteral("%1 item(s). Double-click a folder to open it; select files or folders "
-                                                                           "to download them into the Workspace.").arg(self->entries_.size()));
+            if (self->entries_.empty()) {
+                self->showState(BodyState::Empty, QStringLiteral("This folder is empty"),
+                                self->stack_.size() > 1 ? QStringLiteral("Go back with Up, or pick another folder in the path above.") : QString());
+                return;
+            }
+            self->showState(BodyState::List);
+            const int files = static_cast<int>(self->entries_.size()) - folders;
+            QStringList parts;
+            if (folders) parts << QStringLiteral("%1 folder%2").arg(folders).arg(folders == 1 ? "" : "s");
+            if (files) parts << QStringLiteral("%1 file%2").arg(files).arg(files == 1 ? "" : "s");
+            self->status_->setText(parts.join(QStringLiteral(" · ")) +
+                                   (backup ? QStringLiteral("  ·  PixelTrunk backup") : QStringLiteral("  ·  Double-click a folder to open it")));
         }, Qt::QueuedConnection);
     });
     connect(t, &QThread::finished, t, &QObject::deleteLater);

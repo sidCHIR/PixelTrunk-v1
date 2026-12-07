@@ -1,4 +1,5 @@
 #include "ui/smart_search_ui.hpp"
+#include "ui/dialogs.hpp"
 
 #include "core/thumbnail_pipeline.hpp"
 #include "platform/windows_platform.hpp"
@@ -22,7 +23,7 @@
 #include <QNetworkReply>
 #include <QPointer>
 #include <QProgressBar>
-#include <QProgressDialog>
+#include "ui/prompt_dialogs.hpp"
 #include <QPushButton>
 #include <QThread>
 #include <QThreadPool>
@@ -154,12 +155,11 @@ RelevanceReport SmartSearchController::benchmark(const std::unordered_map<std::w
 void SmartSearchController::downloadModel(QWidget* parent) {
     const auto downloads = clipDownloads(data_dir_);
     auto* nam = new QNetworkAccessManager(this);
-    auto* dlg = new QProgressDialog(QStringLiteral("Downloading the smart search model…"), QStringLiteral("Cancel"), 0, 1000, parent);
-    dlg->setWindowTitle(QStringLiteral("Smart search"));
-    dlg->setWindowModality(Qt::WindowModal);
-    dlg->setMinimumDuration(0);
-    dlg->setAutoClose(false);
-    dlg->setAutoReset(false);
+    auto* dlg = new TaskProgressDialog(QStringLiteral("Smart search"), QStringLiteral("search"), QStringLiteral("Downloading the smart search model"),
+                                       activeTokens(), parent);
+    dlg->setStep(QStringLiteral("A one-time download; searching stays fully offline afterwards"));
+    dlg->setBusy(QStringLiteral("Connecting…"));
+    dlg->show();
     qint64 total = 0;
     for (const auto& d : downloads) total += d.approx_bytes;
     auto index = std::make_shared<std::size_t>(0);
@@ -179,7 +179,7 @@ void SmartSearchController::downloadModel(QWidget* parent) {
         QDir().mkpath(QFileInfo(target).absolutePath());
         auto* file = new QFile(target + QStringLiteral(".part"), dlg);
         if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            QMessageBox::warning(dlg->parentWidget(), QStringLiteral("Smart search"), QStringLiteral("Can't write %1.").arg(file->fileName()));
+            NoticeDialog::showNotice(dlg->parentWidget(), QStringLiteral("Smart search"), QStringLiteral("Can't write %1.").arg(file->fileName()), activeTokens());
             dlg->deleteLater();
             return;
         }
@@ -187,12 +187,11 @@ void SmartSearchController::downloadModel(QWidget* parent) {
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
         req.setHeader(QNetworkRequest::UserAgentHeader, QByteArray("PixelTrunk"));
         QNetworkReply* reply = nam->get(req);
-        QObject::connect(dlg, &QProgressDialog::canceled, reply, &QNetworkReply::abort);
+        QObject::connect(dlg, &TaskProgressDialog::canceled, reply, &QNetworkReply::abort);
         QObject::connect(reply, &QNetworkReply::readyRead, dlg, [reply, file]() { file->write(reply->readAll()); });
         QObject::connect(reply, &QNetworkReply::downloadProgress, dlg, [dlg, done_before, total](qint64 got, qint64) {
             const qint64 all = *done_before + got;
-            dlg->setValue(static_cast<int>(std::min<qint64>(999, all * 1000 / std::max<qint64>(1, total))));
-            dlg->setLabelText(QStringLiteral("Downloading the smart search model… %1 MB").arg(all / 1'000'000));
+            dlg->setBytes(static_cast<std::uint64_t>(std::min(all, total - 1)), static_cast<std::uint64_t>(std::max<qint64>(1, total)));
         });
         QObject::connect(reply, &QNetworkReply::finished, dlg, [self, reply, file, target, dlg, index, done_before, next]() {
             file->write(reply->readAll());
@@ -204,9 +203,9 @@ void SmartSearchController::downloadModel(QWidget* parent) {
             if (!ok) {
                 QFile::remove(file->fileName());
                 if (!dlg->wasCanceled())
-                    QMessageBox::warning(dlg->parentWidget(), QStringLiteral("Smart search"),
+                    NoticeDialog::showNotice(dlg->parentWidget(), QStringLiteral("Smart search"),
                                          QStringLiteral("The download didn't finish: %1\n\nYou can also put the two .onnx files in a folder and use "
-                                                        "“Use Model Files…”.").arg(why));
+                                                        "“Use Model Files…”.").arg(why), activeTokens());
                 dlg->deleteLater();
                 return;
             }
@@ -233,7 +232,7 @@ void SmartSearchController::installFromFolder(QWidget* parent) {
         ok = ok && QFile::copy(src, QString::fromStdWString(target));
     }
     if (!ok) {
-        QMessageBox::warning(parent, QStringLiteral("Smart search"), QStringLiteral("That folder doesn't have both model files."));
+        NoticeDialog::showNotice(parent, QStringLiteral("Smart search"), QStringLiteral("That folder doesn't have both model files."), activeTokens());
         return;
     }
     encoder_.reset();

@@ -8,10 +8,13 @@
 #include "ui/floating_browser.hpp"
 #include "ui/icons.hpp"
 #include "ui/online_backup_dialog.hpp"
+#include "ui/prompt_dialogs.hpp"
+#include "ui/inspector.hpp"
 #include "ui/theme.hpp"
 
 #include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QMainWindow>
 #include <QMessageBox>
 #include <QPainter>
@@ -89,6 +92,60 @@ int main(int argc, char** argv) {
         CloudBrowserDialog d(loadDriveAppConfigs(data), data + platform::nat(L"\\none.bin"), tk, &host);
         d.resize(760, 520);
         shoot(&d, mode + QStringLiteral("_cloud_browser_empty"), tk);
+    }
+    {
+        TaskProgressDialog d(QStringLiteral("Online backup"), QStringLiteral("cloud"), QStringLiteral("Backing up “Slime Quest” to Google Drive"), tk, &host);
+        d.setStep(QStringLiteral("Preparing the backup"));
+        d.setBusy(QStringLiteral("Packing the manifest, metadata and files…"));
+        shoot(&d, mode + QStringLiteral("_progress_busy"), tk);
+    }
+    {
+        TaskProgressDialog d(QStringLiteral("Online backup"), QStringLiteral("cloud"), QStringLiteral("Backing up “Slime Quest” to Google Drive"), tk, &host);
+        d.setStep(QStringLiteral("Uploading ss_003_very_long_screenshot_name_from_the_level_editor_build_42_final.png"));
+        d.setBytes(31'654'000, 82'970'000);
+        shoot(&d, mode + QStringLiteral("_progress_upload"), tk);
+        d.reject();
+        shoot(&d, mode + QStringLiteral("_progress_cancelling"), tk);
+    }
+    {
+        PromptSpec spec;
+        spec.title = QStringLiteral("New collection");
+        spec.headline = QStringLiteral("Name the new collection");
+        spec.hint = QStringLiteral("Collections group assets from any folder without moving them, like a playlist.");
+        spec.placeholder = QStringLiteral("e.g. Level 1 props");
+        spec.ok_text = QStringLiteral("Create");
+        spec.icon = QStringLiteral("collection");
+        PromptDialog d(spec, tk, &host);
+        shoot(&d, mode + QStringLiteral("_prompt_collection"), tk);
+    }
+    {
+        PromptSpec spec;
+        spec.title = QStringLiteral("Pack update");
+        spec.headline = QStringLiteral("Which Source pack has a new version?");
+        spec.hint = QStringLiteral("Next you'll pick the folder of the new version; PixelTrunk then shows what changed.");
+        spec.choices = {QStringLiteral("C:/Packs/Tiny Dungeon"), QStringLiteral("C:/Packs/Kenney UI")};
+        spec.ok_text = QStringLiteral("Continue");
+        spec.icon = QStringLiteral("source_folder");
+        PromptDialog d(spec, tk, &host);
+        shoot(&d, mode + QStringLiteral("_prompt_choice"), tk);
+    }
+    {
+        auto g = cfgs;
+        g[DriveProvider::GoogleDrive].client_id = QStringLiteral("gid");
+        saveDriveTokens(tokens_file, {{DriveProvider::GoogleDrive, t}});
+        QFile f(QString::fromStdWString(data) + QStringLiteral("/cloud_apps.json"));
+        f.open(QIODevice::WriteOnly);
+        f.write(R"({"google":{"client_id":"gid","client_secret":"s"}})");
+        f.close();
+        CloudBrowserDialog d(g, tokens_file, tk, &host);
+        d.resize(780, 560);
+        d.openFolderChain({{QString(), QStringLiteral("My files")}, {QStringLiteral("a"), QStringLiteral("PixelTrunk Backups")},
+                           {QStringLiteral("b"), QStringLiteral("Hey")}, {QStringLiteral("c"), QStringLiteral("2026-12-07_113009")},
+                           {QStringLiteral("d"), QStringLiteral("Workspace")}, {QStringLiteral("e"), QStringLiteral("Characters and enemies for the snow level")},
+                           {QStringLiteral("f"), QStringLiteral("animations_final_v3_really_final_export_from_aseprite")}});
+        d.show();
+        settle(1500);
+        shoot(&d, mode + QStringLiteral("_cloud_browser_deep"), tk);
     }
     {
         ExportDialog d(12, QDir::tempPath(), QStringLiteral("Slime Quest"), tk, &host);

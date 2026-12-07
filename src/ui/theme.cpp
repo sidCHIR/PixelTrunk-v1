@@ -1010,6 +1010,80 @@ QString buildStylesheet(const ThemeTokens& t) {
         font-weight: 600;
         color: {{text_primary}};
     }
+    /* ---------- prompts and progress (prompt_dialogs.cpp) ---------- */
+    QLabel#PromptHeadline {
+        font-size: 15px;
+        font-weight: 600;
+        color: {{text_primary}};
+    }
+    QLabel#ProgressPercent {
+        font-family: {{mono_stack}};
+        font-size: 12px;
+        font-weight: 600;
+        color: {{accent}};
+    }
+    QProgressBar[slim="true"] {
+        min-height: 8px;
+        max-height: 8px;
+        border: none;
+        border-radius: 4px;
+        background-color: {{bg_input}};
+    }
+    QProgressBar[slim="true"]::chunk {
+        border-radius: 4px;
+        background-color: {{accent}};
+    }
+    /* "+ Add to collection" style: a dashed chip that reads as an action, not as content. */
+    QPushButton[variant="add-chip"] {
+        background-color: transparent;
+        color: {{text_secondary}};
+        border: 1px dashed {{border}};
+        border-radius: 12px;
+        padding: 3px 11px;
+        font-size: 11.5px;
+        font-weight: 500;
+    }
+    QPushButton[variant="add-chip"]:hover {
+        color: {{accent}};
+        border-color: {{accent_border}};
+        background-color: {{accent_soft}};
+    }
+    QPushButton[variant="add-chip"]:disabled {
+        color: {{text_disabled}};
+        border-color: {{border_subtle}};
+    }
+    QPushButton[variant="add-chip"]::menu-indicator {
+        width: 0px;
+    }
+    /* Breadcrumb path in the online-drive browser: clickable segments, current one bright. */
+    QToolButton#Crumb {
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        padding: 3px 6px;
+        color: {{text_secondary}};
+        font-size: 12.5px;
+    }
+    QToolButton#Crumb:hover {
+        background-color: {{bg_button_hover}};
+        color: {{text_primary}};
+    }
+    QToolButton#Crumb[current="true"] {
+        color: {{text_primary}};
+        font-weight: 600;
+    }
+    QToolButton#Crumb::menu-indicator {
+        width: 0px;
+    }
+    QLabel#CrumbSep {
+        color: {{text_muted}};
+        padding: 0px 1px;
+    }
+    QFrame#Crumbs {
+        background-color: {{bg_input}};
+        border: 1px solid {{border_subtle}};
+        border-radius: 10px;
+    }
     QListWidget, QTableWidget, QTreeWidget[boxed="true"], QPlainTextEdit, QTextEdit {
         background-color: {{bg_input}};
         border: 1px solid {{border_subtle}};
