@@ -91,6 +91,7 @@ chmod +x "$dir/install.sh"
 
 cp "$here/LICENSE" "$here/CHANGELOG.md" "$here/docs/privacy.html" "$here/docs/terms.html" "$dir/share/doc/"
 cp "$here/resources/fonts/Silkscreen-OFL.txt" "$dir/share/doc/" 2>/dev/null || true
+[ "$ed" = PRO ] && cp "$here/docs/BLENDER_TO_UNREAL.md" "$here/docs/ONLINE_BACKUP_SETUP.md" "$here/docs/SMART_SEARCH.md" "$dir/share/doc/" 2>/dev/null || true
 cat >"$dir/README.txt" <<EOF
 PixelTrunk $name $ver for Linux (x86_64)
 

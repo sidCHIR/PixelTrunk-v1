@@ -15,6 +15,8 @@
 #include <QShowEvent>
 #include <QVBoxLayout>
 
+#include <algorithm>
+
 namespace iao::ui {
 
 namespace {
@@ -142,6 +144,18 @@ void TaskProgressDialog::setBytes(std::uint64_t done, std::uint64_t total) {
     bar_->setValue(permille);
     meta_->setText(QStringLiteral("%1 of %2").arg(QString::fromStdString(formatByteSize(done)), QString::fromStdString(formatByteSize(total))));
     percent_->setText(QStringLiteral("%1%").arg(permille / 10));
+}
+
+void TaskProgressDialog::setCount(int done, int total, const QString& noun_plural) {
+    if (total <= 0) {
+        setBusy(QString());
+        return;
+    }
+    done = std::clamp(done, 0, total);
+    if (bar_->maximum() != 1000) bar_->setRange(0, 1000);
+    bar_->setValue(done * 1000 / total);
+    meta_->setText(QStringLiteral("%1 of %2 %3").arg(done).arg(total).arg(noun_plural));
+    percent_->setText(QStringLiteral("%1%").arg(done * 100 / total));
 }
 
 void TaskProgressDialog::setBusy(const QString& note) {

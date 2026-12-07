@@ -31,6 +31,7 @@ const char* proFeatureName(ProFeature f) noexcept {
     case ProFeature::EngineSync: return "Engine sync";
     case ProFeature::OnlineBackup: return "Online drives (backup, browse, download and restore)";
     case ProFeature::SmartSearch: return "Smart search (describe it or show a picture)";
+    case ProFeature::BlenderToUnreal: return "Converting Blender files for Unreal Engine";
     }
     return "This feature";
 }

@@ -10,6 +10,7 @@
 #include "ui/smart_search_ui.hpp"
 #include "ui/dialog_chrome.hpp"
 #include "ui/prompt_dialogs.hpp"
+#include "ui/blender_dialogs.hpp"
 #include "ui/drop_forwarder.hpp"
 #include "core/engine_sync.hpp"
 #include "core/edition.hpp"
@@ -2294,6 +2295,20 @@ void MainWindow::actionSendToEngine(const std::wstring& engine_root, const std::
         setStatusMessage(QStringLiteral("Select one or more assets to send to %1.").arg(QString::fromStdString(link->name)));
         return;
     }
+    // Unreal can't import .blend: those go through the Blender conversion (FBX), the rest is copied as usual.
+    if (link->kind == EngineKind::Unreal) {
+        std::vector<std::wstring> blends;
+        std::erase_if(selected, [&blends](const Pick& a) {
+            if (platform::caseFold(std::filesystem::path(a.path).extension().wstring()) != L".blend") return false;
+            blends.push_back(a.path);
+            return true;
+        });
+        if (!blends.empty()) {
+            const std::wstring root = link->project_root;
+            QTimer::singleShot(0, this, [this, blends, root]() { actionConvertBlendForUnreal(blends, root); });
+            if (selected.empty()) return;
+        }
+    }
     std::vector<EngineSendItem> items;
     items.reserve(selected.size());
     for (const auto& a : selected) {
@@ -2330,28 +2345,36 @@ void MainWindow::actionSendToEngine(const std::wstring& engine_root, const std::
         }
     }
 
+    submitEngineSend(*link, std::move(items), std::move(missing_deps), true);
+}
+
+void MainWindow::submitEngineSend(const EngineLink& link_in, std::vector<EngineSendItem> items, std::vector<std::string> missing_deps,
+                                  bool remember_sync, QString lead_message) {
+    const ProjectEntry* p = registry_.active();
+    if (!p || items.empty()) return;
+    const EngineLink link = link_in;
     OperationCoordinator::TaskSpec spec;
     spec.operation_type = "send_to_engine";
     spec.project_id = p->id;
     spec.initial_total_files = static_cast<std::int64_t>(items.size());
     auto refs = std::make_shared<std::vector<std::string>>();
-    spec.work_fn = [l = *link, items, refs](const EngineProgressSink& sink) {
+    spec.work_fn = [l = link, items, refs](const EngineProgressSink& sink) {
         auto r = sendToEngine(l, items, &sink);
         *refs = r.references;
         return r.outcome;
     };
-    spec.on_complete_gui = [this, refs, pid = p->id, missing_deps, engine_root_sent = link->project_root](const OperationOutcome& out) {
+    spec.on_complete_gui = [this, refs, pid = p->id, missing_deps, engine_root_sent = link.project_root, remember_sync, lead_message](const OperationOutcome& out) {
         {
             std::vector<std::pair<std::wstring, std::wstring>> pairs;
             for (const auto& c : out.completed) pairs.emplace_back(c.source, c.target);
-            if (!pairs.empty()) engineSync(pid).remember(engine_root_sent, pairs);
+            if (remember_sync && !pairs.empty()) engineSync(pid).remember(engine_root_sent, pairs);
         }
-        {
+        if (remember_sync) {
             std::vector<std::wstring> sent;
             for (const auto& c : out.completed) sent.push_back(c.source);
             metadata_repo_.recordRecent(pid, RecentKind::Exported, sent);
         }
-        QString msg = QString::fromStdString(out.message);
+        QString msg = lead_message.isEmpty() ? QString::fromStdString(out.message) : lead_message + QLatin1Char(' ') + QString::fromStdString(out.message);
         if (!refs->empty()) {
             QStringList lines;
             for (const auto& r : *refs) lines.push_back(QString::fromStdString(r));
@@ -2469,6 +2492,10 @@ void MainWindow::runTool(const QString& id) {
     };
     const QString default_dir = p ? QString::fromStdWString(p->workspace) : QString();
 
+    if (id == QStringLiteral("blend_unreal")) {
+        actionConvertBlendForUnreal();
+        return;
+    }
     if (id == QStringLiteral("tray_add")) {
         std::unordered_set<std::wstring> have;
         for (const auto& t : tray_paths_) have.insert(platform::caseFold(t));
@@ -4541,6 +4568,14 @@ std::vector<AppCommand> MainWindow::buildCommands() {
     const QString g_exp = QStringLiteral("Export & credits");
     add(g_exp, QStringLiteral("export"), QStringLiteral("Export selection…"), QStringLiteral("Copy the selection to a folder or a .zip, optionally resized."),
         QStringLiteral("Ctrl+Shift+X"), QStringLiteral("zip save"), always, [this]() { actionExport(); });
+    {
+        bool any_blend = false;
+        for (const auto& a : selected) any_blend = any_blend || platform::caseFold(std::filesystem::path(a.path).extension().wstring()) == L".blend";
+        add(g_exp, QStringLiteral("blend_unreal"), pro(QStringLiteral("Convert .blend for Unreal…")),
+            QStringLiteral("Export the selected Blender files as FBX that Unreal imports at the right size, with collision, rigs and textures."), {},
+            QStringLiteral("blender fbx unreal ue5 ue4 convert export"), [any_blend]() { return any_blend; },
+            [this]() { actionConvertBlendForUnreal(); });
+    }
     add(g_exp, QStringLiteral("profiles"), QStringLiteral("Export profiles…"), QStringLiteral("Saved export settings you can reuse with one click."),
         QStringLiteral("Ctrl+Alt+X"), {}, needProject, [this]() { actionExportProfiles(); });
     add(g_exp, QStringLiteral("credits"), sel_n ? QStringLiteral("Export credits for selection…") : QStringLiteral("Export credits…"),
@@ -4790,6 +4825,124 @@ std::wstring MainWindow::sourceRootOf(const std::wstring& path) const {
         }
     }
     return best;
+}
+
+std::wstring MainWindow::relativeFolderInLibrary(const std::wstring& path) const {
+    std::wstring root = sourceRootOf(path);
+    if (root.empty()) {
+        if (const auto snap = asset_index_.snapshot())
+            if (const FolderEntry* w = snap->findFolder(snap->workspace_root_id)) root = w->path;
+    }
+    const std::wstring parent = std::filesystem::path(path).parent_path().wstring();
+    if (root.empty() || !platform::isSubpathOrEqual(parent, root) || parent.size() <= root.size()) return {};
+    std::wstring rel = parent.substr(root.size());
+    while (!rel.empty() && (rel.front() == platform::kSep || rel.front() == L'/')) rel.erase(rel.begin());
+    return rel;
+}
+
+void MainWindow::actionConvertBlendForUnreal(std::vector<std::wstring> blends, const std::wstring& engine_root) {
+    if (!requirePro(ProFeature::BlenderToUnreal)) return;
+    const ProjectEntry* p = registry_.active();
+    if (!p) return;
+    auto isBlend = [](const std::wstring& f) { return platform::caseFold(std::filesystem::path(f).extension().wstring()) == L".blend"; };
+    if (blends.empty())
+        for (const auto& a : grid_panel_->selectedAssets())
+            if (isBlend(a.path)) blends.push_back(a.path);
+    std::erase_if(blends, [&](const std::wstring& f) { return !isBlend(f); });
+    if (blends.empty()) {
+        NoticeDialog::showNotice(this, QStringLiteral("Convert for Unreal"),
+                                 QStringLiteral("Select one or more .blend files first. Type .blend in the search bar to list them."), tokens_);
+        return;
+    }
+    // The project's Unreal links, the requested (or default) one first.
+    std::vector<EngineLink> unreal;
+    for (const auto& l : engine_links_.linksFor(p->id))
+        if (l.kind == EngineKind::Unreal) unreal.push_back(l);
+    std::stable_sort(unreal.begin(), unreal.end(), [&engine_root](const EngineLink& a, const EngineLink& b) {
+        auto rank = [&engine_root](const EngineLink& l) {
+            if (!engine_root.empty() && platform::equalsOrdinalIgnoreCase(l.project_root, engine_root)) return 0;
+            return l.is_default ? 1 : 2;
+        };
+        return rank(a) < rank(b);
+    });
+    const std::wstring exports = (std::filesystem::path(p->workspace) / L"Unreal exports").wstring();
+    BlenderUnrealDialog dlg(static_cast<int>(blends.size()), unreal, exports, tokens_, this);
+    if (dlg.exec() != QDialog::Accepted) return;
+    const BlenderUnrealDialog::Destination dest = dlg.destination();
+    const UnrealFbxOptions opts = dlg.options();
+    const std::wstring exe = dlg.blenderExe();
+    const std::wstring work = data_dir_ + platform::nat(L"\\tmp");
+    const std::wstring staging = data_dir_ + platform::nat(L"\\tmp\\unreal_convert");
+    if (dest.engine) {
+        std::error_code ec;
+        std::filesystem::remove_all(staging, ec);  // the previous batch's files were sent long ago
+    }
+    std::vector<std::wstring> rels;
+    for (const auto& b : blends) rels.push_back(relativeFolderInLibrary(b));
+
+    const int n = static_cast<int>(blends.size());
+    auto* progress = new TaskProgressDialog(QStringLiteral("Convert for Unreal"), QStringLiteral("export"),
+                                            n == 1 ? QStringLiteral("Converting for Unreal Engine") : QStringLiteral("Converting %1 files for Unreal Engine").arg(n),
+                                            tokens_, this);
+    progress->setStep(QStringLiteral("Starting Blender…"));
+    progress->setCount(0, n, QStringLiteral("files"));
+    progress->show();
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    connect(progress, &TaskProgressDialog::canceled, this, [cancel]() { cancel->store(true); });
+    QPointer<MainWindow> self(this);
+    QPointer<TaskProgressDialog> pd(progress);
+    QThread* t = QThread::create([self, pd, cancel, blends, rels, dest, opts, exe, work, staging, n]() {
+        auto results = std::make_shared<std::vector<BlendConversion>>();
+        std::vector<std::string> taken;
+        for (int i = 0; i < n && !cancel->load(); ++i) {
+            const QString name = QString::fromStdWString(std::filesystem::path(blends[static_cast<std::size_t>(i)]).filename().wstring());
+            QMetaObject::invokeMethod(qApp, [pd, name, i, n]() {
+                if (!pd || pd->wasCanceled()) return;
+                pd->setStep(QStringLiteral("Exporting %1 in Blender").arg(name));
+                pd->setCount(i, n, QStringLiteral("files"));
+            }, Qt::QueuedConnection);
+            const std::wstring out_dir = dest.engine ? staging + platform::nat(L"\\") + std::to_wstring(i) : dest.folder;
+            BlendConversion r = convertBlendForUnreal(exe, blends[static_cast<std::size_t>(i)], out_dir, work, opts, taken,
+                                                      [cancel]() { return cancel->load(); });
+            for (const auto& o : r.outputs) taken.push_back(o.name);
+            if (r.cancelled) break;
+            results->push_back(std::move(r));
+        }
+        QMetaObject::invokeMethod(qApp, [self, pd, cancel, results, rels, dest]() {
+            if (pd) pd->deleteLater();
+            if (!self) return;
+            std::size_t meshes = 0;
+            for (const auto& r : *results) meshes += r.outputs.size();
+            if (results->empty()) {
+                if (cancel->load()) self->setStatusMessage(QStringLiteral("Conversion cancelled."));
+                return;
+            }
+            QString label, folder;
+            if (dest.engine) {
+                const EngineLink& l = *dest.engine;
+                label = QStringLiteral("%1 › %2").arg(QString::fromStdString(l.name), QDir::fromNativeSeparators(QString::fromStdWString(l.import_subdir)));
+                folder = QString::fromStdWString((std::filesystem::path(l.project_root) / l.import_subdir).wstring());
+                std::vector<EngineSendItem> items;
+                for (std::size_t i = 0; i < results->size(); ++i)
+                    for (const auto& o : (*results)[i].outputs) items.push_back({o.path, i < rels.size() ? rels[i] : std::wstring()});
+                if (!items.empty())
+                    self->submitEngineSend(l, std::move(items), {}, false,
+                                           QStringLiteral("Converted %1 mesh(es) from .blend for Unreal.").arg(meshes));
+            } else {
+                label = QDir::toNativeSeparators(QString::fromStdWString(dest.folder));
+                folder = QString::fromStdWString(dest.folder);
+                std::vector<std::wstring> written;
+                for (const auto& r : *results)
+                    for (const auto& o : r.outputs) written.push_back(o.path);
+                if (!written.empty()) self->requestAsyncProjectScan(written);
+                self->setStatusMessage(QStringLiteral("Converted %1 mesh(es) for Unreal into %2.").arg(meshes).arg(label));
+            }
+            BlendConversionReportDialog report(*results, label, folder, dest.engine.has_value(), self->tokens_, self);
+            report.exec();
+        }, Qt::QueuedConnection);
+    });
+    connect(t, &QThread::finished, t, &QObject::deleteLater);
+    t->start();
 }
 
 void MainWindow::actionQuickLook() {

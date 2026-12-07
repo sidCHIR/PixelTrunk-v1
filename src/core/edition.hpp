@@ -18,6 +18,7 @@ enum class ProFeature {
     EngineSync,
     OnlineBackup,
     SmartSearch,         // H11: offline visual and text search
+    BlenderToUnreal,     // convert .blend files to Unreal-ready FBX with the user's Blender
 };
 
 Edition currentEdition() noexcept;

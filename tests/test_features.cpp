@@ -578,10 +578,14 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!win.coordinator().isBusy(), 10000);
         const std::wstring imported = platform::canonicalPath(ws + IAO_P(L"\\art\\coin.png"), true).value_or(L"");
         QVERIFY(!imported.empty());
+        // Provenance is written when the import finishes on the GUI side, which can be just after the coordinator idles.
+        QTRY_VERIFY_WITH_TIMEOUT(win.metadataRepo().getAssetOrigin(win.projectRegistry().activeId(), imported).has_value(), 10000);
         const auto origin = win.metadataRepo().getAssetOrigin(win.projectRegistry().activeId(), imported);
         QVERIFY(origin.has_value());
         QVERIFY(platform::equalsOrdinalIgnoreCase(origin->source_root, pack.root));
 
+        // The import's rescan adds coin.png to the library asynchronously; credits are built from the library.
+        QTRY_VERIFY_WITH_TIMEOUT(win.assetIndex().snapshot() && win.assetIndex().snapshot()->findAssetByPath(imported) != nullptr, 10000);
         const std::wstring credits_path = base(tmp) + IAO_P(L"\\CREDITS.md");
         win.gridPanel()->restoreSelectedAssetIds({});
         win.actionExportCredits(credits_path);

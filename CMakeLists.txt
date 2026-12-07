@@ -3,7 +3,7 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 2.5.1
+    VERSION 2.6.0
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
     LANGUAGES C CXX
 )
@@ -46,6 +46,13 @@ set_property(CACHE PIXELTRUNK_EDITION PROPERTY STRINGS FREE PRO)
 
 # Single source of truth for the version (window title, About, VERSIONINFO, packaging).
 configure_file(resources/pixeltrunk_version.h.in ${CMAKE_CURRENT_BINARY_DIR}/generated/pixeltrunk_version.h @ONLY)
+# The Blender -> Unreal export script, embedded as bytes (no string-literal length limits).
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/resources/blender/unreal_export.py)
+file(READ ${CMAKE_CURRENT_SOURCE_DIR}/resources/blender/unreal_export.py PT_UNREAL_PY HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," PT_UNREAL_PY "${PT_UNREAL_PY}")
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/unreal_export_py.h.tmp
+     "// Generated from resources/blender/unreal_export.py. Do not edit.\n#pragma once\nstatic const unsigned char kUnrealExportPy[] = {${PT_UNREAL_PY}};\n")
+configure_file(${CMAKE_CURRENT_BINARY_DIR}/generated/unreal_export_py.h.tmp ${CMAKE_CURRENT_BINARY_DIR}/generated/unreal_export_py.h COPYONLY)
 
 add_library(iao_build_flags INTERFACE)
 target_include_directories(iao_build_flags INTERFACE ${CMAKE_CURRENT_BINARY_DIR}/generated)
@@ -212,6 +219,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/core/asset_index.cpp")
         src/core/engine_sync.cpp
         src/core/edition.cpp
         src/core/blend_loader.cpp
+        src/core/blender_bridge.cpp
         src/core/onnx_runtime.cpp
         src/core/smart_search.cpp
         src/core/smart_index.cpp
@@ -273,6 +281,8 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
         src/ui/smart_search_ui.cpp
         src/ui/dialog_chrome.cpp
         src/ui/prompt_dialogs.cpp
+        src/ui/blender_dialogs.cpp
+        src/ui/blender_dialogs.hpp
         src/ui/prompt_dialogs.hpp
         src/ui/command_bar.cpp
         src/ui/dialog_chrome.hpp

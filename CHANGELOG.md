@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.6.0 — 2026-12-07
+
+### New: Blender files in Unreal Engine (Pro)
+
+- **Convert for Unreal Engine…** on `.blend` files (right-click, the command bar, or simply Send to Engine with an
+  Unreal project linked: `.blend` files are converted on the way in, everything else is copied as before).
+- Uses the Blender installed on your computer (2.80 or newer), found automatically in Program Files, Steam, the PATH,
+  Snap, Flatpak, `/opt` or your home folder, or located once by hand.
+- Output follows Unreal's requirements: metres to centimetres at scale 1, per-face smoothing groups, modifiers
+  applied, Blender's own triangulation with tangents, one mesh per object with its pivot at the object's origin
+  (or the whole file as one), `UCX_`/`UBX_`/`USP_`/`UCP_` collision kept with its mesh, rigs without leaf bones or an
+  extra root bone and with every action as its own animation, embedded textures, and `SM_`/`SK_` names.
+- Destinations: straight into the linked Unreal project (your rename rule and folder structure apply), the
+  Workspace's "Unreal exports" folder, or any folder.
+- A report lists every mesh (static or skeletal, triangles, animations, collision) and what to fix before importing:
+  missing UVs, mirrored objects, non-Principled materials, missing textures, very dense meshes (Nanite hint).
+- Safe by default: Blender runs hidden, with factory settings and auto-run scripts disabled, so scripts inside
+  downloaded `.blend` files never run. Your `.blend` files are never modified.
+- Guide: `docs/BLENDER_TO_UNREAL.md`.
+
 ## 2.5.1 — 2026-12-07
 
 ### Polished

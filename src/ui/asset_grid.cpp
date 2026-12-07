@@ -885,6 +885,19 @@ void AssetGridPanel::showContextMenu(const QPoint& pos) {
             }
         }
         {
+            int blends = 0;
+            for (const auto& a : selected) {
+                const std::wstring& n = a.name;
+                blends += n.size() > 6 && platform::caseFold(n.substr(n.size() - 6)) == L".blend" ? 1 : 0;
+            }
+            if (blends > 0) {
+                QAction* ue = menu.addAction(renderIcon(QStringLiteral("export"), 14, tokens_.icon_secondary),
+                                             blends == 1 ? QStringLiteral("Convert for Unreal Engine…") : QStringLiteral("Convert %1 .blend Files for Unreal…").arg(blends));
+                ue->setToolTip(QStringLiteral("Export as FBX that Unreal imports at the right size, with collision, rigs and textures"));
+                connect(ue, &QAction::triggered, this, [this]() { emit toolRequested(QStringLiteral("blend_unreal")); });
+            }
+        }
+        {
             QMenu* tools = menu.addMenu(QStringLiteral("Tools"));
             auto tool = [this, tools](const QString& label, const QString& id, bool enabled, const QString& shortcut = {}) {
                 QAction* a = tools->addAction(label);

@@ -345,7 +345,8 @@ private slots:
         QVERIFY(!svc.isIdle());
         svc.setPaused(false);
         QTRY_VERIFY_WITH_TIMEOUT(svc.isIdle(), 10000);
-        QCOMPARE(svc.countMissing(*index.snapshot()), std::size_t(0));
+        // Results land in the index just after the workers go idle; wait for them, don't race them.
+        QTRY_COMPARE_WITH_TIMEOUT(svc.countMissing(*index.snapshot()), std::size_t(0), 10000);
         QCOMPARE(index.snapshot()->assets.front().width.load(), 6u);
 
         // A folder that disappears is reported as an unavailable root (the offline banner), not as empty.

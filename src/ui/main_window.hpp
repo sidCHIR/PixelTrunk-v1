@@ -127,6 +127,9 @@ public:
     void actionBackupToCloud();
     void actionLinkEngine();
     void actionSendToEngine(const std::wstring& engine_root, const std::vector<std::wstring>& explicit_paths = {});  // empty root = default engine
+    // .blend -> Unreal-ready FBX with the user's Blender. Empty paths: the selected .blend files. engine_root: preselect
+    // that Unreal project as the destination.
+    void actionConvertBlendForUnreal(std::vector<std::wstring> blend_paths = {}, const std::wstring& engine_root = {});
     void showEngineMenu(const std::wstring& engine_root, const QPoint& global_pos);
     void refreshEngines();
     void runTool(const QString& id);
@@ -208,6 +211,12 @@ public:
     // Text for "Copy Reference" (exposed for tests).
     QString referenceTextFor(const AssetEntry& asset, int kind) const;
     std::wstring sourceRootOf(const std::wstring& path) const;
+    // The asset's folder relative to its Workspace or Source root (what "keep structure" recreates in an engine).
+    std::wstring relativeFolderInLibrary(const std::wstring& path) const;
+    // Copies items into an engine project in the background. remember_sync: record source -> engine copy pairs for
+    // Engine sync (off for generated files such as converted FBX).
+    void submitEngineSend(const EngineLink& link, std::vector<EngineSendItem> items, std::vector<std::string> missing_deps, bool remember_sync,
+                          QString lead_message = {});
     void syncAllPresentationsForTest() { syncAllPresentations(grid_panel_->selectedAssetIds()); }
 
 protected:

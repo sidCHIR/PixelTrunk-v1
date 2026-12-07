@@ -14,10 +14,19 @@ Widgets, and SQLite 3 for browsing, organizing, tagging, and managing game devel
 - **PixelTrunk Free:** asset organization, the Workbench UI, 3D model and audio previews, extra game formats (PSD,
   Aseprite, DDS, QOI, SVG, TIFF, ICO), importing, and exporting to a folder or ZIP.
 - **PixelTrunk Pro** (the advanced workflow tool): everything in Free, plus Godot, Unity and Unreal integration, direct
-  importing into engine projects, Unity AnimationClips and Unreal Paper2D sheets, the floating mini browser,
+  importing into engine projects, Blender (.blend) to Unreal conversion, Unity AnimationClips and Unreal Paper2D sheets, the floating mini browser,
   drag-and-drop onto engines and collections, engine sync, and online drives (backup, browse, download, restore).
 
 Build either with `-DPIXELTRUNK_EDITION=FREE` or `-DPIXELTRUNK_EDITION=PRO`. Release builds ship PixelTrunk's Google Drive and Dropbox app registrations; to build your own, see [docs/ONLINE_BACKUP_SETUP.md](docs/ONLINE_BACKUP_SETUP.md).
+
+## New in v2.6: Blender files in Unreal (Pro)
+
+- Right-click `.blend` files → **Convert for Unreal Engine…**, or just send them to a linked Unreal project: PixelTrunk
+  runs your own Blender in the background and writes FBX that Unreal imports right the first time: centimetre scale
+  at scale 1, smoothing groups, applied modifiers, Blender's triangulation, one mesh per object with its own pivot,
+  `UCX_` collision, rigs without leaf bones or an extra root bone, every action as an animation, embedded textures and
+  `SM_`/`SK_` names. A report lists every mesh and anything to fix (no UVs, mirrored objects, missing textures …).
+- Blender runs with factory settings and auto-run scripts disabled. See [docs/BLENDER_TO_UNREAL.md](docs/BLENDER_TO_UNREAL.md).
 
 ## New in v2.5: Linux and handhelds
 

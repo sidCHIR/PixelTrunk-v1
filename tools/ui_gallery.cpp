@@ -9,6 +9,8 @@
 #include "ui/icons.hpp"
 #include "ui/online_backup_dialog.hpp"
 #include "ui/prompt_dialogs.hpp"
+#include "ui/blender_dialogs.hpp"
+#include <QSettings>
 #include "ui/inspector.hpp"
 #include "ui/theme.hpp"
 
@@ -146,6 +148,58 @@ int main(int argc, char** argv) {
         d.show();
         settle(1500);
         shoot(&d, mode + QStringLiteral("_cloud_browser_deep"), tk);
+    }
+    {
+        QCoreApplication::setOrganizationName(QStringLiteral("PixelTrunkGallery"));
+        EngineLink ue;
+        ue.kind = EngineKind::Unreal;
+        ue.name = "SlimeQuest";
+        ue.import_subdir = L"Content\\PixelTrunk";
+        QSettings().setValue(QStringLiteral("blender/exe"), QString());
+        {
+            BlenderUnrealDialog d(1, {}, L"/home/me/Slime Quest/Workspace/Unreal exports", tk, &host);
+            d.show();
+            settle(600);
+            shoot(&d, mode + QStringLiteral("_blender_missing"), tk);
+        }
+        QFile fb(tmp.filePath(QStringLiteral("blender")));
+        fb.open(QIODevice::WriteOnly);
+        fb.write("#!/bin/sh\necho 'Blender 4.2.3 LTS'\n");
+        fb.close();
+        fb.setPermissions(fb.permissions() | QFileDevice::ExeOwner);
+        QSettings().setValue(QStringLiteral("blender/exe"), tmp.filePath(QStringLiteral("blender")));
+        {
+            BlenderUnrealDialog d(3, {ue}, L"/home/me/Slime Quest/Workspace/Unreal exports", tk, &host);
+            d.show();
+            settle(1500);
+            shoot(&d, mode + QStringLiteral("_blender_unreal"), tk);
+        }
+        QSettings().clear();
+        std::vector<BlendConversion> res(3);
+        res[0].blend = L"/w/Props/dungeon_kit.blend";
+        res[0].ok = true;
+        res[0].blender_version = "4.2.3";
+        auto out = [](const char* n, bool sk, std::uint64_t tri, std::vector<std::string> w, std::vector<std::string> act = {}, std::vector<std::string> col = {}) {
+            UnrealFbxOutput o;
+            o.name = n;
+            o.skeletal = sk;
+            o.triangles = tri;
+            o.warnings = std::move(w);
+            o.actions = std::move(act);
+            o.collision = std::move(col);
+            return o;
+        };
+        res[0].outputs = {out("SM_Crate", false, 236, {}, {}, {"UCX_Crate_01"}), out("SM_Barrel_001", false, 1180, {}),
+                          out("SM_Torch", false, 412, {"Torch: no UV map, so textures and lightmaps won't work (Unreal can't make lightmap UVs from nothing)"})};
+        res[1].blend = L"/w/Characters/slime_hero.blend";
+        res[1].ok = true;
+        res[1].warnings = {"The scene's unit scale is 0.01; sizes were converted, but check them once in Unreal"};
+        res[1].outputs = {out("SK_SlimeHero", true, 5840, {"material Goo: not a Principled BSDF, so it arrives as a plain material (rebuild it in Unreal)"},
+                              {"Idle", "Hop", "Attack"})};
+        res[2].blend = L"/w/Props/broken.blend";
+        res[2].error = "Blender crashed while opening or exporting this file.";
+        BlendConversionReportDialog r(res, QStringLiteral("SlimeQuest › Content/PixelTrunk"), QStringLiteral("/tmp"), true, tk, &host);
+        shoot(&r, mode + QStringLiteral("_blender_report"), tk);
     }
     {
         ExportDialog d(12, QDir::tempPath(), QStringLiteral("Slime Quest"), tk, &host);

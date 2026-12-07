@@ -2,12 +2,15 @@
 // large-file header), object transforms and parents, material colours, the embedded thumbnail fallback and
 // damaged files. Fixtures are made with the official `bpy` module (see tests/data/blend/README.md).
 #include "core/blend_loader.hpp"
+#include "core/blender_bridge.hpp"
 #include "core/model_loader.hpp"
 #include "core/model_render.hpp"
 #include "core/thumbnail_pipeline.hpp"
 #include "core/types.hpp"
 
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -159,6 +162,105 @@ private slots:
             (void)loadBlend(write(QStringLiteral("fuzz.blend"), bad), &ii, &gg, &err);
             for (std::uint32_t idx : gg.indices) QVERIFY(idx < gg.positions.size() / 3);
         }
+    }
+
+    void unrealExportScriptCarriesUnrealSettings() {
+        const QString py = QString::fromStdString(unrealExportScript());
+        QVERIFY(py.startsWith(QStringLiteral("# PixelTrunk: export a .blend for Unreal Engine")));
+        for (const char* must : {"FBX_SCALE_UNITS", "mesh_smooth_type=\"FACE\"", "add_leaf_bones=False", "primary_bone_axis=\"Y\"",
+                                 "embed_textures", "UCX_", "\"Armature\"", "get_rna_type().properties"})
+            QVERIFY2(py.contains(QLatin1String(must)), must);
+        QVERIFY(blenderVersionSupported("4.2.3"));
+        QVERIFY(blenderVersionSupported("2.80"));
+        QVERIFY(!blenderVersionSupported("2.79"));
+        QVERIFY(blenderVersionSupported(""));
+    }
+
+    void convertDrivesBlenderSafely() {
+#ifdef _WIN32
+        QSKIP("Uses a stand-in Blender written as a POSIX script");
+#else
+        QTemporaryDir tmp;
+        // A stand-in "blender": checks how it was started, then behaves like the export script would.
+        const QString fake = tmp.filePath(QStringLiteral("blender"));
+        {
+            QFile f(fake);
+            QVERIFY(f.open(QIODevice::WriteOnly));
+            f.write(R"PY(#!/usr/bin/env python3
+import json, os, sys, time
+a = sys.argv[1:]
+if a[:2] == ["--factory-startup", "--version"]:
+    print("Blender 4.2.3 LTS"); sys.exit(0)
+assert a[:3] == ["--background", "--factory-startup", "--disable-autoexec"], a
+blend = a[3]
+assert a[4:6] == ["--python-exit-code", "3"] and a[6] == "--python" and a[8] == "--", a
+assert "FBX_SCALE_UNITS" in open(a[7]).read()
+assert "PYTHONPATH" not in os.environ
+job = json.load(open(a[9]))
+name = os.path.basename(blend)
+if "slow" in name: time.sleep(30)
+if "crash" in name: sys.exit(3)
+rep = {"ok": True, "blender": "4.2.3", "warnings": ["unit note"], "outputs": []}
+for n, skel in (("SM_Crate", False), ("SK_Hero", True)):
+    if n.lower() in [t.lower() for t in job["taken"]]: n += "_2"
+    path = os.path.join(job["out_dir"], n + ".fbx")
+    open(path, "wb").write(b"Kaydara FBX Binary  \0")
+    rep["outputs"].append({"path": path, "name": n, "skeletal": skel, "triangles": 12, "objects": ["Crate"],
+                           "collision": ["UCX_Crate_01"], "actions": ["Walk"] if skel else [],
+                           "warnings": [] if job["triangulate"] and job["per_object"] else ["opts"]})
+json.dump(rep, open(job["report"], "w"))
+)PY");
+            f.close();
+            f.setPermissions(f.permissions() | QFileDevice::ExeOwner);
+        }
+        QCOMPARE(probeBlenderVersion(fake.toStdWString()).value_or(""), std::string("4.2.3"));
+        QVERIFY(!probeBlenderVersion(tmp.filePath(QStringLiteral("nope")).toStdWString()));
+
+        auto touch = [&](const QString& n) {
+            QFile f(tmp.filePath(n));
+            f.open(QIODevice::WriteOnly);
+            f.write("BLENDER-v402");
+            return tmp.filePath(n).toStdWString();
+        };
+        const std::wstring out = tmp.filePath(QStringLiteral("out")).toStdWString();
+        const std::wstring work = tmp.filePath(QStringLiteral("work")).toStdWString();
+        qputenv("PYTHONPATH", "/nowhere");
+        BlendConversion r = convertBlendForUnreal(fake.toStdWString(), touch(QStringLiteral("props kit.blend")), out, work, {}, {"SM_Crate"});
+        qunsetenv("PYTHONPATH");
+        QVERIFY2(r.ok, r.error.c_str());
+        QCOMPARE(r.outputs.size(), std::size_t(2));
+        QCOMPARE(r.outputs[0].name, std::string("SM_Crate_2"));  // name already used in this batch
+        QVERIFY(!r.outputs[0].skeletal);
+        QVERIFY(r.outputs[1].skeletal);
+        QCOMPARE(r.outputs[1].actions, std::vector<std::string>{"Walk"});
+        QCOMPARE(r.outputs[0].collision, std::vector<std::string>{"UCX_Crate_01"});
+        QCOMPARE(r.outputs[0].triangles, std::uint64_t(12));
+        QCOMPARE(r.warnings, std::vector<std::string>{"unit note"});
+        QVERIFY(r.outputs[0].warnings.empty());
+        QVERIFY(QFile::exists(QString::fromStdWString(r.outputs[1].path)));
+        QVERIFY(QDir(QString::fromStdWString(work)).entryList(QDir::NoDotAndDotDot | QDir::AllEntries).isEmpty());  // scratch removed
+
+        UnrealFbxOptions whole;
+        whole.per_object = false;
+        r = convertBlendForUnreal(fake.toStdWString(), touch(QStringLiteral("a.blend")), out, work, whole);
+        QVERIFY(r.ok);
+        QCOMPARE(r.outputs[0].warnings, std::vector<std::string>{"opts"});  // options reached the script
+
+        r = convertBlendForUnreal(fake.toStdWString(), touch(QStringLiteral("crash.blend")), out, work, {});
+        QVERIFY(!r.ok);
+        QVERIFY(!r.error.empty());
+
+        QElapsedTimer t;
+        t.start();
+        r = convertBlendForUnreal(fake.toStdWString(), touch(QStringLiteral("slow.blend")), out, work, {}, {},
+                                  [&t]() { return t.elapsed() > 600; });
+        QVERIFY(r.cancelled);
+        QVERIFY(t.elapsed() < 10000);
+
+        r = convertBlendForUnreal(tmp.filePath(QStringLiteral("missing-blender")).toStdWString(), touch(QStringLiteral("b.blend")), out, work, {});
+        QVERIFY(!r.ok);
+        QVERIFY(QString::fromStdString(r.error).contains(QStringLiteral("Blender wasn't found")));
+#endif
     }
 };
 

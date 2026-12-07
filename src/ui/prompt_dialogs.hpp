@@ -40,6 +40,8 @@ public:
     void setStep(const QString& text);
     // Determinate progress in bytes. total == 0 switches to the busy (indeterminate) bar.
     void setBytes(std::uint64_t done, std::uint64_t total);
+    // Determinate progress in items: "2 of 5 files" and the percentage.
+    void setCount(int done, int total, const QString& noun_plural);
     // Busy bar with a short note in place of "x of y" (e.g. "Packing the manifest and metadata").
     void setBusy(const QString& note);
     bool wasCanceled() const { return canceled_; }
