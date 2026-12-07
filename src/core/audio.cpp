@@ -4,8 +4,14 @@
 #include <QFile>
 #include <QPainter>
 
+#ifdef _WIN32
 #include <windows.h>
 #include <mmsystem.h>
+#else
+#include <atomic>
+#include <dlfcn.h>
+#include <thread>
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -143,6 +149,7 @@ QImage renderWaveform(const AudioClip& clip, int width, int height, QColor color
 }
 
 // ---------------------------------------------------------------- player
+#ifdef _WIN32
 struct AudioPlayer::Impl {
     HWAVEOUT dev = nullptr;
     WAVEHDR hdr{};
@@ -233,5 +240,142 @@ double AudioPlayer::positionSeconds() const {
     if (d_->loop && dur > 0) pos = std::fmod(pos, dur);
     return std::min(pos, dur);
 }
+
+#else
+// Linux: PulseAudio's "simple" API, loaded at run time so PixelTrunk still starts (silently, without previews) on a
+// system without it. PipeWire desktops and SteamOS provide it through pipewire-pulse.
+namespace {
+struct PaSampleSpec {
+    int format;  // PA_SAMPLE_S16LE = 3
+    std::uint32_t rate;
+    std::uint8_t channels;
+};
+struct PulseApi {
+    using NewFn = void* (*)(const char*, const char*, int, const char*, const char*, const PaSampleSpec*, const void*, const void*, int*);
+    using WriteFn = int (*)(void*, const void*, std::size_t, int*);
+    using DrainFn = int (*)(void*, int*);
+    using FlushFn = int (*)(void*, int*);
+    using FreeFn = void (*)(void*);
+    using LatencyFn = std::uint64_t (*)(void*, int*);
+    NewFn create = nullptr;
+    WriteFn write = nullptr;
+    DrainFn drain = nullptr;
+    FlushFn flush = nullptr;
+    FreeFn free = nullptr;
+    LatencyFn latency = nullptr;
+    bool ok = false;
+};
+const PulseApi& pulse() {
+    static const PulseApi api = [] {
+        PulseApi a;
+        void* lib = dlopen("libpulse-simple.so.0", RTLD_NOW | RTLD_LOCAL);
+        if (!lib) return a;
+        a.create = reinterpret_cast<PulseApi::NewFn>(dlsym(lib, "pa_simple_new"));
+        a.write = reinterpret_cast<PulseApi::WriteFn>(dlsym(lib, "pa_simple_write"));
+        a.drain = reinterpret_cast<PulseApi::DrainFn>(dlsym(lib, "pa_simple_drain"));
+        a.flush = reinterpret_cast<PulseApi::FlushFn>(dlsym(lib, "pa_simple_flush"));
+        a.free = reinterpret_cast<PulseApi::FreeFn>(dlsym(lib, "pa_simple_free"));
+        a.latency = reinterpret_cast<PulseApi::LatencyFn>(dlsym(lib, "pa_simple_get_latency"));
+        a.ok = a.create && a.write && a.drain && a.flush && a.free && a.latency;
+        return a;
+    }();
+    return api;
+}
+}  // namespace
+
+struct AudioPlayer::Impl {
+    std::shared_ptr<const AudioClip> clip;
+    std::vector<std::int16_t> buffer;
+    int channels = 2;
+    double start = 0.0;
+    bool loop = false;
+    std::thread worker;
+    std::atomic<bool> stop_flag{false};
+    std::atomic<bool> playing{false};
+    std::atomic<std::uint64_t> frames_written{0};
+    std::atomic<std::uint64_t> latency_us{0};
+    mutable std::mutex m;
+
+    void close() {
+        stop_flag = true;
+        if (worker.joinable()) worker.join();
+        stop_flag = false;
+        playing = false;
+    }
+};
+
+AudioPlayer::AudioPlayer() : d_(std::make_unique<Impl>()) {}
+AudioPlayer::~AudioPlayer() { stop(); }
+
+bool AudioPlayer::play(std::shared_ptr<const AudioClip> clip, double start_seconds, bool loop) {
+    std::lock_guard lk(d_->m);
+    d_->close();
+    if (!clip || clip->pcm.empty() || !pulse().ok) return false;
+    d_->clip = std::move(clip);
+    d_->loop = loop;
+    const auto& c = *d_->clip;
+    const std::size_t frames = c.pcm.size() / static_cast<std::size_t>(c.channels);
+    std::size_t first = static_cast<std::size_t>(std::max(0.0, start_seconds) * c.sample_rate);
+    if (first >= frames || loop) first = 0;
+    d_->start = static_cast<double>(first) / c.sample_rate;
+    d_->buffer.assign(c.pcm.begin() + static_cast<std::ptrdiff_t>(first * static_cast<std::size_t>(c.channels)), c.pcm.end());
+    d_->channels = std::min(c.channels, 2);
+    if (c.channels > 2) {
+        std::vector<std::int16_t> st;
+        st.reserve(d_->buffer.size() / static_cast<std::size_t>(c.channels) * 2);
+        for (std::size_t i = 0; i + 1 < d_->buffer.size(); i += static_cast<std::size_t>(c.channels)) {
+            st.push_back(d_->buffer[i]);
+            st.push_back(d_->buffer[i + 1]);
+        }
+        d_->buffer.swap(st);
+    }
+    const PaSampleSpec spec{3, static_cast<std::uint32_t>(c.sample_rate), static_cast<std::uint8_t>(d_->channels)};
+    int err = 0;
+    void* stream = pulse().create(nullptr, "PixelTrunk", 1 /*PA_STREAM_PLAYBACK*/, nullptr, "Asset preview", &spec, nullptr, nullptr, &err);
+    if (!stream) return false;
+    d_->frames_written = 0;
+    d_->latency_us = 0;
+    d_->playing = true;
+    Impl* d = d_.get();
+    d_->worker = std::thread([d, stream, rate = c.sample_rate]() {
+        const std::size_t chunk = static_cast<std::size_t>(rate / 20) * static_cast<std::size_t>(d->channels);  // 50 ms
+        std::size_t pos = 0;
+        int e = 0;
+        while (!d->stop_flag) {
+            if (pos >= d->buffer.size()) {
+                if (!d->loop) break;
+                pos = 0;
+            }
+            const std::size_t n = std::min(chunk, d->buffer.size() - pos);
+            if (pulse().write(stream, d->buffer.data() + pos, n * sizeof(std::int16_t), &e) < 0) break;
+            pos += n;
+            d->frames_written += n / static_cast<std::size_t>(d->channels);
+            d->latency_us = pulse().latency(stream, &e);
+        }
+        if (d->stop_flag) pulse().flush(stream, &e);
+        else pulse().drain(stream, &e);
+        pulse().free(stream);
+        d->playing = false;
+    });
+    return true;
+}
+
+void AudioPlayer::stop() {
+    std::lock_guard lk(d_->m);
+    d_->close();
+}
+
+bool AudioPlayer::isPlaying() const { return d_->playing; }
+
+double AudioPlayer::positionSeconds() const {
+    std::lock_guard lk(d_->m);
+    if (!d_->clip) return 0.0;
+    const double dur = d_->clip->seconds();
+    const double played = static_cast<double>(d_->frames_written) / d_->clip->sample_rate - static_cast<double>(d_->latency_us) / 1e6;
+    double pos = d_->start + std::max(0.0, played);
+    if (d_->loop && dur > 0) pos = std::fmod(pos, dur);
+    return std::min(pos, dur);
+}
+#endif
 
 }  // namespace iao

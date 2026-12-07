@@ -1,4 +1,5 @@
 // Tests for the v1.1 feature set (Phase 2 architecture + Phase 3 features).
+#include "test_paths.hpp"
 #include "core/asset_index.hpp"
 #include "core/credits.hpp"
 #include "core/directory_scanner.hpp"
@@ -169,7 +170,7 @@ private slots:
     // ---------------------------------------------------------------- persistent cache
     void libraryCacheRoundTripMergeAndEviction() {
         QTemporaryDir tmp;
-        const std::wstring db = base(tmp) + L"\\cache\\library_cache.db";
+        const std::wstring db = base(tmp) + IAO_P(L"\\cache\\library_cache.db");
         {
             LibraryCache cache(db, 16ULL * 1024 * 1024);
             QVERIFY(cache.open());
@@ -180,14 +181,14 @@ private slots:
             id.file_id_low = 42;
             id.size_bytes = 1000;
             id.mtime_100ns = 55;
-            const std::string key = LibraryCache::thumbKey(id, L"c:\\x\\a.png", 1000, 55, 160);
+            const std::string key = LibraryCache::thumbKey(id, IAO_P(L"c:\\x\\a.png"), 1000, 55, 160);
             CachedImageMeta m;
             m.width = 512;
             m.height = 256;
             m.fmt = ImageFormat::PNG;
             m.has_alpha = true;
             cache.putThumbnail(key, thumb, m);
-            cache.putMeta(L"c:\\x\\a.png", 1000, 55, m);
+            cache.putMeta(IAO_P(L"c:\\x\\a.png"), 1000, 55, m);
             cache.flush();
             const auto got = cache.getThumbnail(key);
             QVERIFY(got.has_value());
@@ -200,22 +201,22 @@ private slots:
             CachedImageMeta fp;
             fp.has_dhash = true;
             fp.dhash = 0xABCDEF;
-            cache.putMeta(L"c:\\x\\a.png", 1000, 55, fp);
+            cache.putMeta(IAO_P(L"c:\\x\\a.png"), 1000, 55, fp);
             cache.flush();
-            auto merged = cache.lookupMeta(L"c:\\x\\a.png", 1000, 55);
+            auto merged = cache.lookupMeta(IAO_P(L"c:\\x\\a.png"), 1000, 55);
             QVERIFY(merged.has_value());
             QCOMPARE(merged->width, 512u);
             QVERIFY(merged->has_dhash);
             QCOMPARE(merged->dhash, std::uint64_t(0xABCDEF));
             // Changed file -> miss.
-            QVERIFY(!cache.lookupMeta(L"c:\\x\\a.png", 1001, 55).has_value());
+            QVERIFY(!cache.lookupMeta(IAO_P(L"c:\\x\\a.png"), 1001, 55).has_value());
 
             // Scan prefill.
             std::vector<ScannedAssetRaw> raws(2);
-            raws[0].path = L"C:\\X\\A.png";
+            raws[0].path = IAO_P(L"C:\\X\\A.png");
             raws[0].size_bytes = 1000;
             raws[0].mtime_100ns = 55;
-            raws[1].path = L"c:\\x\\other.png";
+            raws[1].path = IAO_P(L"c:\\x\\other.png");
             QCOMPARE(cache.prefillScannedAssets(raws), std::size_t(1));
             QCOMPARE(raws[0].width, 512u);
             QVERIFY(raws[0].has_dhash);
@@ -246,9 +247,9 @@ private slots:
     // ---------------------------------------------------------------- incremental reconcile
     void incrementalReconcileMatchesFullScan() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\WS";
+        const std::wstring ws = base(tmp) + IAO_P(L"\\WS");
         for (int d = 0; d < 6; ++d)
-            for (int f = 0; f < 5; ++f) savePng(ws + L"\\dir" + std::to_wstring(d) + L"\\f" + std::to_wstring(f) + L".png", solid(4, 4, Qt::red));
+            for (int f = 0; f < 5; ++f) savePng(ws + IAO_P(L"\\dir") + std::to_wstring(d) + IAO_P(L"\\f") + std::to_wstring(f) + L".png", solid(4, 4, Qt::red));
         ProjectEntry pe;
         pe.id = "inc";
         pe.name = "Inc";
@@ -258,15 +259,15 @@ private slots:
         auto snap = index.rebuildFromScan(pe.id, pe.name, full.folders, full.assets, {}, {}, {}, {});
 
         // Changes: add file, delete file, add nested folder tree, delete folder, rename folder.
-        savePng(ws + L"\\dir0\\added.png", solid(4, 4, Qt::blue));
-        std::filesystem::remove(ws + L"\\dir1\\f0.png");
-        savePng(ws + L"\\dir2\\new_branch\\deep\\x.png", solid(4, 4, Qt::green));
-        std::filesystem::remove_all(ws + L"\\dir3");
-        std::filesystem::rename(ws + L"\\dir4", ws + L"\\dir4_renamed");
+        savePng(ws + IAO_P(L"\\dir0\\added.png"), solid(4, 4, Qt::blue));
+        std::filesystem::remove(ws + IAO_P(L"\\dir1\\f0.png"));
+        savePng(ws + IAO_P(L"\\dir2\\new_branch\\deep\\x.png"), solid(4, 4, Qt::green));
+        std::filesystem::remove_all(ws + IAO_P(L"\\dir3"));
+        std::filesystem::rename(ws + IAO_P(L"\\dir4"), ws + IAO_P(L"\\dir4_renamed"));
         const auto canon = platform::canonicalPath(ws, true).value();
         const std::vector<std::wstring> changed = {
-            canon + L"\\dir0\\added.png", canon + L"\\dir1\\f0.png", canon + L"\\dir2\\new_branch",
-            canon + L"\\dir3", canon + L"\\dir4", canon + L"\\dir4_renamed"};
+            canon + IAO_P(L"\\dir0\\added.png"), canon + IAO_P(L"\\dir1\\f0.png"), canon + IAO_P(L"\\dir2\\new_branch"),
+            canon + IAO_P(L"\\dir3"), canon + IAO_P(L"\\dir4"), canon + IAO_P(L"\\dir4_renamed")};
         auto inc = IncrementalScanner::reconcile(*snap, changed);
         QVERIFY(inc.has_value());
         QVERIFY(inc->directories_listed < 12);  // touched only what changed
@@ -277,7 +278,7 @@ private slots:
         // The root itself changing forces a full scan.
         QVERIFY(!IncrementalScanner::reconcile(*snap, {canon}).has_value());
         // Unrelated paths keep everything.
-        auto same = IncrementalScanner::reconcile(*snap, {L"Z:\\elsewhere\\x.png"});
+        auto same = IncrementalScanner::reconcile(*snap, {IAO_P(L"Z:\\elsewhere\\x.png")});
         QVERIFY(same.has_value());
         QCOMPARE(same->assets.size(), snap->assets.size());
     }
@@ -285,13 +286,13 @@ private slots:
     // ---------------------------------------------------------------- provenance + packs (schema v3)
     void provenanceFollowsRenamesMovesAndReconnects() {
         QTemporaryDir tmp;
-        MetadataRepository repo(base(tmp) + L"\\meta");
+        MetadataRepository repo(base(tmp) + IAO_P(L"\\meta"));
         const std::string pid = "prov";
         QCOMPARE(repo.schemaVersion(pid), MetadataRepository::kCurrentSchemaVersion);
-        const std::wstring ws = base(tmp) + L"\\WS";
-        const std::wstring src = base(tmp) + L"\\Pack";
-        std::filesystem::create_directories(ws + L"\\Chars");
-        std::filesystem::create_directories(src + L"\\Sprites");
+        const std::wstring ws = base(tmp) + IAO_P(L"\\WS");
+        const std::wstring src = base(tmp) + IAO_P(L"\\Pack");
+        std::filesystem::create_directories(ws + IAO_P(L"\\Chars"));
+        std::filesystem::create_directories(src + IAO_P(L"\\Sprites"));
 
         SourcePackInfo pack;
         pack.root = src;
@@ -300,66 +301,66 @@ private slots:
         pack.license = "CC BY 4.0";
         pack.credit_line = "Tiny Heroes by Ana (CC BY 4.0)";
         QVERIFY(repo.upsertSourcePack(pid, pack));
-        QVERIFY(repo.recordAssetOrigins(pid, {{ws + L"\\Chars\\hero.png", src + L"\\Sprites\\hero.png", src, {}}}));
-        QVERIFY(repo.getAssetOrigin(pid, ws + L"\\Chars\\hero.png").has_value());
+        QVERIFY(repo.recordAssetOrigins(pid, {{ws + IAO_P(L"\\Chars\\hero.png"), src + IAO_P(L"\\Sprites\\hero.png"), src, {}}}));
+        QVERIFY(repo.getAssetOrigin(pid, ws + IAO_P(L"\\Chars\\hero.png")).has_value());
 
         // Rename in Workspace.
         MetadataPathUpdate r1;
         r1.kind = "file_rename";
-        r1.old_path = ws + L"\\Chars\\hero.png";
-        r1.new_path = ws + L"\\Chars\\hero_idle.png";
+        r1.old_path = ws + IAO_P(L"\\Chars\\hero.png");
+        r1.new_path = ws + IAO_P(L"\\Chars\\hero_idle.png");
         QVERIFY(repo.applyPathUpdates(pid, {r1}));
-        QVERIFY(!repo.getAssetOrigin(pid, ws + L"\\Chars\\hero.png").has_value());
-        QVERIFY(repo.getAssetOrigin(pid, ws + L"\\Chars\\hero_idle.png").has_value());
+        QVERIFY(!repo.getAssetOrigin(pid, ws + IAO_P(L"\\Chars\\hero.png")).has_value());
+        QVERIFY(repo.getAssetOrigin(pid, ws + IAO_P(L"\\Chars\\hero_idle.png")).has_value());
 
         // Folder move in Workspace.
         MetadataPathUpdate r2;
         r2.kind = "folder_move";
-        r2.old_path = ws + L"\\Chars";
-        r2.new_path = ws + L"\\Characters";
+        r2.old_path = ws + IAO_P(L"\\Chars");
+        r2.new_path = ws + IAO_P(L"\\Characters");
         QVERIFY(repo.applyPathUpdates(pid, {r2}));
-        const auto moved = repo.getAssetOrigin(pid, ws + L"\\Characters\\hero_idle.png");
+        const auto moved = repo.getAssetOrigin(pid, ws + IAO_P(L"\\Characters\\hero_idle.png"));
         QVERIFY(moved.has_value());
 
         // Source reconnected to a new location: pack record and origin follow.
         MetadataPathUpdate r3;
         r3.kind = "source_reconnect";
         r3.old_path = src;
-        r3.new_path = base(tmp) + L"\\PackMoved";
+        r3.new_path = base(tmp) + IAO_P(L"\\PackMoved");
         QVERIFY(repo.applyPathUpdates(pid, {r3}));
-        QVERIFY(repo.getSourcePack(pid, base(tmp) + L"\\PackMoved").has_value());
-        const auto after = repo.getAssetOrigin(pid, ws + L"\\Characters\\hero_idle.png");
+        QVERIFY(repo.getSourcePack(pid, base(tmp) + IAO_P(L"\\PackMoved")).has_value());
+        const auto after = repo.getAssetOrigin(pid, ws + IAO_P(L"\\Characters\\hero_idle.png"));
         QVERIFY(after.has_value());
-        QVERIFY(platform::equalsOrdinalIgnoreCase(after->source_path, platform::normalizeSeparators(base(tmp) + L"\\PackMoved\\Sprites\\hero.png")));
-        QVERIFY(platform::equalsOrdinalIgnoreCase(after->source_root, platform::normalizeSeparators(base(tmp) + L"\\PackMoved")));
+        QVERIFY(platform::equalsOrdinalIgnoreCase(after->source_path, platform::normalizeSeparators(base(tmp) + IAO_P(L"\\PackMoved\\Sprites\\hero.png"))));
+        QVERIFY(platform::equalsOrdinalIgnoreCase(after->source_root, platform::normalizeSeparators(base(tmp) + IAO_P(L"\\PackMoved"))));
 
         // Backup/restore round trip keeps v3 data.
-        const std::wstring bak = base(tmp) + L"\\backup.db";
+        const std::wstring bak = base(tmp) + IAO_P(L"\\backup.db");
         QVERIFY(repo.backupProjectDb(pid, bak));
         QVERIFY(repo.restoreProjectDb(pid, bak));
-        QVERIFY(repo.getSourcePack(pid, base(tmp) + L"\\PackMoved").has_value());
+        QVERIFY(repo.getSourcePack(pid, base(tmp) + IAO_P(L"\\PackMoved")).has_value());
     }
 
     void creditsGroupByPackAndFlagGaps() {
-        const std::wstring src_a = L"C:\\Packs\\Dungeon";
-        const std::wstring src_b = L"C:\\Packs\\Unlabelled";
+        const std::wstring src_a = IAO_P(L"C:\\Packs\\Dungeon");
+        const std::wstring src_b = IAO_P(L"C:\\Packs\\Unlabelled");
         AssetEntry s1 = entry(L"wall.png");
         s1.scope = ScopeKind::Source;
-        s1.path = src_a + L"\\tiles\\wall.png";
+        s1.path = src_a + IAO_P(L"\\tiles\\wall.png");
         AssetEntry w1 = entry(L"=evil.png");
         w1.scope = ScopeKind::Workspace;
-        w1.path = L"C:\\Game\\art\\=evil.png";
+        w1.path = IAO_P(L"C:\\Game\\art\\=evil.png");
         w1.path_cf = platform::caseFold(w1.path);
         AssetEntry w2 = entry(L"mystery.png");
         w2.scope = ScopeKind::Workspace;
-        w2.path = L"C:\\Game\\art\\mystery.png";
+        w2.path = IAO_P(L"C:\\Game\\art\\mystery.png");
         w2.path_cf = platform::caseFold(w2.path);
         AssetEntry s2 = entry(L"tree.png");
         s2.scope = ScopeKind::Source;
-        s2.path = src_b + L"\\tree.png";
+        s2.path = src_b + IAO_P(L"\\tree.png");
 
         std::unordered_map<std::wstring, AssetOrigin> origins;
-        origins[w1.path_cf] = AssetOrigin{w1.path, src_a + L"\\fx\\evil.png", src_a, "2026-01-01"};
+        origins[w1.path_cf] = AssetOrigin{w1.path, src_a + IAO_P(L"\\fx\\evil.png"), src_a, "2026-01-01"};
         SourcePackInfo pack;
         pack.root = src_a;
         pack.pack_name = "Dungeon Kit";
@@ -385,7 +386,7 @@ private slots:
     // ---------------------------------------------------------------- TGA support
     void tgaFilesAreIndexedProbedAndDecoded() {
         QTemporaryDir tmp;
-        const std::wstring dir = base(tmp) + L"\\Textures";
+        const std::wstring dir = base(tmp) + IAO_P(L"\\Textures");
         std::filesystem::create_directories(dir);
         // 3x2, uncompressed true-colour, 32 bpp with 8 alpha bits, top-left origin.
         std::string tga(18, '\0');
@@ -396,9 +397,9 @@ private slots:
         tga[17] = 0x28;
         for (int i = 0; i < 6; ++i) tga += std::string("\x10\x20\xF0\xFF", 4);  // BGRA (red-ish, opaque)
         {
-            std::ofstream out(std::filesystem::path(dir + L"\\brick.tga"), std::ios::binary);
+            std::ofstream out(std::filesystem::path(dir + IAO_P(L"\\brick.tga")), std::ios::binary);
             out.write(tga.data(), static_cast<std::streamsize>(tga.size()));
-            std::ofstream bad(std::filesystem::path(dir + L"\\not_really.tga"), std::ios::binary);
+            std::ofstream bad(std::filesystem::path(dir + IAO_P(L"\\not_really.tga")), std::ios::binary);
             bad << "this is plain text pretending to be a TGA file";
         }
         std::vector<ScannedFolderRaw> f;
@@ -418,7 +419,7 @@ private slots:
         const auto ok = ThumbnailPipeline::decodeThumbnailSafe(req);
         QVERIFY2(!ok.decode_failed, ok.error_text.c_str());
         QCOMPARE(ok.orig_width, 3u);
-        req.path = dir + L"\\not_really.tga";
+        req.path = dir + IAO_P(L"\\not_really.tga");
         QVERIFY(ThumbnailPipeline::decodeThumbnailSafe(req).decode_failed);  // rejected before reaching Qt
         QVERIFY(SearchQuery::parse("ext:tga").matches([&]() {
             AssetEntry e = entry(L"brick.tga");
@@ -493,7 +494,7 @@ private slots:
 
     void quickLookDecodesStillsAndAnimatedGifs() {
         QTemporaryDir tmp;
-        const std::wstring png = base(tmp) + L"\\still.png";
+        const std::wstring png = base(tmp) + IAO_P(L"\\still.png");
         savePng(png, sprite(48, Qt::red));
         auto still = decodeForQuickLook(png);
         QCOMPARE(still.frames.size(), std::size_t(1));
@@ -506,7 +507,7 @@ private slots:
             0x21,0xF9,4,0,10,0,0,0,  0x2C,0,0,0,0,2,0,2,0,0, 2,2,0x44,0x01,0,
             0x21,0xF9,4,0,10,0,0,0,  0x2C,0,0,0,0,2,0,2,0,0, 2,2,0x84,0x51,0,
             0x3B};
-        const std::wstring gif_path = base(tmp) + L"\\anim.gif";
+        const std::wstring gif_path = base(tmp) + IAO_P(L"\\anim.gif");
         {
             std::ofstream out(std::filesystem::path(gif_path), std::ios::binary);
             out.write(reinterpret_cast<const char*>(gif), sizeof(gif));
@@ -515,7 +516,7 @@ private slots:
         QVERIFY2(anim.frames.size() >= 2, anim.error.c_str());
         QCOMPARE(anim.delays_ms.size(), anim.frames.size());
 
-        auto broken = decodeForQuickLook(base(tmp) + L"\\missing.png");
+        auto broken = decodeForQuickLook(base(tmp) + IAO_P(L"\\missing.png"));
         QVERIFY(broken.frames.empty());
         QVERIFY(!broken.error.empty());
     }
@@ -523,22 +524,22 @@ private slots:
     // ---------------------------------------------------------------- end-to-end in the main window
     void endToEndQuickLookSimilarReferencesProvenanceAndHealth() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\Game";
-        const std::wstring src = base(tmp) + L"\\TinyPack";
-        savePng(ws + L"\\art\\red_slime.png", sprite(64, QColor(210, 40, 40)));
-        savePng(ws + L"\\art\\red_slime_small.png", sprite(64, QColor(210, 40, 40)).scaled(32, 32));
-        savePng(ws + L"\\art\\blue_checker.png", sprite(64, QColor(30, 60, 220), 1));
+        const std::wstring ws = base(tmp) + IAO_P(L"\\Game");
+        const std::wstring src = base(tmp) + IAO_P(L"\\TinyPack");
+        savePng(ws + IAO_P(L"\\art\\red_slime.png"), sprite(64, QColor(210, 40, 40)));
+        savePng(ws + IAO_P(L"\\art\\red_slime_small.png"), sprite(64, QColor(210, 40, 40)).scaled(32, 32));
+        savePng(ws + IAO_P(L"\\art\\blue_checker.png"), sprite(64, QColor(30, 60, 220), 1));
         {
-            std::ofstream(std::filesystem::path(ws + L"\\art\\broken.png"), std::ios::binary) << "nope";
-            std::ofstream(std::filesystem::path(ws + L"\\project.godot")) << "; godot";
+            std::ofstream(std::filesystem::path(ws + IAO_P(L"\\art\\broken.png")), std::ios::binary) << "nope";
+            std::ofstream(std::filesystem::path(ws + IAO_P(L"\\project.godot"))) << "; godot";
         }
-        savePng(src + L"\\Sprites\\coin.png", sprite(32, QColor(240, 200, 30)));
+        savePng(src + IAO_P(L"\\Sprites\\coin.png"), sprite(32, QColor(240, 200, 30)));
 
-        MainWindow win(optionsFor(base(tmp) + L"\\Data"));
+        MainWindow win(optionsFor(base(tmp) + IAO_P(L"\\Data")));
         std::string err;
         QVERIFY2(win.createAndActivateProject("E2E", ws, {src}, &err), err.c_str());
         auto snap = win.assetIndex().snapshot();
-        const AssetEntry* red = snap->findAssetByPath(platform::canonicalPath(ws + L"\\art\\red_slime.png", true).value());
+        const AssetEntry* red = snap->findAssetByPath(platform::canonicalPath(ws + IAO_P(L"\\art\\red_slime.png"), true).value());
         QVERIFY(red != nullptr);
 
         // Copy references.
@@ -572,16 +573,16 @@ private slots:
         pack.license = "CC0 1.0";
         pack.credit_line = "Tiny Pack by Mo (CC0)";
         QVERIFY(win.metadataRepo().upsertSourcePack(win.projectRegistry().activeId(), pack));
-        const FolderEntry* art = snap->findFolderByPath(platform::canonicalPath(ws + L"\\art", true).value());
-        win.actionDropExternalFiles(art->id, {platform::canonicalPath(src + L"\\Sprites\\coin.png", true).value()});
+        const FolderEntry* art = snap->findFolderByPath(platform::canonicalPath(ws + IAO_P(L"\\art"), true).value());
+        win.actionDropExternalFiles(art->id, {platform::canonicalPath(src + IAO_P(L"\\Sprites\\coin.png"), true).value()});
         QTRY_VERIFY_WITH_TIMEOUT(!win.coordinator().isBusy(), 10000);
-        const std::wstring imported = platform::canonicalPath(ws + L"\\art\\coin.png", true).value_or(L"");
+        const std::wstring imported = platform::canonicalPath(ws + IAO_P(L"\\art\\coin.png"), true).value_or(L"");
         QVERIFY(!imported.empty());
         const auto origin = win.metadataRepo().getAssetOrigin(win.projectRegistry().activeId(), imported);
         QVERIFY(origin.has_value());
         QVERIFY(platform::equalsOrdinalIgnoreCase(origin->source_root, pack.root));
 
-        const std::wstring credits_path = base(tmp) + L"\\CREDITS.md";
+        const std::wstring credits_path = base(tmp) + IAO_P(L"\\CREDITS.md");
         win.gridPanel()->restoreSelectedAssetIds({});
         win.actionExportCredits(credits_path);
         std::ifstream cin{std::filesystem::path(credits_path)};
@@ -594,7 +595,7 @@ private slots:
         win.thumbnailPipeline().submitSingle([&]() {
             ThumbnailRequest r;
             const AssetEntry* b = win.assetIndex().snapshot()->findAssetByPath(
-                platform::canonicalPath(ws + L"\\art\\broken.png", true).value());
+                platform::canonicalPath(ws + IAO_P(L"\\art\\broken.png"), true).value());
             r.asset_id = b->id;
             r.path = b->path;
             r.path_cf = b->path_cf;
@@ -611,9 +612,9 @@ private slots:
     // Thumbnails and metadata survive restarts (second session decodes nothing it already knows).
     void persistentCacheWarmsSecondSession() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\WS";
-        for (int i = 0; i < 12; ++i) savePng(ws + L"\\s" + std::to_wstring(i) + L".png", sprite(96, QColor(20 * i, 120, 200)));
-        const std::wstring data = base(tmp) + L"\\Data";
+        const std::wstring ws = base(tmp) + IAO_P(L"\\WS");
+        for (int i = 0; i < 12; ++i) savePng(ws + IAO_P(L"\\s") + std::to_wstring(i) + L".png", sprite(96, QColor(20 * i, 120, 200)));
+        const std::wstring data = base(tmp) + IAO_P(L"\\Data");
         {
             MainWindow win(optionsFor(data));
             QVERIFY(win.createAndActivateProject("Warm", ws));

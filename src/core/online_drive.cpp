@@ -22,8 +22,16 @@
 #include <QUrl>
 #include <QUrlQuery>
 
+#ifdef _WIN32
 #include <windows.h>
 #include <dpapi.h>
+#else
+#include <QCryptographicHash>
+#include <QMessageAuthenticationCode>
+#include <QRandomGenerator>
+#include <QSaveFile>
+#include <QStandardPaths>
+#endif
 
 #include <algorithm>
 #include <memory>
@@ -665,6 +673,71 @@ std::optional<DriveToken> parseTokenResponse(const QByteArray& json, qint64 now,
     return t;
 }
 
+#ifndef _WIN32
+namespace {
+// Linux has no DPAPI. The tokens are encrypted with a random 64-byte key kept in a file only this user can read
+// (~/.config/PixelTrunk/drive.key, mode 0600), the same protection a desktop keyring falls back to when it is
+// locked. Cipher: SHA-256 in counter mode as the keystream; HMAC-SHA-256 over the whole record, so a changed file
+// is rejected instead of decoded into garbage.
+QByteArray userKey() {
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QStringLiteral("/PixelTrunk");
+    const QString path = dir + QStringLiteral("/drive.key");
+    QFile f(path);
+    if (f.open(QIODevice::ReadOnly)) {
+        const QByteArray k = f.readAll();
+        if (k.size() == 64) return k;
+    }
+    QDir().mkpath(dir);
+    QByteArray k(64, Qt::Uninitialized);
+    QRandomGenerator::system()->generate(reinterpret_cast<quint32*>(k.data()), reinterpret_cast<quint32*>(k.data() + k.size()));
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly)) return {};
+    out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    out.write(k);
+    if (!out.commit()) return {};
+    QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return k;
+}
+
+QByteArray keystreamXor(const QByteArray& key, const QByteArray& nonce, const QByteArray& data) {
+    QByteArray out(data);
+    for (qsizetype off = 0, block = 0; off < out.size(); off += 32, ++block) {
+        QCryptographicHash h(QCryptographicHash::Sha256);
+        h.addData(key);
+        h.addData(nonce);
+        const quint64 ctr = static_cast<quint64>(block);
+        h.addData(QByteArrayView(reinterpret_cast<const char*>(&ctr), sizeof ctr));
+        const QByteArray ks = h.result();
+        for (qsizetype i = 0; i < 32 && off + i < out.size(); ++i) out[off + i] = static_cast<char>(out[off + i] ^ ks[i]);
+    }
+    return out;
+}
+constexpr char kMagic[] = "PTX1";
+}  // namespace
+
+QByteArray protectForUser(const QByteArray& plain) {
+    const QByteArray key = userKey();
+    if (key.isEmpty()) return {};
+    QByteArray nonce(16, Qt::Uninitialized);
+    QRandomGenerator::system()->generate(reinterpret_cast<quint32*>(nonce.data()), reinterpret_cast<quint32*>(nonce.data() + nonce.size()));
+    QByteArray rec = QByteArray(kMagic, 4) + nonce + keystreamXor(key.left(32), nonce, plain);
+    rec += QMessageAuthenticationCode::hash(rec, key.mid(32), QCryptographicHash::Sha256);
+    return rec;
+}
+
+QByteArray unprotectForUser(const QByteArray& cipher) {
+    if (cipher.size() < 4 + 16 + 32 || !cipher.startsWith(QByteArray(kMagic, 4))) return {};
+    const QByteArray key = userKey();
+    if (key.isEmpty()) return {};
+    const QByteArray body = cipher.left(cipher.size() - 32);
+    const QByteArray mac = QMessageAuthenticationCode::hash(body, key.mid(32), QCryptographicHash::Sha256);
+    // Constant-time compare.
+    unsigned char diff = 0;
+    for (qsizetype i = 0; i < 32; ++i) diff |= static_cast<unsigned char>(mac[i] ^ cipher[cipher.size() - 32 + i]);
+    if (diff != 0) return {};
+    return keystreamXor(key.left(32), body.mid(4, 16), body.mid(20));
+}
+#else
 QByteArray protectForUser(const QByteArray& plain) {
     DATA_BLOB in{static_cast<DWORD>(plain.size()), reinterpret_cast<BYTE*>(const_cast<char*>(plain.constData()))};
     DATA_BLOB out{};
@@ -683,6 +756,7 @@ QByteArray unprotectForUser(const QByteArray& cipher) {
     LocalFree(out.pbData);
     return r;
 }
+#endif
 
 bool saveDriveTokens(const std::wstring& file, const std::map<DriveProvider, DriveToken>& tokens, std::string* err) {
     QJsonObject o;

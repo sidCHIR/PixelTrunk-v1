@@ -70,11 +70,16 @@ std::string resolveConcreteThemeMode(std::string_view theme_mode) {
         if (platform::detectWindowsAppsUseLightTheme()) {
             return "light";
         }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         if (const auto* hints = QGuiApplication::styleHints()) {
             if (hints->colorScheme() == Qt::ColorScheme::Light) {
                 return "light";
             }
         }
+#else
+        // Qt 6.4 (Linux builds): judge the desktop's light/dark choice by its window colour.
+        if (QGuiApplication::palette().color(QPalette::Window).lightness() > 128) return "light";
+#endif
         return "dark";
     }
     return "dark";
@@ -294,8 +299,11 @@ QString buildStylesheet(const ThemeTokens& t) {
     const QString chevron_svg = (t.mode == "light")
                                     ? QStringLiteral(":/assets/chevron_down_light.svg")
                                     : QStringLiteral(":/assets/chevron_down_dark.svg");
-    const QString font_stack = QStringLiteral("\"Geist\", \"Segoe UI Variable Text\", \"Segoe UI\", sans-serif");
-    const QString mono_stack = QStringLiteral("\"Geist Mono\", Consolas, monospace");
+    // Geist and Geist Mono ship inside the app. When they loaded, name only them: Qt before 6.5 reads just one
+    // family from a style sheet's list and fell through to the generic face on Linux.
+    const QString font_stack = uiFontFamily() == QLatin1String("Geist") ? QStringLiteral("\"Geist\"")
+                                                                        : QStringLiteral("\"Segoe UI Variable Text\", \"Segoe UI\", sans-serif");
+    const QString mono_stack = QStringLiteral("\"%1\"").arg(monoFontFamily());
 
     QString qss = QStringLiteral(R"QSS(
     QMainWindow, QDialog {

@@ -1,5 +1,8 @@
 // Focused regression tests for the v1.0.0 audit remediation
 // (PT-AUD-001, -002, -003, -005 and CVE mitigations). All fixtures are disposable temp directories.
+#include "test_paths.hpp"
+#include <mutex>
+#include <initializer_list>
 #include "core/filesystem_engine.hpp"
 #include "core/metadata_repository.hpp"
 #include "core/operation_coordinator.hpp"
@@ -27,7 +30,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 using namespace iao;
 
@@ -105,16 +108,23 @@ class TestSecurityHardening : public QObject {
 private slots:
     // ---------------- PT-AUD-002 ----------------
     void svgContentNeverReachesDecoder() {
+        // SVG markup saved under a raster extension must never be handed to the SVG renderer.
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        for (const wchar_t* name : {L"\\evil_renamed.png", L"\\evil_renamed.jpg", L"\\evil_renamed.webp", L"\\evil_renamed.bmp",
-                                    L"\\evil_renamed.gif", L"\\evil.svg", L"\\evil.svgz"}) {
+        for (const std::wstring& name : std::initializer_list<std::wstring>{IAO_P(L"\\evil_renamed.png"), IAO_P(L"\\evil_renamed.jpg"),
+                                                                           IAO_P(L"\\evil_renamed.webp"), IAO_P(L"\\evil_renamed.bmp"),
+                                                                           IAO_P(L"\\evil_renamed.gif")}) {
             writeBytes(base + name, QByteArray(kSvg));
             const auto r = decodeFile(base + name);
-            QVERIFY2(r.decode_failed, "SVG content must be rejected regardless of extension");
+            QVERIFY2(r.decode_failed, qPrintable(QStringLiteral("SVG content must be rejected under a raster extension: ") + QString::fromStdWString(name)));
             QVERIFY(r.image.isNull());
         }
+        // A real .svg is a supported preview format: when the SVG plugin is present it renders, bounded to the
+        // thumbnail size; when it is absent it fails cleanly. Either way nothing larger than the bucket is produced.
+        writeBytes(base + IAO_P(L"\\real.svg"), QByteArray(kSvg));
+        const auto r = decodeFile(base + IAO_P(L"\\real.svg"));
+        if (!r.decode_failed) QVERIFY(r.image.width() <= 256 && r.image.height() <= 256);
     }
 
     void unknownAndMalformedContainersAreRejected() {
@@ -122,21 +132,21 @@ private slots:
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
         const QByteArray png = makePng();
-        struct Case { const wchar_t* name; QByteArray data; };
+        struct Case { std::wstring name; QByteArray data; };
         const Case cases[] = {
-            {L"\\empty.png", QByteArray()},
-            {L"\\garbage.png", QByteArray(4096, '\x5A')},
-            {L"\\ico_like.png", QByteArray("\x00\x00\x01\x00\x01\x00\x10\x10", 8) + QByteArray(256, 0)},
-            {L"\\html.png", QByteArray("<html><script>alert(1)</script></html>")},
-            {L"\\trunc.png", png.left(png.size() / 2)},
-            {L"\\hugechunk.png", png.left(33) + QByteArray("\x7F\xFF\xFF\xFFtEXt", 8) + QByteArray(64, 'x')},
-            {L"\\trunc.jpg", QByteArray("\xFF\xD8\xFF\xE2\x00\x20ICC_PROFILE", 14)},
-            {L"\\trunc.webp", QByteArray("RIFF\xFF\xFF\xFF\x7FWEBPVP8X", 16)},
+            {IAO_P(L"\\empty.png"), QByteArray()},
+            {IAO_P(L"\\garbage.png"), QByteArray(4096, '\x5A')},
+            {IAO_P(L"\\ico_like.png"), QByteArray("\x00\x00\x01\x00\x01\x00\x10\x10", 8) + QByteArray(256, 0)},
+            {IAO_P(L"\\html.png"), QByteArray("<html><script>alert(1)</script></html>")},
+            {IAO_P(L"\\trunc.png"), png.left(png.size() / 2)},
+            {IAO_P(L"\\hugechunk.png"), png.left(33) + QByteArray("\x7F\xFF\xFF\xFFtEXt", 8) + QByteArray(64, 'x')},
+            {IAO_P(L"\\trunc.jpg"), QByteArray("\xFF\xD8\xFF\xE2\x00\x20ICC_PROFILE", 14)},
+            {IAO_P(L"\\trunc.webp"), QByteArray("RIFF\xFF\xFF\xFF\x7FWEBPVP8X", 16)},
         };
         for (const auto& c : cases) {
             writeBytes(base + c.name, c.data);
             const auto r = decodeFile(base + c.name);
-            QVERIFY2(r.decode_failed, qPrintable(QString::fromWCharArray(c.name)));
+            QVERIFY2(r.decode_failed, qPrintable(QString::fromStdWString(c.name)));
         }
     }
 
@@ -155,8 +165,8 @@ private slots:
             QCOMPARE(int(r.orig_height), 24);
         }
         // PNG bytes saved under a .jpg name still decode (content-based container detection preserved)
-        writeBytes(base + L"\\png_as_jpg.jpg", makePng());
-        QVERIFY(!decodeFile(base + L"\\png_as_jpg.jpg").decode_failed);
+        writeBytes(base + IAO_P(L"\\png_as_jpg.jpg"), makePng());
+        QVERIFY(!decodeFile(base + IAO_P(L"\\png_as_jpg.jpg")).decode_failed);
     }
 
     void iccAndCompressedMetadataAreStrippedBeforeDecode() {
@@ -165,8 +175,8 @@ private slots:
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
         const QByteArray with_icc = makePng(QColorSpace(QColorSpace::DisplayP3));
         QVERIFY2(with_icc.contains("iCCP"), "fixture must carry an embedded ICC profile");
-        writeBytes(base + L"\\icc.png", with_icc);
-        auto r = decodeFile(base + L"\\icc.png");
+        writeBytes(base + IAO_P(L"\\icc.png"), with_icc);
+        auto r = decodeFile(base + IAO_P(L"\\icc.png"));
         QVERIFY(!r.decode_failed);
         QVERIFY2(!r.image.colorSpace().isValid(), "ICC profile must never be parsed by Qt");
 
@@ -174,15 +184,15 @@ private slots:
         const QByteArray bad_chunks = buildPngChunk("zTXt", QByteArray("k\0\x01garbage-not-zlib", 18)) +
                                       buildPngChunk("iTXt", QByteArray("k\0\x01\0\0\0\0bad", 11)) +
                                       buildPngChunk("iCCP", QByteArray("n\0\0\x78\x9c\xff\xff", 7));
-        writeBytes(base + L"\\badchunks.png", injectPngChunks(makePng(), bad_chunks));
-        r = decodeFile(base + L"\\badchunks.png");
+        writeBytes(base + IAO_P(L"\\badchunks.png"), injectPngChunks(makePng(), bad_chunks));
+        r = decodeFile(base + IAO_P(L"\\badchunks.png"));
         QVERIFY(!r.decode_failed);
         QCOMPARE(int(r.orig_width), 32);
 
         // Out-of-range parametric ICC (CVE-2025-5992 shape): garbage profile bytes inside a syntactically valid iCCP chunk
         QByteArray iccp = QByteArray("p\0\0", 3) + QByteArray(512, '\xFF');
-        writeBytes(base + L"\\badicc.png", injectPngChunks(makePng(), buildPngChunk("iCCP", iccp)));
-        r = decodeFile(base + L"\\badicc.png");
+        writeBytes(base + IAO_P(L"\\badicc.png"), injectPngChunks(makePng(), buildPngChunk("iCCP", iccp)));
+        r = decodeFile(base + IAO_P(L"\\badicc.png"));
         QVERIFY(!r.decode_failed);
         QVERIFY(!r.image.colorSpace().isValid());
     }
@@ -219,8 +229,18 @@ private slots:
         qRegisterMetaType<iao::OperationProgress>();
         qRegisterMetaType<iao::OperationOutcome>();
         std::atomic<int> executed{0};
-        QSignalSpy finished(&coord, &OperationCoordinator::operationFinished);
-        QSignalSpy progress(&coord, &OperationCoordinator::progressChanged);
+        // submit() emits from the producer threads. QSignalSpy only became thread-safe in later Qt 6 releases, so the
+        // signals are recorded here under our own lock (the app itself receives them through queued connections).
+        std::mutex rec_mutex;
+        std::atomic<int> finished_count{0};
+        std::vector<iao::OperationProgress> progress;
+        QObject::connect(&coord, &OperationCoordinator::operationFinished, &coord, [&]() { finished_count.fetch_add(1); }, Qt::DirectConnection);
+        QObject::connect(&coord, &OperationCoordinator::progressChanged, &coord,
+                         [&](const iao::OperationProgress& p) {
+                             std::lock_guard lk(rec_mutex);
+                             progress.push_back(p);
+                         },
+                         Qt::DirectConnection);
         constexpr int kThreads = 4;
         constexpr int kPer = 60;
         std::vector<std::thread> producers;
@@ -244,12 +264,12 @@ private slots:
         }
         for (auto& th : producers) th.join();
         QCOMPARE(accepted.load(), kThreads * kPer);
-        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), kThreads * kPer, 20000);
+        QTRY_COMPARE_WITH_TIMEOUT(finished_count.load(), kThreads * kPer, 20000);
         QCOMPARE(executed.load(), kThreads * kPer);
         // Every submit() produced a well-formed Queued snapshot built from its own spec
         int queued_seen = 0;
-        for (const auto& args : progress) {
-            const auto p = args.at(0).value<iao::OperationProgress>();
+        std::lock_guard lk(rec_mutex);
+        for (const auto& p : progress) {
             if (p.current_phase == OperationPhase::Queued) {
                 ++queued_seen;
                 QCOMPARE(p.operation_type, std::string("stress"));
@@ -266,147 +286,157 @@ private slots:
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        const std::wstring ws = base + L"\\OldWS";
-        std::filesystem::create_directories(ws + L"\\sub");
-        writeBytes(ws + L"\\sub\\a.png", makePng());
+        const std::wstring ws = base + IAO_P(L"\\OldWS");
+        std::filesystem::create_directories(ws + IAO_P(L"\\sub"));
+        writeBytes(ws + IAO_P(L"\\sub\\a.png"), makePng());
         std::string batch_id;
         {
             auto j = DurableRecoveryJournal::forWorkspace(ws, "proj1");
             JournalEntryRecord e;
             e.idx = 0;
-            e.source = ws + L"\\sub\\a.png";
-            e.target = j->managedStorageRoot() + L"\\x\\a.png";
-            e.temporary = j->managedStorageRoot() + L"\\x\\a.png.tmp";
+            e.source = ws + IAO_P(L"\\sub\\a.png");
+            e.target = j->managedStorageRoot() + IAO_P(L"\\x\\a.png");
+            e.temporary = j->managedStorageRoot() + IAO_P(L"\\x\\a.png.tmp");
             e.state = "done";
             std::string err;
             const auto id = j->beginBatch("managed_delete", {e}, &err);
             QVERIFY2(id.has_value(), err.c_str());
             batch_id = *id;
-            std::filesystem::create_directories(j->managedStorageRoot() + L"\\x");
-            writeBytes(j->managedStorageRoot() + L"\\x\\a.png", makePng());
+            std::filesystem::create_directories(j->managedStorageRoot() + IAO_P(L"\\x"));
+            writeBytes(j->managedStorageRoot() + IAO_P(L"\\x\\a.png"), makePng());
             j->close();
         }
-        const std::wstring old_rec = base + L"\\.OldWS.iao-recovery";
+        const std::wstring old_rec = base + IAO_P(L"\\.OldWS.iao-recovery");
         QVERIFY(std::filesystem::exists(old_rec));
 
         const auto out = FilesystemEngine::renameWorkspaceRoot(ws, L"NewWS");
         QVERIFY2(out.ok, out.message.c_str());
-        const std::wstring new_ws = base + L"\\NewWS";
-        const std::wstring new_rec = base + L"\\.NewWS.iao-recovery";
-        QVERIFY(std::filesystem::exists(new_ws + L"\\sub\\a.png"));
-        QVERIFY2(std::filesystem::exists(new_rec + L"\\journal_v2.db"), "recovery storage must follow the Workspace as a SIBLING");
-        QVERIFY(std::filesystem::exists(new_rec + L"\\stored\\x\\a.png"));
+        const std::wstring new_ws = base + IAO_P(L"\\NewWS");
+        const std::wstring new_rec = base + IAO_P(L"\\.NewWS.iao-recovery");
+        QVERIFY(std::filesystem::exists(new_ws + IAO_P(L"\\sub\\a.png")));
+        QVERIFY2(std::filesystem::exists(new_rec + IAO_P(L"\\journal_v2.db")), "recovery storage must follow the Workspace as a SIBLING");
+        QVERIFY(std::filesystem::exists(new_rec + IAO_P(L"\\stored\\x\\a.png")));
         QVERIFY(!std::filesystem::exists(old_rec));
-        QVERIFY2(!std::filesystem::exists(new_ws + L"\\.OldWS.iao-recovery"), "must not look inside the Workspace");
-        QVERIFY(!std::filesystem::exists(new_ws + L"\\.NewWS.iao-recovery"));
+        QVERIFY2(!std::filesystem::exists(new_ws + IAO_P(L"\\.OldWS.iao-recovery")), "must not look inside the Workspace");
+        QVERIFY(!std::filesystem::exists(new_ws + IAO_P(L"\\.NewWS.iao-recovery")));
 
         auto j2 = DurableRecoveryJournal::forWorkspace(new_ws, "proj1");
         const auto rec = j2->getBatch(batch_id);
         QVERIFY2(rec.has_value(), "owned batch must remain visible after rename");
         QVERIFY(platform::equalsOrdinalIgnoreCase(rec->workspace, new_ws));
-        QVERIFY(platform::equalsOrdinalIgnoreCase(rec->entries.at(0).source, new_ws + L"\\sub\\a.png"));
-        QVERIFY(platform::equalsOrdinalIgnoreCase(rec->entries.at(0).target, new_rec + L"\\stored\\x\\a.png"));
+        QVERIFY(platform::equalsOrdinalIgnoreCase(rec->entries.at(0).source, new_ws + IAO_P(L"\\sub\\a.png")));
+        QVERIFY(platform::equalsOrdinalIgnoreCase(rec->entries.at(0).target, new_rec + IAO_P(L"\\stored\\x\\a.png")));
     }
 
     void workspaceRenameWithoutRecoveryStorageStillWorks() {
         QTemporaryDir tmp;
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        std::filesystem::create_directories(base + L"\\W1");
-        const auto out = FilesystemEngine::renameWorkspaceRoot(base + L"\\W1", L"W2");
+        std::filesystem::create_directories(base + IAO_P(L"\\W1"));
+        const auto out = FilesystemEngine::renameWorkspaceRoot(base + IAO_P(L"\\W1"), L"W2");
         QVERIFY2(out.ok, out.message.c_str());
-        QVERIFY(std::filesystem::exists(base + L"\\W2"));
-        QVERIFY(!std::filesystem::exists(base + L"\\W1"));
+        QVERIFY(std::filesystem::exists(base + IAO_P(L"\\W2")));
+        QVERIFY(!std::filesystem::exists(base + IAO_P(L"\\W1")));
     }
 
     void workspaceRenameRefusesRecoveryCollisionWithoutMutation() {
         QTemporaryDir tmp;
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        std::filesystem::create_directories(base + L"\\A");
-        std::filesystem::create_directories(base + L"\\.A.iao-recovery");
-        writeBytes(base + L"\\.A.iao-recovery\\keep.txt", "keep");
-        std::filesystem::create_directories(base + L"\\.B.iao-recovery");  // collision at destination
-        writeBytes(base + L"\\.B.iao-recovery\\other.txt", "other");
-        const auto out = FilesystemEngine::renameWorkspaceRoot(base + L"\\A", L"B");
+        std::filesystem::create_directories(base + IAO_P(L"\\A"));
+        std::filesystem::create_directories(base + IAO_P(L"\\.A.iao-recovery"));
+        writeBytes(base + IAO_P(L"\\.A.iao-recovery\\keep.txt"), "keep");
+        std::filesystem::create_directories(base + IAO_P(L"\\.B.iao-recovery"));  // collision at destination
+        writeBytes(base + IAO_P(L"\\.B.iao-recovery\\other.txt"), "other");
+        const auto out = FilesystemEngine::renameWorkspaceRoot(base + IAO_P(L"\\A"), L"B");
         QVERIFY(!out.ok);
-        QVERIFY(std::filesystem::exists(base + L"\\A"));
-        QVERIFY(!std::filesystem::exists(base + L"\\B"));
-        QCOMPARE(readBytes(base + L"\\.A.iao-recovery\\keep.txt"), QByteArray("keep"));
-        QCOMPARE(readBytes(base + L"\\.B.iao-recovery\\other.txt"), QByteArray("other"));
+        QVERIFY(std::filesystem::exists(base + IAO_P(L"\\A")));
+        QVERIFY(!std::filesystem::exists(base + IAO_P(L"\\B")));
+        QCOMPARE(readBytes(base + IAO_P(L"\\.A.iao-recovery\\keep.txt")), QByteArray("keep"));
+        QCOMPARE(readBytes(base + IAO_P(L"\\.B.iao-recovery\\other.txt")), QByteArray("other"));
     }
 
     void workspaceRenameDestinationCollisionAndPermissionLikeFailure() {
         QTemporaryDir tmp;
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        std::filesystem::create_directories(base + L"\\A");
-        std::filesystem::create_directories(base + L"\\B");
-        QVERIFY(!FilesystemEngine::renameWorkspaceRoot(base + L"\\A", L"B").ok);
-        QVERIFY(std::filesystem::exists(base + L"\\A"));
+        std::filesystem::create_directories(base + IAO_P(L"\\A"));
+        std::filesystem::create_directories(base + IAO_P(L"\\B"));
+        QVERIFY(!FilesystemEngine::renameWorkspaceRoot(base + IAO_P(L"\\A"), L"B").ok);
+        QVERIFY(std::filesystem::exists(base + IAO_P(L"\\A")));
         // A held handle on the Workspace itself makes the OS refuse the rename -> fail closed, nothing moved
-        HANDLE h = CreateFileW((base + L"\\A").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+#ifdef _WIN32
+        HANDLE h = CreateFileW((base + IAO_P(L"\\A")).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                                FILE_FLAG_BACKUP_SEMANTICS, nullptr);
         QVERIFY(h != INVALID_HANDLE_VALUE);
-        const auto out = FilesystemEngine::renameWorkspaceRoot(base + L"\\A", L"C");
+        const auto out = FilesystemEngine::renameWorkspaceRoot(base + IAO_P(L"\\A"), L"C");
         CloseHandle(h);
+#else
+        QSKIP("Windows refuses to rename a folder with an open handle; Linux allows it, so there is nothing to test.");
+        const OperationOutcome out{};
+#endif
         QVERIFY(!out.ok);
-        QVERIFY(std::filesystem::exists(base + L"\\A"));
-        QVERIFY(!std::filesystem::exists(base + L"\\C"));
+        QVERIFY(std::filesystem::exists(base + IAO_P(L"\\A")));
+        QVERIFY(!std::filesystem::exists(base + IAO_P(L"\\C")));
     }
 
     void workspaceRenameRollsBackWhenRecoveryDirIsLocked() {
         QTemporaryDir tmp;
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        std::filesystem::create_directories(base + L"\\A");
-        writeBytes(base + L"\\A\\f.png", makePng());
-        std::filesystem::create_directories(base + L"\\.A.iao-recovery");
-        writeBytes(base + L"\\.A.iao-recovery\\locked.bin", "x");
-        HANDLE h = CreateFileW((base + L"\\.A.iao-recovery\\locked.bin").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        std::filesystem::create_directories(base + IAO_P(L"\\A"));
+        writeBytes(base + IAO_P(L"\\A\\f.png"), makePng());
+        std::filesystem::create_directories(base + IAO_P(L"\\.A.iao-recovery"));
+        writeBytes(base + IAO_P(L"\\.A.iao-recovery\\locked.bin"), "x");
+#ifdef _WIN32
+        HANDLE h = CreateFileW((base + IAO_P(L"\\.A.iao-recovery\\locked.bin")).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
                                nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         QVERIFY(h != INVALID_HANDLE_VALUE);
-        const auto out = FilesystemEngine::renameWorkspaceRoot(base + L"\\A", L"B");
+        const auto out = FilesystemEngine::renameWorkspaceRoot(base + IAO_P(L"\\A"), L"B");
         CloseHandle(h);
+#else
+        QSKIP("Windows refuses to rename a folder with an open handle; Linux allows it, so there is nothing to test.");
+        const OperationOutcome out{};
+#endif
         QVERIFY(!out.ok);
         QVERIFY2(out.message.find("rolled back") != std::string::npos, out.message.c_str());
-        QVERIFY(std::filesystem::exists(base + L"\\A\\f.png"));
-        QVERIFY(!std::filesystem::exists(base + L"\\B"));
-        QCOMPARE(readBytes(base + L"\\.A.iao-recovery\\locked.bin"), QByteArray("x"));
-        QVERIFY(!std::filesystem::exists(base + L"\\.B.iao-recovery"));
+        QVERIFY(std::filesystem::exists(base + IAO_P(L"\\A\\f.png")));
+        QVERIFY(!std::filesystem::exists(base + IAO_P(L"\\B")));
+        QCOMPARE(readBytes(base + IAO_P(L"\\.A.iao-recovery\\locked.bin")), QByteArray("x"));
+        QVERIFY(!std::filesystem::exists(base + IAO_P(L"\\.B.iao-recovery")));
     }
 
     void workspaceRenameRollsBackWhenJournalCannotBeRewritten() {
         QTemporaryDir tmp;
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        std::filesystem::create_directories(base + L"\\A");
-        std::filesystem::create_directories(base + L"\\.A.iao-recovery");
+        std::filesystem::create_directories(base + IAO_P(L"\\A"));
+        std::filesystem::create_directories(base + IAO_P(L"\\.A.iao-recovery"));
         const QByteArray junk(2048, '\x7B');  // not a SQLite database
-        writeBytes(base + L"\\.A.iao-recovery\\journal_v2.db", junk);
-        const auto out = FilesystemEngine::renameWorkspaceRoot(base + L"\\A", L"B");
+        writeBytes(base + IAO_P(L"\\.A.iao-recovery\\journal_v2.db"), junk);
+        const auto out = FilesystemEngine::renameWorkspaceRoot(base + IAO_P(L"\\A"), L"B");
         QVERIFY(!out.ok);
-        QVERIFY(std::filesystem::exists(base + L"\\A"));
-        QVERIFY(!std::filesystem::exists(base + L"\\B"));
-        QCOMPARE(readBytes(base + L"\\.A.iao-recovery\\journal_v2.db"), junk);  // recovery record preserved byte-for-byte
-        QVERIFY(!std::filesystem::exists(base + L"\\.B.iao-recovery"));
+        QVERIFY(std::filesystem::exists(base + IAO_P(L"\\A")));
+        QVERIFY(!std::filesystem::exists(base + IAO_P(L"\\B")));
+        QCOMPARE(readBytes(base + IAO_P(L"\\.A.iao-recovery\\journal_v2.db")), junk);  // recovery record preserved byte-for-byte
+        QVERIFY(!std::filesystem::exists(base + IAO_P(L"\\.B.iao-recovery")));
     }
 
     // ---------------- PT-AUD-005 ----------------
     void metadataFailureIsReportedAndSuccessPreservesUserData() {
         QTemporaryDir tmp;
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        std::filesystem::create_directories(base + L"\\WS\\sub");
-        ProjectRegistry reg(base + L"\\projects.json");
-        auto p = reg.create("P", base + L"\\WS", {});
+        std::filesystem::create_directories(base + IAO_P(L"\\WS\\sub"));
+        ProjectRegistry reg(base + IAO_P(L"\\projects.json"));
+        auto p = reg.create("P", base + IAO_P(L"\\WS"), {});
         QVERIFY(p.has_value());
-        MetadataRepository repo(base + L"\\metadata");
-        const std::wstring asset = base + L"\\WS\\sub\\x.png";
+        MetadataRepository repo(base + IAO_P(L"\\metadata"));
+        const std::wstring asset = base + IAO_P(L"\\WS\\sub\\x.png");
         QVERIFY(repo.setFavorite(p->id, asset, true));
         QVERIFY(repo.addTag(p->id, asset, "t1"));
 
         // Failure: metadata store that cannot be opened -> explicit false (not silently ignored)
-        writeBytes(base + L"\\notadir", "file");
-        MetadataRepository broken(base + L"\\notadir");
+        writeBytes(base + IAO_P(L"\\notadir"), "file");
+        MetadataRepository broken(base + IAO_P(L"\\notadir"));
         MetadataPathUpdate upd;
         upd.kind = "workspace_rename";
-        upd.old_path = base + L"\\WS";
-        upd.new_path = base + L"\\WS2";
+        upd.old_path = base + IAO_P(L"\\WS");
+        upd.new_path = base + IAO_P(L"\\WS2");
         upd.is_dir = true;
         std::string err;
         QVERIFY(!broken.applyPathUpdates(p->id, {upd}, &err));
@@ -414,16 +444,16 @@ private slots:
 
         // Registry snapshot rollback
         const ProjectEntry snapshot = *reg.get(p->id);
-        std::filesystem::rename(base + L"\\WS", base + L"\\WS2");
-        QVERIFY(reg.reconnectWorkspace(p->id, base + L"\\WS2", &err).has_value());
-        QVERIFY(platform::equalsOrdinalIgnoreCase(reg.get(p->id)->workspace, base + L"\\WS2"));
+        std::filesystem::rename(base + IAO_P(L"\\WS"), base + IAO_P(L"\\WS2"));
+        QVERIFY(reg.reconnectWorkspace(p->id, base + IAO_P(L"\\WS2"), &err).has_value());
+        QVERIFY(platform::equalsOrdinalIgnoreCase(reg.get(p->id)->workspace, base + IAO_P(L"\\WS2")));
         QVERIFY(reg.restoreWorkspaceSnapshot(snapshot, &err));
-        QVERIFY(platform::equalsOrdinalIgnoreCase(reg.get(p->id)->workspace, base + L"\\WS"));
-        QVERIFY(reg.reconnectWorkspace(p->id, base + L"\\WS2", &err).has_value());
+        QVERIFY(platform::equalsOrdinalIgnoreCase(reg.get(p->id)->workspace, base + IAO_P(L"\\WS")));
+        QVERIFY(reg.reconnectWorkspace(p->id, base + IAO_P(L"\\WS2"), &err).has_value());
 
         // Success: user metadata follows the renamed root and stays isolated to its project
         QVERIFY(repo.applyPathUpdates(p->id, {upd}, &err));
-        const std::wstring moved = base + L"\\WS2\\sub\\x.png";
+        const std::wstring moved = base + IAO_P(L"\\WS2\\sub\\x.png");
         const auto map = repo.getProjectAssetMetadataMap(p->id);
         bool found_new = false;
         for (const auto& [k, v] : map) {

@@ -6,7 +6,8 @@ A fast, native C++20 / Qt 6 desktop asset organizer for indie game developers.
 
 ## Overview
 
-PixelTrunk is a native Windows desktop application built with C++20, Qt 6 Widgets, and SQLite 3 for browsing, organizing, tagging, and managing game development assets.
+PixelTrunk is a native desktop application for **Windows and Linux** (including the Steam Deck), built with C++20, Qt 6
+Widgets, and SQLite 3 for browsing, organizing, tagging, and managing game development assets.
 
 ## Editions
 
@@ -16,8 +17,15 @@ PixelTrunk is a native Windows desktop application built with C++20, Qt 6 Widget
   importing into engine projects, Unity AnimationClips and Unreal Paper2D sheets, the floating mini browser,
   drag-and-drop onto engines and collections, engine sync, and online drives (backup, browse, download, restore).
 
-Build either with `-DPIXELTRUNK_EDITION=FREE` or `-DPIXELTRUNK_EDITION=PRO`. Online backup needs your own app
-registrations: see [docs/ONLINE_BACKUP_SETUP.md](docs/ONLINE_BACKUP_SETUP.md).
+Build either with `-DPIXELTRUNK_EDITION=FREE` or `-DPIXELTRUNK_EDITION=PRO`. Release builds ship PixelTrunk's Google Drive and Dropbox app registrations; to build your own, see [docs/ONLINE_BACKUP_SETUP.md](docs/ONLINE_BACKUP_SETUP.md).
+
+## New in v2.5: Linux and handhelds
+
+- Native Linux builds of Free and Pro (x86_64, X11 and Wayland): unpack the `.tar.gz` and run `./PixelTrunk`;
+  `./install.sh` adds it to the application menu and the Steam Deck desktop. Data lives in `~/.local/share/PixelTrunk`.
+- On 1280 × 800 handhelds and small laptops PixelTrunk opens maximised with a compact layout.
+- Build on Linux: `cmake -G Ninja -DCMAKE_BUILD_TYPE=Release -DPIXELTRUNK_EDITION=PRO|FREE <src> && ninja`
+  (Qt 6.4+ dev packages); package with `scripts/package_linux.sh`.
 
 ## New in v2.3
 

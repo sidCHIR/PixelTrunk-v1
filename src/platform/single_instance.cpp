@@ -1,6 +1,7 @@
 #include "platform/single_instance.hpp"
 #include "platform/windows_platform.hpp"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -8,6 +9,14 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <QDir>
+#include <QStandardPaths>
+#include <cstdint>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#endif
 
 #include <QLocalServer>
 #include <QLocalSocket>
@@ -39,6 +48,7 @@ SingleInstanceGuard::~SingleInstanceGuard() {
 }
 
 bool SingleInstanceGuard::acquireOrActivate(int timeout_ms) {
+#ifdef _WIN32
     const std::wstring mutex_name = L"Local\\" + pipe_name_.toStdWString();
     HANDLE h = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
     const DWORD last_err = GetLastError();
@@ -46,8 +56,21 @@ bool SingleInstanceGuard::acquireOrActivate(int timeout_ms) {
         return false;  // Fail closed
     }
     mutex_handle_ = h;
+    const bool already_running = last_err == ERROR_ALREADY_EXISTS;
+#else
+    // Linux: an advisory lock on a per-user file plays the role of the named mutex. The kernel drops it when the
+    // process exits, even after a crash, so a stale lock never blocks the next start.
+    QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (dir.isEmpty()) dir = QDir::tempPath();
+    const QByteArray lock_path = QString(dir + QStringLiteral("/") + pipe_name_ + QStringLiteral(".lock")).toLocal8Bit();
+    const int fd = ::open(lock_path.constData(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) return false;  // Fail closed
+    const bool already_running = ::flock(fd, LOCK_EX | LOCK_NB) != 0;
+    if (already_running) ::close(fd);
+    else mutex_handle_ = reinterpret_cast<void*>(static_cast<std::intptr_t>(fd) + 1);  // +1: fd 0 must not read as "none"
+#endif
 
-    if (last_err == ERROR_ALREADY_EXISTS) {
+    if (already_running) {
         QLocalSocket sock;
         sock.connectToServer(pipe_name_);
         if (sock.waitForConnected(timeout_ms)) {
@@ -99,13 +122,20 @@ void SingleInstanceGuard::release() noexcept {
         server_ = nullptr;
     }
     if (mutex_handle_ != nullptr) {
+#ifdef _WIN32
         CloseHandle(static_cast<HANDLE>(mutex_handle_));
+#else
+        ::close(static_cast<int>(reinterpret_cast<std::intptr_t>(mutex_handle_) - 1));
+#endif
         mutex_handle_ = nullptr;
     }
     is_primary_ = false;
 }
 
 bool SingleInstanceGuard::isPythonRc62InstanceRunning() {
+#ifndef _WIN32
+    return false;  // the old Python edition only ever shipped for Windows
+#else
     const std::string payload = std::string("IndieAssetOrganizer_v09_SingleInstance:") + currentUserNameUtf8();
     const std::string hex = sha256BytesHex(payload.data(), payload.size()).substr(0, 20);
     const std::wstring py_mutex = L"Local\\iao_" + utf8ToWide(hex);
@@ -115,6 +145,7 @@ bool SingleInstanceGuard::isPythonRc62InstanceRunning() {
         return true;
     }
     return false;
+#endif
 }
 
 }  // namespace iao::platform

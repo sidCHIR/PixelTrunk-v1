@@ -291,14 +291,16 @@ std::wstring toExtendedPath(std::wstring_view path) {
     return n;
 }
 bool hasReparseAttribute(std::uint32_t a) noexcept { return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT) != 0; }
-bool isLinkReparseTag(std::uint32_t tag) noexcept { return tag == IO_REPARSE_TAG_SYMLINK || tag == IO_REPARSE_TAG_MOUNT_POINT; }
+// Same rule as Windows (name-surrogate bit 29, plus AppExecLink) so project data moved between systems reads the same.
+bool isLinkReparseTag(std::uint32_t tag) noexcept { return (tag & 0x20000000U) != 0 || tag == 0x8000001BU; }
 bool isLinkReparse(std::uint32_t a, std::uint32_t tag) noexcept { return hasReparseAttribute(a) && (tag == 0 || isLinkReparseTag(tag)); }
 bool pathIsLinkReparse(std::wstring_view path, std::uint32_t) { return pathIsLink(path); }
 bool pathIsLink(std::wstring_view path) {
     struct stat st {};
     return lstat(utf8Path(path).c_str(), &st) == 0 && S_ISLNK(st.st_mode);
 }
-bool isOnlineOnlyPlaceholder(std::uint32_t) noexcept { return false; }
+// Linux has no cloud placeholders of its own; the Windows rule is kept so attributes recorded on Windows read the same.
+bool isOnlineOnlyPlaceholder(std::uint32_t a) noexcept { return a != INVALID_FILE_ATTRIBUTES && (a & (0x00400000U | 0x00001000U)) != 0; }
 
 bool verifyNoReparseAncestors(std::wstring_view raw_path, std::string* error_out) {
     // Every existing component must be a real directory, not a symlink (same rule as junctions on Windows).
@@ -393,7 +395,7 @@ bool validateWindowsLeafName(std::wstring_view name, std::string* error_out) {
     static const wchar_t* kReserved[] = {L"CON", L"PRN", L"AUX", L"NUL", L"CLOCK$", L"CONIN$", L"CONOUT$"};
     for (const wchar_t* r : kReserved)
         if (stem == r) return fail("Name uses a reserved Windows device name.");
-    if (stem.size() == 4 && (stem.starts_with(L"COM") || stem.starts_with(L"LPT")) && stem[3] >= L'1' && stem[3] <= L'9')
+    if (stem.size() == 4 && (stem.starts_with(L"COM") || stem.starts_with(L"LPT")) && ((stem[3] >= L'1' && stem[3] <= L'9') || stem[3] == 0x00B9 || stem[3] == 0x00B2 || stem[3] == 0x00B3))
         return fail("Name uses a reserved Windows device name.");
     return true;
 }
@@ -445,6 +447,13 @@ std::optional<std::vector<DirEntryIdentity>> enumerateDirectoryEntries(std::wstr
         de.is_reparse = S_ISLNK(st.st_mode);
         de.reparse_tag = de.is_reparse ? IO_REPARSE_TAG_SYMLINK : 0;
         de.identity.is_directory = S_ISDIR(st.st_mode);
+        if (de.is_reparse) {
+            // A symlink's own lstat isn't a directory; report what it points at, as Windows does for a directory
+            // link, so the scanner lists linked folders it skips instead of silently dropping them.
+            struct stat target {};
+            const std::string full = utf8Path(normalizeSeparators(std::wstring(dir_path) + L"/" + de.name));
+            if (::stat(full.c_str(), &target) == 0) de.identity.is_directory = S_ISDIR(target.st_mode);
+        }
         de.identity.size_bytes = de.identity.is_directory ? 0 : static_cast<std::uint64_t>(st.st_size);
         de.identity.mtime_100ns = posixToFileTime(st.st_mtim.tv_sec, st.st_mtim.tv_nsec);
         de.identity.ctime_100ns = posixToFileTime(st.st_ctim.tv_sec, st.st_ctim.tv_nsec);
@@ -674,7 +683,15 @@ std::string currentUtcIso8601() {
 }
 
 std::wstring userHomeDirectory() { return normalizeSeparators(QDir::homePath().toStdWString()); }
-std::wstring defaultNativeDataDirectory() { return userHomeDirectory() + L"/.indie_asset_organizer_native"; }
+std::wstring defaultNativeDataDirectory() {
+    // Linux convention: $XDG_DATA_HOME/PixelTrunk (normally ~/.local/share/PixelTrunk). A folder from an earlier
+    // build in the home directory keeps being used so nothing is lost.
+    const std::wstring legacy = userHomeDirectory() + L"/.indie_asset_organizer_native";
+    if (QFileInfo(QString::fromStdWString(legacy)).isDir()) return legacy;
+    QString xdg = qEnvironmentVariable("XDG_DATA_HOME");
+    if (xdg.isEmpty() || !QDir::isAbsolutePath(xdg)) xdg = QDir::homePath() + QStringLiteral("/.local/share");
+    return normalizeSeparators(QString(xdg + QStringLiteral("/PixelTrunk")).toStdWString());
+}
 std::wstring defaultPythonRc62DataDirectory() { return userHomeDirectory() + L"/.indie_asset_organizer"; }
 std::string currentUserNameUtf8() {
     if (const passwd* pw = getpwuid(getuid()); pw && pw->pw_name) return pw->pw_name;
@@ -701,7 +718,7 @@ bool WorkspaceMutationLock::acquire(std::wstring_view canonical_workspace, std::
     const std::string digest = sha256BytesHex(folded.data(), folded.size()).substr(0, 24);
     QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     if (dir.isEmpty()) dir = QDir::tempPath();
-    const std::string file = (dir + QStringLiteral("/pixeltrunk_ws_%1.lock").arg(QString::fromStdString(digest))).toStdString();
+    const std::string file = QString(dir + QStringLiteral("/pixeltrunk_ws_%1.lock").arg(QString::fromStdString(digest))).toStdString();
     const int fd = open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0600);
     if (fd < 0) {
         if (error_out) *error_out = errnoMessage("Cannot create the Workspace lock", errno);

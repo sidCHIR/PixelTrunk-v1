@@ -7,7 +7,13 @@
 #include <QJsonObject>
 #include <QString>
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <QDir>
+#include <QFileInfo>
+#include <cstdlib>
+#endif
 
 #include <algorithm>
 #include <filesystem>
@@ -17,6 +23,7 @@ namespace iao::platform {
 
 namespace {
 
+#ifdef _WIN32
 std::wstring envVar(const wchar_t* name) {
     wchar_t buf[MAX_PATH * 2];
     const DWORD n = GetEnvironmentVariableW(name, buf, static_cast<DWORD>(std::size(buf)));
@@ -29,6 +36,9 @@ bool isDir(const std::wstring& p) {
     const DWORD a = GetFileAttributesW(p.c_str());
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
 }
+#else
+bool isDir(const std::wstring& p) { return !p.empty() && QFileInfo(QString::fromStdWString(p)).isDir(); }
+#endif
 
 void addUnique(std::vector<CloudFolder>& out, std::set<std::wstring>& seen, CloudFolder f) {
     if (!isDir(f.path)) return;
@@ -65,6 +75,26 @@ std::vector<CloudFolder> parseDropboxInfoJson(std::string_view json_utf8) {
 std::vector<CloudFolder> detectCloudFolders() {
     std::vector<CloudFolder> out;
     std::set<std::wstring> seen;
+#ifndef _WIN32
+    // Linux: Dropbox's official client writes ~/.dropbox/info.json; Google Drive and OneDrive have no official Linux
+    // client, so look for the folders the common sync tools create (Insync, rclone mounts, the onedrive client).
+    const QString home = QDir::homePath();
+    QFile info(home + QStringLiteral("/.dropbox/info.json"));
+    if (info.open(QIODevice::ReadOnly)) {
+        const QByteArray bytes = info.readAll();
+        for (auto& c : parseDropboxInfoJson(std::string_view(bytes.constData(), static_cast<std::size_t>(bytes.size())))) {
+            addUnique(out, seen, std::move(c));
+        }
+    }
+    const auto at = [&home](const char* rel) { return QString(home + QLatin1Char('/') + QLatin1String(rel)).toStdWString(); };
+    addUnique(out, seen, {CloudProvider::Dropbox, L"Dropbox", at("Dropbox")});
+    addUnique(out, seen, {CloudProvider::OneDrive, L"OneDrive", at("OneDrive")});
+    addUnique(out, seen, {CloudProvider::GoogleDrive, L"Google Drive", at("Google Drive")});
+    addUnique(out, seen, {CloudProvider::GoogleDrive, L"Google Drive", at("GoogleDrive")});
+    addUnique(out, seen, {CloudProvider::GoogleDrive, L"Google Drive", at("gdrive")});
+    addUnique(out, seen, {CloudProvider::GoogleDrive, L"Google Drive (Insync)", at("Insync")});
+    return out;
+#else
 
     // OneDrive: the desktop app publishes its folders through environment variables.
     addUnique(out, seen, {CloudProvider::OneDrive, L"OneDrive (Personal)", envVar(L"OneDriveConsumer")});
@@ -104,6 +134,7 @@ std::vector<CloudFolder> detectCloudFolders() {
         addUnique(out, seen, {CloudProvider::GoogleDrive, L"Google Drive", profile + L"\\My Drive"});
     }
     return out;
+#endif
 }
 
 bool isInsideCloudFolder(const std::wstring& path, const std::vector<CloudFolder>& folders, CloudFolder* out) {

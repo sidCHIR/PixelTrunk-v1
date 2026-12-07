@@ -2,6 +2,7 @@
 // image preparation for pixel art, the vector store, background indexing and the relevance check.
 // The ONNX models used here are tiny stand-ins with CLIP's inputs and outputs (tests/data/clip/make_test_models.py):
 // they make colour words match colours, which is enough to test the whole pipeline end to end.
+#include "test_paths.hpp"
 #include "core/blend_loader.hpp"
 #include "core/smart_index.hpp"
 #include "core/smart_search.hpp"
@@ -24,7 +25,11 @@ namespace {
 
 QString dataDir(const char* sub) {
     QString dir = QStringLiteral(PT_TEST_DATA_ROOT) + QLatin1Char('/') + QString::fromLatin1(sub);
-    if (dir.startsWith(QLatin1Char('/'))) dir.prepend(QStringLiteral("Z:"));
+#ifdef _WIN32
+#ifdef _WIN32
+    if (dir.startsWith(QLatin1Char('/'))) dir.prepend(QStringLiteral("Z:"));  // Linux path seen through Wine
+#endif
+#endif
     return QDir::toNativeSeparators(dir);
 }
 
@@ -121,7 +126,7 @@ private slots:
         QVERIFY(dot(q, red) > dot(q, green) + 0.3f);
         QVERIFY(enc->encodeText(QStringLiteral("   ")).empty());
         // Missing model files fail with a reason instead of crashing.
-        ClipModelFiles bad{L"Z:\\nope\\vision.onnx", L"Z:\\nope\\text.onnx"};
+        ClipModelFiles bad{IAO_P(L"Z:\\nope\\vision.onnx"), IAO_P(L"Z:\\nope\\text.onnx")};
         QVERIFY(!ClipEncoder::open(bad, 1, &err));
         QVERIFY(err.find("Image model") != std::string::npos);
     }
@@ -132,11 +137,11 @@ private slots:
         const std::wstring file = QDir::toNativeSeparators(tmp.filePath(QStringLiteral("p.ptemb"))).toStdWString();
         {
             EmbeddingStore st(file);
-            st.put(L"C:\\WS\\Red.png", 10, 1, {1, 0, 0, 0});
-            st.put(L"C:\\WS\\Mixed.png", 11, 2, {0.6f, 0.8f, 0, 0});
-            st.put(L"C:\\WS\\Blue.png", 12, 3, {0, 0, 1, 0});
-            QVERIFY(st.has(L"c:\\ws\\red.png", 10, 1));
-            QVERIFY(!st.has(L"c:\\ws\\red.png", 10, 2));  // edited since
+            st.put(IAO_P(L"C:\\WS\\Red.png"), 10, 1, {1, 0, 0, 0});
+            st.put(IAO_P(L"C:\\WS\\Mixed.png"), 11, 2, {0.6f, 0.8f, 0, 0});
+            st.put(IAO_P(L"C:\\WS\\Blue.png"), 12, 3, {0, 0, 1, 0});
+            QVERIFY(st.has(IAO_P(L"c:\\ws\\red.png"), 10, 1));
+            QVERIFY(!st.has(IAO_P(L"c:\\ws\\red.png"), 10, 2));  // edited since
             QVERIFY(st.save());
         }
         EmbeddingStore st(file);
@@ -144,14 +149,14 @@ private slots:
         QCOMPARE(st.dimension(), 4);
         auto r = st.rank({1, 0, 0, 0}, 10);
         QCOMPARE(int(r.size()), 3);
-        QCOMPARE(QString::fromStdWString(r[0].first), QStringLiteral("C:\\WS\\Red.png"));  // real spelling kept
+        QCOMPARE(QString::fromStdWString(r[0].first), IAO_QP(QStringLiteral("C:\\WS\\Red.png")));  // real spelling kept
         QVERIFY(std::abs(r[0].second - 1.0f) < 0.02f);
         QVERIFY(std::abs(r[1].second - 0.6f) < 0.02f);
-        QVERIFY(std::abs((*st.vectorOf(L"c:\\ws\\mixed.png"))[1] - 0.8f) < 0.02f);
-        st.prune({L"c:\\ws\\red.png"});
+        QVERIFY(std::abs((*st.vectorOf(IAO_P(L"c:\\ws\\mixed.png")))[1] - 0.8f) < 0.02f);
+        st.prune({IAO_P(L"c:\\ws\\red.png")});
         QCOMPARE(st.count(), std::size_t(1));
         // A different model dimension starts the store over.
-        st.put(L"C:\\WS\\x.png", 1, 1, {1, 0, 0, 0, 0, 0, 0, 0});
+        st.put(IAO_P(L"C:\\WS\\x.png"), 1, 1, {1, 0, 0, 0, 0, 0, 0, 0});
         QCOMPARE(st.dimension(), 8);
         QCOMPARE(st.count(), std::size_t(1));
         // Relative filtering keeps a minimum and drops the long tail.

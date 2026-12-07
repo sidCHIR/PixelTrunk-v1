@@ -12,8 +12,11 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "platform/win32_compat.hpp"
+#ifdef _WIN32
+#include <QFile>
 #include <psapi.h>
+#endif
 
 #include <QApplication>
 #include <QBuffer>
@@ -48,13 +51,25 @@ struct MemorySample {
 };
 
 MemorySample queryProcessMemoryMb() {
+    MemorySample out;
+#ifdef _WIN32
     PROCESS_MEMORY_COUNTERS pmc{};
     pmc.cb = sizeof(pmc);
-    MemorySample out;
     if (K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
         out.working_set_mb = static_cast<double>(pmc.WorkingSetSize) / (1024.0 * 1024.0);
         out.peak_working_set_mb = static_cast<double>(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0);
     }
+#else
+    // VmRSS / VmHWM from /proc/self/status are the Linux equivalents of the working set and its peak.
+    QFile f(QStringLiteral("/proc/self/status"));
+    if (f.open(QIODevice::ReadOnly)) {
+        for (const QByteArray& line : f.readAll().split('\n')) {
+            const auto kb = [&line]() { return line.simplified().split(' ').value(1).toDouble() / 1024.0; };
+            if (line.startsWith("VmRSS:")) out.working_set_mb = kb();
+            else if (line.startsWith("VmHWM:")) out.peak_working_set_mb = kb();
+        }
+    }
+#endif
     return out;
 }
 

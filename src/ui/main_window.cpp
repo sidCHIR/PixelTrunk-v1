@@ -19,6 +19,8 @@
 #include "core/release_tools.hpp"
 #include "core/credits.hpp"
 #include <QPainter>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QRegularExpression>
 #include <set>
 #include "core/library_ops.hpp"
@@ -42,7 +44,9 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <QApplication>
 #include <QClipboard>
@@ -456,6 +460,8 @@ void MainWindow::buildUi() {
     if (prefs_.splitter_sizes.has_value()) {
         const auto& s = *prefs_.splitter_sizes;
         main_splitter_->setSizes({s[0], s[1], s[2]});
+    } else if (isCompactScreen()) {
+        main_splitter_->setSizes({236, 744, 270});  // handheld / small laptop: leave the grid the room
     } else {
         main_splitter_->setSizes({280, 776, 314});
     }
@@ -1066,7 +1072,16 @@ void MainWindow::registerGlobalHotkey() {
     if (!isPro()) return;  // no notice at start-up
     // Ctrl+Alt+Space opens the mini browser even while the game engine has focus.
     if (!hotkey_registered_) {
+#ifdef _WIN32
         hotkey_registered_ = RegisterHotKey(reinterpret_cast<HWND>(winId()), kMiniBrowserHotkeyId, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE) != 0;
+#else
+        // Linux desktops (Wayland above all) don't let an app grab a key system-wide, so Ctrl+Alt+Space works
+        // while PixelTrunk or the mini browser has focus.
+        auto* sc = new QShortcut(QKeySequence(QStringLiteral("Ctrl+Alt+Space")), this);
+        sc->setContext(Qt::ApplicationShortcut);
+        connect(sc, &QShortcut::activated, this, [this]() { if (floating_) floating_->toggle(); });
+        hotkey_registered_ = true;
+#endif
     }
 }
 
@@ -4518,6 +4533,28 @@ void MainWindow::actionImportFiles() {
     actionDropExternalFiles(kInvalidFolderId, paths);
 }
 
+bool MainWindow::isCompactScreen() const {
+    // 1280 x 800 handhelds (Steam Deck and similar) and small laptops: the default 1380 x 860 window wouldn't fit.
+    const QScreen* s = screen() ? screen() : QGuiApplication::primaryScreen();
+    if (!s) return false;
+    const QSize avail = s->availableGeometry().size();
+    return avail.width() < 1440 || avail.height() < 900;
+}
+
+void MainWindow::showFittingScreen() {
+    if (isCompactScreen()) {
+        // Size to the screen first: some sessions (gamescope, kiosk, no window manager) ignore "maximise".
+        if (const QScreen* s = QGuiApplication::primaryScreen()) setGeometry(s->availableGeometry());
+        showMaximized();
+        return;
+    }
+    if (const QScreen* s = QGuiApplication::primaryScreen()) {
+        const QRect avail = s->availableGeometry();
+        move(avail.center() - QPoint(width() / 2, height() / 2));
+    }
+    show();
+}
+
 void MainWindow::showActionsDropdown() {
     // A short menu: one entry per group, each opening its own list; every entry has a plain tooltip. Copy, cut, paste
     // and delete are on the right-click menu and the selection bar, where you already are when you need them.
@@ -4626,7 +4663,9 @@ void MainWindow::shutdownBackgroundSubsystems() {
 
 void MainWindow::closeEvent(QCloseEvent* event) {
     if (hotkey_registered_) {
+#ifdef _WIN32
         UnregisterHotKey(reinterpret_cast<HWND>(winId()), kMiniBrowserHotkeyId);
+#endif
         hotkey_registered_ = false;
     }
     if (floating_) floating_->hide();
@@ -4643,6 +4682,7 @@ void MainWindow::closeEvent(QCloseEvent* event) {
 }
 
 bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr* result) {
+#ifdef _WIN32
     if (eventType == "windows_generic_MSG" || eventType == "windows_dispatcher_MSG") {
         const auto* msg = static_cast<const MSG*>(message);
         if (msg && msg->message == WM_HOTKEY && msg->wParam == kMiniBrowserHotkeyId) {
@@ -4658,6 +4698,7 @@ bool MainWindow::nativeEvent(const QByteArray& eventType, void* message, qintptr
             }
         }
     }
+#endif
     return QMainWindow::nativeEvent(eventType, message, result);
 }
 

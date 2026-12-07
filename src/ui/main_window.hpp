@@ -221,6 +221,13 @@ private:
     void syncTopAndStatusBars();
     void syncWatcherRoots();
     void showActionsDropdown();
+
+public:
+    // Opens maximised with a compact layout on small screens (handhelds, small laptops), centred otherwise.
+    void showFittingScreen();
+    bool isCompactScreen() const;
+
+private:
     void setStatusMessage(const QString& msg);
 
     std::optional<ProjectRootsContext> currentRootsContext() const;

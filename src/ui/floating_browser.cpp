@@ -4,6 +4,7 @@
 #include "platform/windows_platform.hpp"
 
 #include <QApplication>
+#include <QGuiApplication>
 #include <QClipboard>
 #include <QScrollBar>
 #include <QComboBox>
@@ -159,7 +160,12 @@ void FloatingBrowser::setSnapshot(std::shared_ptr<const IndexSnapshot> snap) {
 }
 
 void FloatingBrowser::toggle() {
-    if (isVisible() && isActiveWindow()) {
+    // Visible and focused: the hotkey hides it. Visible but behind other windows: the hotkey brings it forward.
+    // Wayland (and headless sessions) don't let an app take focus by itself, so focus can't tell those apart there:
+    // a visible window simply hides, otherwise the hotkey could never close it.
+    const QString qpa = QGuiApplication::platformName();
+    const bool focus_reliable = !qpa.startsWith(QLatin1String("wayland")) && qpa != QLatin1String("offscreen") && qpa != QLatin1String("minimal");
+    if (isVisible() && (isActiveWindow() || !focus_reliable)) {
         hide();
         return;
     }

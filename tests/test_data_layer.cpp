@@ -1,3 +1,4 @@
+#include "test_paths.hpp"
 #include <QtTest>
 #include <QTemporaryDir>
 
@@ -32,7 +33,7 @@ private slots:
         QVERIFY(!platform::validateWindowsLeafName(L"LPT1", &err));
         QVERIFY(!platform::validateWindowsLeafName(L"COM\u00B9.png", &err));  // Superscript 1!
         QVERIFY(!platform::validateWindowsLeafName(L"bad:stream.png", &err));
-        QVERIFY(!platform::validateWindowsLeafName(L"sub\\path.png", &err));
+        QVERIFY(!platform::validateWindowsLeafName(IAO_P(L"sub\\path.png"), &err));
         std::wstring long_name(256, L'a');
         QVERIFY(!platform::validateWindowsLeafName(long_name, &err));
         QVERIFY(platform::validateBatchPrefix(L"sprite_sheet", &err));
@@ -284,15 +285,15 @@ private slots:
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        const std::wstring ws1 = base + L"\\WS_Alpha";
-        const std::wstring ws1_sub = ws1 + L"\\Enemies";
-        const std::wstring ws2 = base + L"\\WS_Beta";
-        const std::wstring src1 = base + L"\\Source_Pack";
+        const std::wstring ws1 = base + IAO_P(L"\\WS_Alpha");
+        const std::wstring ws1_sub = ws1 + IAO_P(L"\\Enemies");
+        const std::wstring ws2 = base + IAO_P(L"\\WS_Beta");
+        const std::wstring src1 = base + IAO_P(L"\\Source_Pack");
         std::filesystem::create_directories(ws1_sub);
         std::filesystem::create_directories(ws2);
         std::filesystem::create_directories(src1);
 
-        ProjectRegistry reg(base + L"\\projects.json");
+        ProjectRegistry reg(base + IAO_P(L"\\projects.json"));
         auto p1 = reg.create("Alpha", ws1, {src1});
         QVERIFY(p1.has_value());
         QVERIFY(p1->workspace_identity.has_value());
@@ -302,18 +303,18 @@ private slots:
         QVERIFY(p2.has_value());
 
         // Populate metadata for Alpha before Workspace rename/reconnection
-        MetadataRepository repo(base + L"\\metadata");
-        const std::wstring asset_path = ws1_sub + L"\\slime.png";
+        MetadataRepository repo(base + IAO_P(L"\\metadata"));
+        const std::wstring asset_path = ws1_sub + IAO_P(L"\\slime.png");
         QVERIFY(repo.setFavorite(p1->id, asset_path, true));
         QVERIFY(repo.addTag(p1->id, asset_path, "enemy"));
         QVERIFY(repo.addTag(p1->id, asset_path, "slime"));
         auto col = repo.createCollection(p1->id, "Monsters", "#FF5500");
         QVERIFY(col.has_value());
         QVERIFY(repo.addToCollection(p1->id, asset_path, col->id));
-        QVERIFY(!repo.hideItems(p1->id, {{ws1 + L"\\hidden_note.png", false}}).empty());
+        QVERIFY(!repo.hideItems(p1->id, {{ws1 + IAO_P(L"\\hidden_note.png"), false}}).empty());
 
         // Simulate external rename in Windows Explorer: WS_Alpha -> WS_Alpha_Moved
-        const std::wstring ws1_moved = base + L"\\WS_Alpha_Moved";
+        const std::wstring ws1_moved = base + IAO_P(L"\\WS_Alpha_Moved");
         std::filesystem::rename(ws1, ws1_moved);
 
         // Verified identity suggestion must locate WS_Alpha_Moved
@@ -325,7 +326,7 @@ private slots:
         std::string err;
         QVERIFY(!reg.reconnectWorkspace(p1->id, ws2, &err).has_value());   // overlaps Beta
         QVERIFY(!reg.reconnectWorkspace(p1->id, src1, &err).has_value());  // overlaps Source
-        QVERIFY(!reg.reconnectWorkspace(p1->id, base + L"\\Missing", &err).has_value());
+        QVERIFY(!reg.reconnectWorkspace(p1->id, base + IAO_P(L"\\Missing"), &err).has_value());
         QCOMPARE(reg.get(p1->id)->workspace, ws1);
 
         // Valid reconnection updates workspace and preserves metadata
@@ -341,14 +342,14 @@ private slots:
         QVERIFY(repo.applyPathUpdates(p1->id, {upd}));
 
         const auto meta = repo.getProjectAssetMetadataMap(p1->id);
-        const std::wstring new_asset_cf = platform::caseFold(ws1_moved + L"\\Enemies\\slime.png");
+        const std::wstring new_asset_cf = platform::caseFold(ws1_moved + IAO_P(L"\\Enemies\\slime.png"));
         QVERIFY(meta.contains(new_asset_cf));
         QVERIFY(meta.at(new_asset_cf).favorite);
         QVERIFY(meta.at(new_asset_cf).tags.size() == 2);
         QVERIFY(meta.at(new_asset_cf).collection_ids.size() == 1);
 
         // PreferencesStore persistence for relative Inspector paths
-        PreferencesStore pstore(base + L"\\prefs.json");
+        PreferencesStore pstore(base + IAO_P(L"\\prefs.json"));
         UserPreferences prefs = pstore.load();
         QVERIFY(!prefs.display_relative_paths_in_inspector);
         prefs.display_relative_paths_in_inspector = true;

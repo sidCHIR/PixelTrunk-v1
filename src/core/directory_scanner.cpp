@@ -7,7 +7,13 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "platform/win32_compat.hpp"
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -404,6 +410,40 @@ std::vector<std::size_t> DirectoryScanner::probeHeaders(
     for (auto& t : pool) t.join();
     return todo;
 }
+
+#ifndef _WIN32
+namespace {
+// The header probe below is written against the Win32 file API; on Linux these few calls map straight onto POSIX.
+// O_NOFOLLOW keeps the "never follow a link" guarantee of FILE_FLAG_OPEN_REPARSE_POINT.
+constexpr DWORD GENERIC_READ = 0x80000000u, FILE_SHARE_READ = 1, FILE_SHARE_WRITE = 2, FILE_SHARE_DELETE = 4;
+constexpr DWORD OPEN_EXISTING = 3, FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000u, FILE_FLAG_SEQUENTIAL_SCAN = 0x08000000u;
+constexpr DWORD FILE_BEGIN = 0;
+struct FILE_ATTRIBUTE_TAG_INFO { DWORD FileAttributes; DWORD ReparseTag; };
+enum { FileAttributeTagInfo = 9 };
+union LARGE_INTEGER { long long QuadPart; };
+using LONGLONG = long long;
+HANDLE CreateFileW(const wchar_t* path, DWORD, DWORD, void*, DWORD, DWORD flags, void*) {
+    const std::string p = platform::wideToUtf8(path);
+    const int fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC | ((flags & FILE_FLAG_OPEN_REPARSE_POINT) ? O_NOFOLLOW : 0));
+    return fd < 0 ? INVALID_HANDLE_VALUE : reinterpret_cast<HANDLE>(static_cast<std::intptr_t>(fd));
+}
+int fdOf(HANDLE h) { return static_cast<int>(reinterpret_cast<std::intptr_t>(h)); }
+BOOL GetFileInformationByHandleEx(HANDLE, int, void*, DWORD) { return FALSE; }  // no reparse points on Linux
+BOOL ReadFile(HANDLE h, void* buf, DWORD len, DWORD* got, void*) {
+    std::size_t total = 0;
+    while (total < len) {
+        const ssize_t r = ::read(fdOf(h), static_cast<char*>(buf) + total, len - total);
+        if (r < 0) return FALSE;
+        if (r == 0) break;
+        total += static_cast<std::size_t>(r);
+    }
+    *got = static_cast<DWORD>(total);
+    return TRUE;
+}
+BOOL SetFilePointerEx(HANDLE h, LARGE_INTEGER li, void*, DWORD) { return ::lseek(fdOf(h), li.QuadPart, SEEK_SET) >= 0; }
+BOOL CloseHandle(HANDLE h) { return ::close(fdOf(h)) == 0; }
+}  // namespace
+#endif
 
 FastHeaderProbeResult DirectoryScanner::probeImageHeaderFast(std::wstring_view path) {
     FastHeaderProbeResult out;

@@ -85,7 +85,7 @@ int main(int argc, char* argv[]) {
     QObject::connect(&instance_guard, &iao::platform::SingleInstanceGuard::activateRequested, &win, [&win]() {
         win.bringToFrontAndRestore();
     });
-    win.show();
+    win.showFittingScreen();
     const int rc = app.exec();
     iao::platform::shutdownDiagnostics();
     return rc;

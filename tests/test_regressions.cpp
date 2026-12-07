@@ -1,4 +1,5 @@
 // Regression tests for the v1.1 bug-fix pass (Phase 1). Each test names the defect it locks down.
+#include "test_paths.hpp"
 #include "core/asset_index.hpp"
 #include "core/directory_scanner.hpp"
 #include "core/filesystem_engine.hpp"
@@ -15,7 +16,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 #include <QApplication>
 #include <QBuffer>
@@ -92,16 +93,16 @@ private slots:
     // Now: parallel walk, deterministic order, every folder captured.
     void parallelScanIsCompleteAndDeterministic() {
         QTemporaryDir tmp;
-        const std::wstring root = base(tmp) + L"\\WS";
+        const std::wstring root = base(tmp) + IAO_P(L"\\WS");
         int expected_assets = 0;
         for (int a = 0; a < 6; ++a) {
             for (int b = 0; b < 5; ++b) {
-                const std::wstring dir = root + L"\\pack_" + std::to_wstring(a) + L"\\sub_" + std::to_wstring(b) + L"\\deep";
-                writePng(dir + L"\\tile.png", 4, 4);
+                const std::wstring dir = root + IAO_P(L"\\pack_") + std::to_wstring(a) + IAO_P(L"\\sub_") + std::to_wstring(b) + IAO_P(L"\\deep");
+                writePng(dir + IAO_P(L"\\tile.png"), 4, 4);
                 ++expected_assets;
             }
         }
-        std::filesystem::create_directories(root + L"\\empty_folder\\nested_empty");
+        std::filesystem::create_directories(root + IAO_P(L"\\empty_folder\\nested_empty"));
 
         std::vector<ScannedFolderRaw> f1, f2;
         std::vector<ScannedAssetRaw> a1, a2;
@@ -120,10 +121,10 @@ private slots:
     // BUG: an unreadable folder made its whole subtree vanish silently. It must now be reported.
     void unreadableFolderIsReportedNotHidden() {
         QTemporaryDir tmp;
-        const std::wstring root = base(tmp) + L"\\WS";
-        writePng(root + L"\\ok\\a.png", 4, 4);
-        writePng(root + L"\\locked\\b.png", 4, 4);
-        const std::wstring locked = root + L"\\locked";
+        const std::wstring root = base(tmp) + IAO_P(L"\\WS");
+        writePng(root + IAO_P(L"\\ok\\a.png"), 4, 4);
+        writePng(root + IAO_P(L"\\locked\\b.png"), 4, 4);
+        const std::wstring locked = root + IAO_P(L"\\locked");
 
         // Deny listing to everyone (works on NTFS; under Wine it maps to unix permissions).
         bool denied = false;
@@ -168,11 +169,12 @@ private slots:
     // Links are still never followed, but they are now reported in the scan diagnostics.
     void linkedFoldersAreSkippedAndReported() {
         QTemporaryDir tmp;
-        const std::wstring root = base(tmp) + L"\\WS";
-        const std::wstring outside = base(tmp) + L"\\Outside";
-        writePng(root + L"\\inside.png", 4, 4);
-        writePng(outside + L"\\escaped.png", 4, 4);
-        const std::wstring link = root + L"\\LinkedFolder";
+        const std::wstring root = base(tmp) + IAO_P(L"\\WS");
+        const std::wstring outside = base(tmp) + IAO_P(L"\\Outside");
+        writePng(root + IAO_P(L"\\inside.png"), 4, 4);
+        writePng(outside + IAO_P(L"\\escaped.png"), 4, 4);
+        const std::wstring link = root + IAO_P(L"\\LinkedFolder");
+#ifdef _WIN32
         const bool made = CreateSymbolicLinkW(link.c_str(), outside.c_str(),
                                               SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2 /*ALLOW_UNPRIVILEGED_CREATE*/) != 0;
         if (!made) {
@@ -181,6 +183,10 @@ private slots:
                                                  QString::fromStdWString(link), QString::fromStdWString(outside)});
             mk.waitForFinished(5000);
         }
+#else
+        std::error_code ec;
+        std::filesystem::create_directory_symlink(outside, link, ec);
+#endif
         if (!platform::pathIsLink(link)) QSKIP("Cannot create a directory link in this environment.");
 
         std::vector<ScannedFolderRaw> f;
@@ -212,7 +218,7 @@ private slots:
         app1.append(QByteArray("Exif\0\0", 6));
         app1.append(QByteArray(payload - 6, 'x'));
         jpg.insert(2, app1);
-        const std::wstring path = base(tmp) + L"\\photo_with_exif.jpg";
+        const std::wstring path = base(tmp) + IAO_P(L"\\photo_with_exif.jpg");
         writeBytes(path, std::string(jpg.constData(), static_cast<std::size_t>(jpg.size())));
 
         const auto r = DirectoryScanner::probeImageHeaderFast(path);
@@ -224,8 +230,8 @@ private slots:
     // BUG: every thumbnail batch deep-copied the whole IndexSnapshot on the GUI thread.
     void decodedPatchesRefineSnapshotInPlace() {
         QTemporaryDir tmp;
-        const std::wstring root = base(tmp) + L"\\WS";
-        writePng(root + L"\\a.png", 40, 20);
+        const std::wstring root = base(tmp) + IAO_P(L"\\WS");
+        writePng(root + IAO_P(L"\\a.png"), 40, 20);
         std::vector<ScannedFolderRaw> f;
         std::vector<ScannedAssetRaw> a;
         DirectoryScanner::scanRootTree(root, ScopeKind::Workspace, f, a, false, nullptr);
@@ -264,11 +270,11 @@ private slots:
     // thread whenever a dimension/alpha filter was active, and failing files were re-probed forever.
     void headerProbeServiceCoversWholeLibraryAndMarksFailures() {
         QTemporaryDir tmp;
-        const std::wstring root = base(tmp) + L"\\WS";
-        writePng(root + L"\\seed.png", 12, 34);
-        const std::string bytes = readAll(root + L"\\seed.png");
-        for (int i = 0; i < 600; ++i) writeBytes(root + L"\\bulk\\img_" + std::to_wstring(i) + L".png", bytes);
-        writeBytes(root + L"\\broken.png", "not really a png at all");
+        const std::wstring root = base(tmp) + IAO_P(L"\\WS");
+        writePng(root + IAO_P(L"\\seed.png"), 12, 34);
+        const std::string bytes = readAll(root + IAO_P(L"\\seed.png"));
+        for (int i = 0; i < 600; ++i) writeBytes(root + IAO_P(L"\\bulk\\img_") + std::to_wstring(i) + L".png", bytes);
+        writeBytes(root + IAO_P(L"\\broken.png"), "not really a png at all");
 
         std::vector<ScannedFolderRaw> f;
         std::vector<ScannedAssetRaw> a;
@@ -303,7 +309,7 @@ private slots:
     // BUG: QImageReader's 128 MB allocation limit made large atlases (e.g. 6000x6000) "Unsupported".
     void largeAtlasDecodesWithinBudget() {
         QTemporaryDir tmp;
-        const std::wstring path = base(tmp) + L"\\atlas_6000.png";
+        const std::wstring path = base(tmp) + IAO_P(L"\\atlas_6000.png");
         {
             QImage big(6000, 6000, QImage::Format_ARGB32);
             big.fill(QColor(20, 40, 60, 200));
@@ -322,24 +328,24 @@ private slots:
     // BUG: projects.json (with FlushFileBuffers) was rewritten on every folder click.
     void viewStateIsPersistedLazily() {
         QTemporaryDir tmp;
-        const std::wstring data = base(tmp) + L"\\Data";
+        const std::wstring data = base(tmp) + IAO_P(L"\\Data");
         std::filesystem::create_directories(data);
-        std::filesystem::create_directories(base(tmp) + L"\\WS\\Sub");
-        ProjectRegistry reg(data + L"\\projects.json");
-        auto created = reg.create("P", base(tmp) + L"\\WS");
+        std::filesystem::create_directories(base(tmp) + IAO_P(L"\\WS\\Sub"));
+        ProjectRegistry reg(data + IAO_P(L"\\projects.json"));
+        auto created = reg.create("P", base(tmp) + IAO_P(L"\\WS"));
         QVERIFY(created.has_value());
-        const std::string before = readAll(data + L"\\projects.json");
+        const std::string before = readAll(data + IAO_P(L"\\projects.json"));
 
-        reg.updateViewDeferred(created->id, "workspace", base(tmp) + L"\\WS\\Sub");
+        reg.updateViewDeferred(created->id, "workspace", base(tmp) + IAO_P(L"\\WS\\Sub"));
         QVERIFY(reg.hasPendingView());
-        QCOMPARE(readAll(data + L"\\projects.json"), before);  // nothing written yet
+        QCOMPARE(readAll(data + IAO_P(L"\\projects.json")), before);  // nothing written yet
 
         QVERIFY(reg.flushPendingView());
         QVERIFY(!reg.hasPendingView());
-        ProjectRegistry reread(data + L"\\projects.json");
+        ProjectRegistry reread(data + IAO_P(L"\\projects.json"));
         QVERIFY(reread.load());
         QVERIFY(platform::equalsOrdinalIgnoreCase(reread.get(created->id)->last_folder,
-                                                  platform::normalizeSeparators(base(tmp) + L"\\WS\\Sub")));
+                                                  platform::normalizeSeparators(base(tmp) + IAO_P(L"\\WS\\Sub"))));
     }
 
     // BUG: exported CSV cells starting with = + - @ were evaluated as formulas by spreadsheet apps.
@@ -348,10 +354,10 @@ private slots:
         AssetEntry e;
         e.name = L"=HYPERLINK(\"x\").png";
         e.name_utf8 = platform::wideToUtf8(e.name);
-        e.path = base(tmp) + L"\\" + e.name;
+        e.path = base(tmp) + IAO_P(L"\\") + e.name;
         e.width = 1;
         e.height = 1;
-        const std::wstring out = base(tmp) + L"\\export.csv";
+        const std::wstring out = base(tmp) + IAO_P(L"\\export.csv");
         QVERIFY(FilesystemEngine::exportAssetsCsv({e}, out));
         const std::string csv = readAll(out);
         QVERIFY(csv.find("\"'=HYPERLINK(") != std::string::npos);
@@ -367,7 +373,7 @@ private slots:
         watcher.setWatchRoots({ws});
         QTest::qWait(100);
         watcher.suppress();
-        writePng(ws + L"\\during_operation.png", 4, 4);
+        writePng(ws + IAO_P(L"\\during_operation.png"), 4, 4);
         QTest::qWait(200);
         QCOMPARE(changes, 0);
         watcher.resume(true);
@@ -379,7 +385,7 @@ private slots:
     // that were missing when the project opened (external drive not plugged in) were never watched at all.
     void watcherRecoversWhenRootComesBack() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\Removable";
+        const std::wstring ws = base(tmp) + IAO_P(L"\\Removable");
         FilesystemWatcher watcher(nullptr, 60);
         QStringList seen;
         connect(&watcher, &FilesystemWatcher::changedPaths, [&](const QStringList& p, bool) { seen << p; });
@@ -393,7 +399,7 @@ private slots:
         std::filesystem::create_directories(ws);
         QTRY_VERIFY_WITH_TIMEOUT(!seen.isEmpty(), 12000);
         seen.clear();
-        writePng(ws + L"\\after_reconnect.png", 4, 4);
+        writePng(ws + IAO_P(L"\\after_reconnect.png"), 4, 4);
         QTRY_VERIFY_WITH_TIMEOUT(!seen.isEmpty(), 4000);
         seen.clear();
 
@@ -413,27 +419,27 @@ private slots:
     // different folder when a sibling was added. Navigation must follow the folder by path.
     void navigationFollowsFolderPathAcrossRescans() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\WS";
-        writePng(ws + L"\\Monsters\\slime.png", 8, 8);
-        writePng(ws + L"\\Zombies\\z.png", 8, 8);
-        MainWindow win(optionsFor(base(tmp) + L"\\Data"));
+        const std::wstring ws = base(tmp) + IAO_P(L"\\WS");
+        writePng(ws + IAO_P(L"\\Monsters\\slime.png"), 8, 8);
+        writePng(ws + IAO_P(L"\\Zombies\\z.png"), 8, 8);
+        MainWindow win(optionsFor(base(tmp) + IAO_P(L"\\Data")));
         QVERIFY(win.createAndActivateProject("Nav", ws));
 
         const auto snap = win.assetIndex().snapshot();
-        const FolderEntry* zombies = snap->findFolderByPath(platform::canonicalPath(ws + L"\\Zombies", true).value());
+        const FolderEntry* zombies = snap->findFolderByPath(platform::canonicalPath(ws + IAO_P(L"\\Zombies"), true).value());
         QVERIFY(zombies != nullptr);
         emit win.sidebar()->folderSelected(zombies->id);
         QCOMPARE(win.gridModel()->rowCount(), 1);
         QCOMPARE(win.gridModel()->assetAtRow(0)->name, std::wstring(L"z.png"));
 
         // A new folder sorts before "Zombies" and shifts every later FolderId.
-        writePng(ws + L"\\Animals\\cat.png", 8, 8);
+        writePng(ws + IAO_P(L"\\Animals\\cat.png"), 8, 8);
         win.refreshCurrentProjectSync();
         QCOMPARE(win.gridModel()->rowCount(), 1);
         QCOMPARE(win.gridModel()->assetAtRow(0)->name, std::wstring(L"z.png"));
 
         // Deleting the current folder falls back to the nearest surviving ancestor.
-        std::filesystem::remove_all(ws + L"\\Zombies");
+        std::filesystem::remove_all(ws + IAO_P(L"\\Zombies"));
         win.refreshCurrentProjectSync();
         QVERIFY(win.gridModel()->rowCount() >= 2);  // Workspace root, recursive
     }
@@ -441,10 +447,10 @@ private slots:
     // BUG: the folder tree was destroyed and rebuilt on every click (slow, and it lost expand state).
     void folderTreeUpdatesInPlaceAndKeepsExpansion() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\WS";
-        writePng(ws + L"\\Chars\\Heroes\\h.png", 8, 8);
-        writePng(ws + L"\\Tiles\\t.png", 8, 8);
-        MainWindow win(optionsFor(base(tmp) + L"\\Data"));
+        const std::wstring ws = base(tmp) + IAO_P(L"\\WS");
+        writePng(ws + IAO_P(L"\\Chars\\Heroes\\h.png"), 8, 8);
+        writePng(ws + IAO_P(L"\\Tiles\\t.png"), 8, 8);
+        MainWindow win(optionsFor(base(tmp) + IAO_P(L"\\Data")));
         QVERIFY(win.createAndActivateProject("Tree", ws));
         QTreeWidget* tree = win.sidebar()->folderTree();
         QVERIFY(tree->topLevelItemCount() == 1);
@@ -458,13 +464,13 @@ private slots:
 
         // Navigation and filter changes must not rebuild the tree.
         const auto snap = win.assetIndex().snapshot();
-        const FolderEntry* tiles = snap->findFolderByPath(platform::canonicalPath(ws + L"\\Tiles", true).value());
+        const FolderEntry* tiles = snap->findFolderByPath(platform::canonicalPath(ws + IAO_P(L"\\Tiles"), true).value());
         emit win.sidebar()->folderSelected(tiles->id);
         QCOMPARE(tree->topLevelItem(0), root);
         QVERIFY(!chars->isExpanded());
 
         // A structural change rebuilds, but the user's collapsed folder stays collapsed.
-        writePng(ws + L"\\Audio\\a.png", 8, 8);
+        writePng(ws + IAO_P(L"\\Audio\\a.png"), 8, 8);
         win.refreshCurrentProjectSync();
         QTreeWidgetItem* root2 = tree->topLevelItem(0);
         QTreeWidgetItem* chars2 = nullptr;
@@ -480,9 +486,9 @@ private slots:
     // (e.g. Explorer copying a big pack) restarted the scanner forever and the view never updated.
     void watcherScansCoalesceInsteadOfStarving() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\WS";
-        for (int i = 0; i < 200; ++i) writePng(ws + L"\\d" + std::to_wstring(i % 20) + L"\\f" + std::to_wstring(i) + L".png", 4, 4);
-        MainWindow win(optionsFor(base(tmp) + L"\\Data"));
+        const std::wstring ws = base(tmp) + IAO_P(L"\\WS");
+        for (int i = 0; i < 200; ++i) writePng(ws + IAO_P(L"\\d") + std::to_wstring(i % 20) + IAO_P(L"\\f") + std::to_wstring(i) + L".png", 4, 4);
+        MainWindow win(optionsFor(base(tmp) + IAO_P(L"\\Data")));
         QVERIFY(win.createAndActivateProject("Storm", ws));
         win.requestAsyncProjectScan({}, MainWindow::ScanTrigger::Explicit);
         for (int i = 0; i < 50; ++i) {

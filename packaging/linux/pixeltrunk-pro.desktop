@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=PixelTrunk Pro
+GenericName=Game Asset Organizer
+Comment=Organise sprites, 3D models, sounds and fonts for your games
+Exec=PixelTrunk %F
+Icon=pixeltrunk
+Terminal=false
+Categories=Development;Graphics;
+Keywords=assets;sprites;gamedev;godot;unity;unreal;
+StartupWMClass=PixelTrunk

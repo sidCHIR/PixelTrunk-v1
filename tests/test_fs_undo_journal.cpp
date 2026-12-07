@@ -1,3 +1,4 @@
+#include "test_paths.hpp"
 #include "core/asset_index.hpp"
 #include "core/directory_scanner.hpp"
 #include "core/filesystem_engine.hpp"
@@ -58,13 +59,13 @@ private slots:
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        const std::wstring ws = base + L"\\Workspace";
-        const std::wstring src = base + L"\\SourcePack";
+        const std::wstring ws = base + IAO_P(L"\\Workspace");
+        const std::wstring src = base + IAO_P(L"\\SourcePack");
         std::filesystem::create_directories(ws);
         std::filesystem::create_directories(src);
 
-        const std::wstring s1 = writeTestPng(src + L"\\hero.png", 32, 32, QColor(255, 40, 40));
-        const std::wstring s2 = writeTestPng(src + L"\\coin.png", 16, 16, QColor(250, 220, 30));
+        const std::wstring s1 = writeTestPng(src + IAO_P(L"\\hero.png"), 32, 32, QColor(255, 40, 40));
+        const std::wstring s2 = writeTestPng(src + IAO_P(L"\\coin.png"), 16, 16, QColor(250, 220, 30));
 
         const auto ctx = makeContext("proj_copy", ws, {src});
         auto journal = DurableRecoveryJournal::forWorkspace(ctx.workspace_root, ctx.project_id);
@@ -122,7 +123,7 @@ private slots:
 
         // Attach NTFS Alternate Data Stream to fresh copy -> Undo Copy MUST refuse without deleting!
         UndoManager undo_ads;
-        const std::wstring s3 = writeTestPng(src + L"\\gem.png", 16, 16, QColor(20, 200, 120));
+        const std::wstring s3 = writeTestPng(src + IAO_P(L"\\gem.png"), 16, 16, QColor(20, 200, 120));
         auto plan_ads = FilesystemEngine::planCopyOrImport({s3}, ws, ctx);
         std::vector<UndoableCopyItem> items_ads;
         auto out_ads = FilesystemEngine::executeCopyPlan(*plan_ads, CollisionChoice::Cancel, &items_ads);
@@ -146,13 +147,13 @@ private slots:
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        const std::wstring ws = base + L"\\Workspace";
-        const std::wstring sub = ws + L"\\Characters";
-        const std::wstring src = base + L"\\Source";
+        const std::wstring ws = base + IAO_P(L"\\Workspace");
+        const std::wstring sub = ws + IAO_P(L"\\Characters");
+        const std::wstring src = base + IAO_P(L"\\Source");
         std::filesystem::create_directories(sub);
         std::filesystem::create_directories(src);
 
-        const std::wstring src_img = writeTestPng(src + L"\\knight.png", 48, 48, QColor(80, 140, 255));
+        const std::wstring src_img = writeTestPng(src + IAO_P(L"\\knight.png"), 48, 48, QColor(80, 140, 255));
         const auto ctx = makeContext("proj_chain", ws, {src});
         auto journal = DurableRecoveryJournal::forWorkspace(ctx.workspace_root, ctx.project_id);
         UndoManager undo;
@@ -198,7 +199,7 @@ private slots:
         undo.recordMove(ctx.project_id, move_undo);
         cut_mgr.markCompletedSources({renamed_path});
         QVERIFY(!cut_mgr.hasFileCut());
-        QVERIFY(std::filesystem::exists(sub + L"\\knight_idle.png"));
+        QVERIFY(std::filesystem::exists(sub + IAO_P(L"\\knight_idle.png")));
         QVERIFY(!std::filesystem::exists(renamed_path));
 
         // Now unwind ALL 4 steps cleanly (verifies RC6.2 Bug B4 fix across NTFS ctime updates!)
@@ -207,7 +208,7 @@ private slots:
         auto u_move = undo.undoLast(ctx, *journal);
         QVERIFY2(u_move.ok, u_move.message.c_str());
         QVERIFY(std::filesystem::exists(renamed_path));
-        QVERIFY(!std::filesystem::exists(sub + L"\\knight_idle.png"));
+        QVERIFY(!std::filesystem::exists(sub + IAO_P(L"\\knight_idle.png")));
 
         auto u_ren2 = undo.undoLast(ctx, *journal);
         QVERIFY2(u_ren2.ok, u_ren2.message.c_str());
@@ -225,11 +226,11 @@ private slots:
     void testBatchRenameCyclesCaseOnlyAndRollback() {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
-        const std::wstring ws = platform::normalizeSeparators(tmp.path().toStdWString()) + L"\\WS";
+        const std::wstring ws = platform::normalizeSeparators(tmp.path().toStdWString()) + IAO_P(L"\\WS");
         std::filesystem::create_directories(ws);
 
-        const std::wstring f1 = writeTestPng(ws + L"\\prop_001.png", 16, 16, QColor(10, 20, 30));
-        const std::wstring f2 = writeTestPng(ws + L"\\prop_002.png", 16, 16, QColor(40, 50, 60));
+        const std::wstring f1 = writeTestPng(ws + IAO_P(L"\\prop_001.png"), 16, 16, QColor(10, 20, 30));
+        const std::wstring f2 = writeTestPng(ws + IAO_P(L"\\prop_002.png"), 16, 16, QColor(40, 50, 60));
 
         const auto ctx = makeContext("proj_bren", ws);
         auto journal = DurableRecoveryJournal::forWorkspace(ctx.workspace_root, ctx.project_id);
@@ -276,8 +277,8 @@ private slots:
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        const std::wstring ws = base + L"\\Workspace";
-        const std::wstring src = base + L"\\Source";
+        const std::wstring ws = base + IAO_P(L"\\Workspace");
+        const std::wstring src = base + IAO_P(L"\\Source");
         std::filesystem::create_directories(ws);
         std::filesystem::create_directories(src);
 
@@ -298,7 +299,7 @@ private slots:
         QVERIFY2(nf.ok, nf.message.c_str());
         undo.recordNewFolder(ctx.project_id, nf.completed[0].target, created_fid);
 
-        const std::wstring tile_img = writeTestPng(ws + L"\\Tiles\\grass.png", 16, 16, QColor(30, 180, 60));
+        const std::wstring tile_img = writeTestPng(ws + IAO_P(L"\\Tiles\\grass.png"), 16, 16, QColor(30, 180, 60));
         // Non-empty folder undo MUST fail safely without deleting Tiles or grass.png!
         auto u_nonempty = undo.undoLast(ctx, *journal);
         QVERIFY(!u_nonempty.ok);
@@ -308,46 +309,46 @@ private slots:
         std::filesystem::remove(tile_img);
         auto u_empty = undo.undoLast(ctx, *journal);
         QVERIFY2(u_empty.ok, u_empty.message.c_str());
-        QVERIFY(!std::filesystem::exists(ws + L"\\Tiles"));
+        QVERIFY(!std::filesystem::exists(ws + IAO_P(L"\\Tiles")));
 
         // Subfolder rename with descendant metadata mapping + SINGLE undo entry (Bug B3 fix!)
-        std::filesystem::create_directories(ws + L"\\Enemies");
-        writeTestPng(ws + L"\\Enemies\\slime.png", 24, 24, QColor(80, 220, 90));
+        std::filesystem::create_directories(ws + IAO_P(L"\\Enemies"));
+        writeTestPng(ws + IAO_P(L"\\Enemies\\slime.png"), 24, 24, QColor(80, 220, 90));
         FolderTreeSnapshot tree_before;
-        auto rf = FilesystemEngine::renameSubfolder(ws + L"\\Enemies", L"Monsters", ctx, *journal, &tree_before);
+        auto rf = FilesystemEngine::renameSubfolder(ws + IAO_P(L"\\Enemies"), L"Monsters", ctx, *journal, &tree_before);
         QVERIFY2(rf.ok, rf.message.c_str());
         QCOMPARE(rf.metadata_updates.size(), std::size_t(1));
         QCOMPARE(rf.metadata_updates[0].descendant_mappings.size(), std::size_t(1));
 
-        undo.recordFolderRename(ctx.project_id, ws + L"\\Enemies", rf.completed[0].target, tree_before);
+        undo.recordFolderRename(ctx.project_id, ws + IAO_P(L"\\Enemies"), rf.completed[0].target, tree_before);
         QCOMPARE(undo.undoCount(ctx.project_id), std::size_t(1));  // Strictly 1 entry!
 
         auto u_rf = undo.undoLast(ctx, *journal);
         QVERIFY2(u_rf.ok, u_rf.message.c_str());
-        QVERIFY(std::filesystem::exists(ws + L"\\Enemies\\slime.png"));
+        QVERIFY(std::filesystem::exists(ws + IAO_P(L"\\Enemies\\slime.png")));
         QCOMPARE(undo.undoCount(ctx.project_id), std::size_t(0));
 
         // Folder Move + cycle guard
-        std::filesystem::create_directories(ws + L"\\Archive");
+        std::filesystem::create_directories(ws + IAO_P(L"\\Archive"));
         PendingCutManager fcut;
-        QVERIFY(fcut.beginFolderCut(ws + L"\\Enemies", ctx));
+        QVERIFY(fcut.beginFolderCut(ws + IAO_P(L"\\Enemies"), ctx));
         // Self/descendant move rejected
-        QVERIFY(!FilesystemEngine::moveSubfolder(*fcut.folderCut(), ws + L"\\Enemies", ctx, *journal).ok);
+        QVERIFY(!FilesystemEngine::moveSubfolder(*fcut.folderCut(), ws + IAO_P(L"\\Enemies"), ctx, *journal).ok);
 
-        auto mf = FilesystemEngine::moveSubfolder(*fcut.folderCut(), ws + L"\\Archive", ctx, *journal);
+        auto mf = FilesystemEngine::moveSubfolder(*fcut.folderCut(), ws + IAO_P(L"\\Archive"), ctx, *journal);
         QVERIFY2(mf.ok, mf.message.c_str());
-        undo.recordFolderMove(ctx.project_id, ws + L"\\Enemies", mf.completed[0].target, fcut.folderCut()->tree);
-        QVERIFY(std::filesystem::exists(ws + L"\\Archive\\Enemies\\slime.png"));
+        undo.recordFolderMove(ctx.project_id, ws + IAO_P(L"\\Enemies"), mf.completed[0].target, fcut.folderCut()->tree);
+        QVERIFY(std::filesystem::exists(ws + IAO_P(L"\\Archive\\Enemies\\slime.png")));
 
         auto u_mf = undo.undoLast(ctx, *journal);
         QVERIFY2(u_mf.ok, u_mf.message.c_str());
-        QVERIFY(std::filesystem::exists(ws + L"\\Enemies\\slime.png"));
+        QVERIFY(std::filesystem::exists(ws + IAO_P(L"\\Enemies\\slime.png")));
 
         // NTFS Junction boundary guard: create outside folder + junction inside Workspace
-        const std::wstring outside = base + L"\\OutsideSecret";
+        const std::wstring outside = base + IAO_P(L"\\OutsideSecret");
         std::filesystem::create_directories(outside);
-        writeTestPng(outside + L"\\secret.png", 16, 16, QColor(255, 0, 255));
-        const std::wstring junc = ws + L"\\LinkedDir";
+        writeTestPng(outside + IAO_P(L"\\secret.png"), 16, 16, QColor(255, 0, 255));
+        const std::wstring junc = ws + IAO_P(L"\\LinkedDir");
 
         QProcess mkj;
         mkj.start("cmd.exe", {"/c", "mklink", "/J", QString::fromStdWString(junc), QString::fromStdWString(outside)});
@@ -355,8 +356,8 @@ private slots:
         if (std::filesystem::exists(junc)) {
             std::string jerr;
             QVERIFY(!platform::verifyNoReparseAncestors(junc, &jerr));
-            QVERIFY(!platform::verifyNoReparseAncestors(junc + L"\\secret.png", &jerr));
-            QCOMPARE(ctx.classifyExisting(junc + L"\\secret.png"), ItemScopeClass::Unowned);
+            QVERIFY(!platform::verifyNoReparseAncestors(junc + IAO_P(L"\\secret.png"), &jerr));
+            QCOMPARE(ctx.classifyExisting(junc + IAO_P(L"\\secret.png")), ItemScopeClass::Unowned);
             QVERIFY(!FilesystemEngine::renameSubfolder(junc, L"RenamedJunc", ctx, *journal).ok);
             std::filesystem::remove(junc);
         }
@@ -366,14 +367,14 @@ private slots:
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        const std::wstring ws = base + L"\\Workspace";
-        const std::wstring src = base + L"\\Source";
-        std::filesystem::create_directories(ws + L"\\OldPack");
+        const std::wstring ws = base + IAO_P(L"\\Workspace");
+        const std::wstring src = base + IAO_P(L"\\Source");
+        std::filesystem::create_directories(ws + IAO_P(L"\\OldPack"));
         std::filesystem::create_directories(src);
 
-        const std::wstring wf = writeTestPng(ws + L"\\temp_fx.png", 16, 16, QColor(200, 100, 50));
-        const std::wstring wsub_f = writeTestPng(ws + L"\\OldPack\\dust.png", 16, 16, QColor(120, 120, 120));
-        const std::wstring sf = writeTestPng(src + L"\\pack_icon.png", 16, 16, QColor(50, 150, 250));
+        const std::wstring wf = writeTestPng(ws + IAO_P(L"\\temp_fx.png"), 16, 16, QColor(200, 100, 50));
+        const std::wstring wsub_f = writeTestPng(ws + IAO_P(L"\\OldPack\\dust.png"), 16, 16, QColor(120, 120, 120));
+        const std::wstring sf = writeTestPng(src + IAO_P(L"\\pack_icon.png"), 16, 16, QColor(50, 150, 250));
 
         const auto ctx = makeContext("proj_del", ws, {src});
         auto journal = DurableRecoveryJournal::forWorkspace(ctx.workspace_root, ctx.project_id);
@@ -390,7 +391,7 @@ private slots:
         undo.recordManagedDelete(ctx.project_id, del_batches);
 
         std::string folder_batch;
-        auto mdd = FilesystemEngine::managedDeleteFolder(ws + L"\\OldPack", ctx, *journal, &folder_batch);
+        auto mdd = FilesystemEngine::managedDeleteFolder(ws + IAO_P(L"\\OldPack"), ctx, *journal, &folder_batch);
         QVERIFY2(mdd.ok, mdd.message.c_str());
         QVERIFY(!std::filesystem::exists(wsub_f));
         undo.recordManagedDelete(ctx.project_id, {folder_batch});
@@ -439,16 +440,16 @@ private slots:
     void testDuplicateDetectionKeeperSafetyAndCsvExport() {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
-        const std::wstring ws = platform::normalizeSeparators(tmp.path().toStdWString()) + L"\\Workspace";
+        const std::wstring ws = platform::normalizeSeparators(tmp.path().toStdWString()) + IAO_P(L"\\Workspace");
         std::filesystem::create_directories(ws);
 
-        const std::wstring d1 = writeTestPng(ws + L"\\tree_a.png", 20, 20, QColor(40, 160, 60));
+        const std::wstring d1 = writeTestPng(ws + IAO_P(L"\\tree_a.png"), 20, 20, QColor(40, 160, 60));
         // Copy exact bytes for byte-identical SHA-256 duplicates
-        const std::wstring d2 = ws + L"\\tree_b.png";
-        const std::wstring d3 = ws + L"\\tree_c.png";
+        const std::wstring d2 = ws + IAO_P(L"\\tree_b.png");
+        const std::wstring d3 = ws + IAO_P(L"\\tree_c.png");
         std::filesystem::copy_file(d1, d2);
         std::filesystem::copy_file(d1, d3);
-        const std::wstring unique_f = writeTestPng(ws + L"\\rock.png", 20, 20, QColor(130, 130, 140));
+        const std::wstring unique_f = writeTestPng(ws + IAO_P(L"\\rock.png"), 20, 20, QColor(130, 130, 140));
 
         const auto ctx = makeContext("proj_dup", ws);
         const auto scan = FilesystemEngine::scanWorkspaceDuplicates({d1, d2, d3, unique_f});
@@ -480,7 +481,7 @@ private slots:
         ae.name = L"tree_a.png";
         ae.name_utf8 = "tree_a.png";
         ae.size_bytes = std::filesystem::file_size(d1);
-        const std::wstring csv_path = ws + L"\\export,report.csv";
+        const std::wstring csv_path = ws + IAO_P(L"\\export,report.csv");
         std::string csv_err;
         QVERIFY2(FilesystemEngine::exportAssetsCsv({ae}, csv_path, &csv_err), csv_err.c_str());
 
@@ -494,18 +495,18 @@ private slots:
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        const std::wstring ws = base + L"\\Workspace";
-        std::filesystem::create_directories(ws + L"\\Dest");
+        const std::wstring ws = base + IAO_P(L"\\Workspace");
+        std::filesystem::create_directories(ws + IAO_P(L"\\Dest"));
 
         const auto ctx = makeContext("proj_rec", ws);
         auto journal = DurableRecoveryJournal::forWorkspace(ctx.workspace_root, ctx.project_id);
 
         // 1. Unambiguous untouched crash state -> auto-reconciles to aborted_clean!
-        const std::wstring f_untouched = writeTestPng(ws + L"\\untouched.png", 16, 16, QColor(10, 10, 10));
+        const std::wstring f_untouched = writeTestPng(ws + IAO_P(L"\\untouched.png"), 16, 16, QColor(10, 10, 10));
         JournalEntryRecord je1;
         je1.idx = 0;
         je1.source = f_untouched;
-        je1.target = ws + L"\\Dest\\untouched.png";
+        je1.target = ws + IAO_P(L"\\Dest\\untouched.png");
         je1.state = "planned";
         je1.before_id = platform::queryFileIdentity(f_untouched).value();
         auto b1 = journal->beginBatch("move", {je1});
@@ -515,8 +516,8 @@ private slots:
         QCOMPARE(journal->getBatch(*b1)->status, std::string("aborted_clean"));
 
         // 2. Unambiguous completed crash state -> auto-reconciles to completed!
-        const std::wstring f_comp_src = writeTestPng(ws + L"\\moved_ok.png", 16, 16, QColor(20, 20, 20));
-        const std::wstring f_comp_dst = ws + L"\\Dest\\moved_ok.png";
+        const std::wstring f_comp_src = writeTestPng(ws + IAO_P(L"\\moved_ok.png"), 16, 16, QColor(20, 20, 20));
+        const std::wstring f_comp_dst = ws + IAO_P(L"\\Dest\\moved_ok.png");
         JournalEntryRecord je2;
         je2.idx = 0;
         je2.source = f_comp_src;
@@ -530,9 +531,9 @@ private slots:
         QCOMPARE(journal->getBatch(*b2)->status, std::string("completed"));
 
         // 3. Ambiguous interrupted state (original missing, verified staged .tmp exists) -> needs_review + copy-only recovery!
-        const std::wstring f_amb_src = writeTestPng(ws + L"\\precious.png", 16, 16, QColor(90, 30, 200));
-        const std::wstring f_amb_tmp = ws + L"\\Dest\\.iao_move_crash.tmp";
-        const std::wstring f_amb_dst = ws + L"\\Dest\\precious.png";
+        const std::wstring f_amb_src = writeTestPng(ws + IAO_P(L"\\precious.png"), 16, 16, QColor(90, 30, 200));
+        const std::wstring f_amb_tmp = ws + IAO_P(L"\\Dest\\.iao_move_crash.tmp");
+        const std::wstring f_amb_dst = ws + IAO_P(L"\\Dest\\precious.png");
         JournalEntryRecord je3;
         je3.idx = 0;
         je3.source = f_amb_src;
@@ -566,7 +567,7 @@ private slots:
 
         // 4. Legacy RC6.2 *.json pending manifest detection & review
         const std::wstring legacy_id = L"a1b2c3d4e5f60123456789abcdef0123";
-        const std::wstring legacy_json_path = journal->directory() + L"\\" + legacy_id + L".json";
+        const std::wstring legacy_json_path = journal->directory() + IAO_P(L"\\") + legacy_id + L".json";
         const std::string escaped_ws = [&]() {
             std::string r;
             for (char c : platform::wideToUtf8(ctx.workspace_root)) {
@@ -597,15 +598,15 @@ private slots:
     void testOperationCoordinatorExclusivityProgressAndShutdown() {
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
-        const std::wstring ws = platform::normalizeSeparators(tmp.path().toStdWString()) + L"\\Workspace";
-        const std::wstring src = platform::normalizeSeparators(tmp.path().toStdWString()) + L"\\Source";
+        const std::wstring ws = platform::normalizeSeparators(tmp.path().toStdWString()) + IAO_P(L"\\Workspace");
+        const std::wstring src = platform::normalizeSeparators(tmp.path().toStdWString()) + IAO_P(L"\\Source");
         std::filesystem::create_directories(ws);
         std::filesystem::create_directories(src);
 
         std::vector<std::wstring> src_files;
         for (int i = 0; i < 12; ++i) {
             src_files.push_back(writeTestPng(
-                src + L"\\sprite_" + std::to_wstring(i) + L".png", 24, 24, QColor(100, 150, 200)));
+                src + IAO_P(L"\\sprite_") + std::to_wstring(i) + L".png", 24, 24, QColor(100, 150, 200)));
         }
         const auto ctx = makeContext("proj_coord", ws, {src});
 
@@ -673,29 +674,29 @@ private slots:
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        const std::wstring ws_old = base + L"\\MyWorkspace";
-        const std::wstring ws_collision = base + L"\\ExistingDir";
-        std::filesystem::create_directories(ws_old + L"\\Sprites");
-        std::filesystem::create_directories(base + L"\\.MyWorkspace.iao-recovery");  // sibling (PT-AUD-001)
+        const std::wstring ws_old = base + IAO_P(L"\\MyWorkspace");
+        const std::wstring ws_collision = base + IAO_P(L"\\ExistingDir");
+        std::filesystem::create_directories(ws_old + IAO_P(L"\\Sprites"));
+        std::filesystem::create_directories(base + IAO_P(L"\\.MyWorkspace.iao-recovery"));  // sibling (PT-AUD-001)
         std::filesystem::create_directories(ws_collision);
-        writeTestPng(ws_old + L"\\Sprites\\hero.png", 16, 16, Qt::red);
+        writeTestPng(ws_old + IAO_P(L"\\Sprites\\hero.png"), 16, 16, Qt::red);
 
         // Reject invalid names / path traversal / collisions / filesystem roots
         QVERIFY(!FilesystemEngine::renameWorkspaceRoot(ws_old, L"").ok);
         QVERIFY(!FilesystemEngine::renameWorkspaceRoot(ws_old, L"../evil").ok);
         QVERIFY(!FilesystemEngine::renameWorkspaceRoot(ws_old, L"CON").ok);
         QVERIFY(!FilesystemEngine::renameWorkspaceRoot(ws_old, L"ExistingDir").ok);
-        QVERIFY(!FilesystemEngine::renameWorkspaceRoot(L"C:\\", L"RenamedDrive").ok);
+        QVERIFY(!FilesystemEngine::renameWorkspaceRoot(IAO_P(L"C:\\"), L"RenamedDrive").ok);
         QVERIFY(std::filesystem::exists(ws_old));
 
         // Valid rename moves directory and recovery folder on disk
         const auto res = FilesystemEngine::renameWorkspaceRoot(ws_old, L"PixelTrunk_WS");
         QVERIFY2(res.ok, res.message.c_str());
-        const std::wstring ws_new = base + L"\\PixelTrunk_WS";
+        const std::wstring ws_new = base + IAO_P(L"\\PixelTrunk_WS");
         QVERIFY(!std::filesystem::exists(ws_old));
-        QVERIFY(std::filesystem::exists(ws_new + L"\\Sprites\\hero.png"));
-        QVERIFY(std::filesystem::exists(base + L"\\.PixelTrunk_WS.iao-recovery"));
-        QVERIFY(!std::filesystem::exists(base + L"\\.MyWorkspace.iao-recovery"));
+        QVERIFY(std::filesystem::exists(ws_new + IAO_P(L"\\Sprites\\hero.png")));
+        QVERIFY(std::filesystem::exists(base + IAO_P(L"\\.PixelTrunk_WS.iao-recovery")));
+        QVERIFY(!std::filesystem::exists(base + IAO_P(L"\\.MyWorkspace.iao-recovery")));
 
         // Protected-root deletion restrictions remain intact on renamed Workspace root
         ProjectRootsContext ctx;

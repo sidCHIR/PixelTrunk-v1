@@ -3,10 +3,13 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 2.4.1
+    VERSION 2.5.0
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
-    LANGUAGES C CXX RC
+    LANGUAGES C CXX
 )
+if(WIN32)
+    enable_language(RC)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,12 +19,17 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 set(CMAKE_AUTOUIC OFF)
 
-# Require 64-bit Windows target
-if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
-    message(FATAL_ERROR "IndieAssetOrganizerNative targets 64-bit Windows (x64).")
+# 64-bit Windows (the main target) or 64-bit Linux (the Linux and handheld edition, H15).
+if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux"))
+    message(FATAL_ERROR "PixelTrunk targets 64-bit Windows or 64-bit Linux.")
 endif()
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Svg Network Test)
+if(WIN32)
+    find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Svg Network Test)
+else()
+    # Linux builds use the distribution's Qt (6.4 on Ubuntu 24.04 / Debian 12) and bundle it.
+    find_package(Qt6 6.4 REQUIRED COMPONENTS Core Gui Widgets Svg Network Test DBus)
+endif()
 
 # ---------------------------------------------------------------------------
 # Compiler & Linker Hardening + Optimization Flags
@@ -47,10 +55,10 @@ target_compile_definitions(iao_build_flags INTERFACE
     PIXELTRUNK_DROPBOX_APP_KEY="${PIXELTRUNK_DROPBOX_APP_KEY}"
     PIXELTRUNK_ONEDRIVE_CLIENT_ID="${PIXELTRUNK_ONEDRIVE_CLIENT_ID}"
     $<$<STREQUAL:${PIXELTRUNK_EDITION},FREE>:PIXELTRUNK_EDITION_FREE=1>
-    UNICODE
-    _UNICODE
-    NOMINMAX
-    WIN32_LEAN_AND_MEAN
+    $<$<BOOL:${WIN32}>:UNICODE>
+    $<$<BOOL:${WIN32}>:_UNICODE>
+    $<$<BOOL:${WIN32}>:NOMINMAX>
+    $<$<BOOL:${WIN32}>:WIN32_LEAN_AND_MEAN>
     _CRT_SECURE_NO_WARNINGS
     QT_NO_CAST_FROM_BYTEARRAY
     QT_USE_QSTRINGBUILDER
@@ -84,6 +92,12 @@ elseif(MINGW)
         $<$<CONFIG:Release>:-O2>
     )
     target_compile_definitions(iao_build_flags INTERFACE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+else()
+    target_compile_options(iao_build_flags INTERFACE
+        -Wall -Wextra -Wno-unknown-pragmas -Wno-missing-field-initializers -fPIC
+        $<$<CONFIG:Release>:-O2>
+    )
+    target_link_options(iao_build_flags INTERFACE -Wl,-z,relro,-z,now)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -148,8 +162,13 @@ endif()
 # ---------------------------------------------------------------------------
 # Core & Platform Library (iao_core)
 # ---------------------------------------------------------------------------
+if(WIN32)
+    set(IAO_PLATFORM_SOURCE src/platform/windows_platform.cpp)
+else()
+    set(IAO_PLATFORM_SOURCE src/platform/posix_platform.cpp)
+endif()
 set(IAO_CORE_SOURCES
-    src/platform/windows_platform.cpp
+    ${IAO_PLATFORM_SOURCE}
     src/platform/single_instance.cpp
     src/platform/diagnostics_log.cpp
     src/platform/cloud_folders.cpp
@@ -235,21 +254,15 @@ target_link_libraries(iao_core PUBLIC
     iao_sqlite
     iao_ufbx
     iao_media
-    winmm
-    crypt32
     Qt6::Core
     Qt6::Gui
     Qt6::Network
-    bcrypt
-    ole32
-    shell32
-    shlwapi
-    advapi32
-    user32
-    userenv
-    uuid
-    dbghelp
 )
+if(WIN32)
+    target_link_libraries(iao_core PUBLIC winmm crypt32 bcrypt ole32 shell32 shlwapi advapi32 user32 userenv uuid dbghelp)
+else()
+    target_link_libraries(iao_core PUBLIC Qt6::DBus ${CMAKE_DL_LIBS} pthread)
+endif()
 
 # ---------------------------------------------------------------------------
 # Native Qt 6 Widgets Presentation Library (iao_ui) & Main Executable
@@ -307,10 +320,13 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
     )
 
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp")
-        add_executable(PixelTrunk WIN32
-            src/main.cpp
-            resources/app.rc
-        )
+        if(WIN32)
+            add_executable(PixelTrunk WIN32 src/main.cpp resources/app.rc)
+        else()
+            add_executable(PixelTrunk src/main.cpp)
+            # The portable Linux build looks for its bundled libraries in lib/ next to the program.
+            set_target_properties(PixelTrunk PROPERTIES INSTALL_RPATH "$ORIGIN/lib")
+        endif()
         target_link_libraries(PixelTrunk PRIVATE iao_ui)
     endif()
     # Developer tool: renders the dialogs into PNGs for visual review (not shipped).

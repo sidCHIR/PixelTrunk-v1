@@ -1,5 +1,6 @@
 // Tests for the v2.0 features: rename patterns, engine links (Godot / Unity / Unreal),
 // 3D models (GLB / FBX / OBJ), cloud folders + project backup, and the new preferences.
+#include "test_paths.hpp"
 #include "core/asset_tools.hpp"
 #include "core/audio.hpp"
 #include "core/font_preview.hpp"
@@ -148,13 +149,13 @@ private slots:
 
     void batchRenamePatternPlanAndCollisions() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\ws";
+        const std::wstring ws = base(tmp) + IAO_P(L"\\ws");
         fs::create_directories(ws);
-        for (const wchar_t* n : {L"a.png", L"b.png", L"c.png", L"taken_01.png"}) writeText(ws + L"\\" + n, "x");
+        for (const wchar_t* n : {L"a.png", L"b.png", L"c.png", L"taken_01.png"}) writeText(ws + IAO_P(L"\\") + n, "x");
         ProjectRootsContext ctx;
         ctx.project_id = "p";
         ctx.workspace_root = platform::canonicalPath(ws, true).value();
-        const std::vector<std::wstring> paths = {ctx.workspace_root + L"\\a.png", ctx.workspace_root + L"\\b.png", ctx.workspace_root + L"\\c.png"};
+        const std::vector<std::wstring> paths = {ctx.workspace_root + IAO_P(L"\\a.png"), ctx.workspace_root + IAO_P(L"\\b.png"), ctx.workspace_root + IAO_P(L"\\c.png")};
         RenamePatternOptions o;
         o.pattern = L"hero_{name}_{n:02}";
         auto plan = FilesystemEngine::buildAndValidateBatchRenamePattern(paths, o, ctx);
@@ -182,46 +183,46 @@ private slots:
     void detectsGodotUnityUnreal() {
         QTemporaryDir tmp;
         const std::wstring b = base(tmp);
-        writeText(b + L"\\godot\\project.godot",
+        writeText(b + IAO_P(L"\\godot\\project.godot"),
                   "config_version=5\n[application]\nconfig/name=\"Slime Quest\"\nconfig/features=PackedStringArray(\"4.3\", \"Forward Plus\")\n");
-        fs::create_directories(b + L"\\godot\\scenes\\deep");
-        writeText(b + L"\\unity\\ProjectSettings\\ProjectVersion.txt", "m_EditorVersion: 6000.0.23f1\n");
-        writeText(b + L"\\unity\\ProjectSettings\\ProjectSettings.asset", "PlayerSettings:\n  productName: Neon Drift\n");
-        fs::create_directories(b + L"\\unity\\Assets");
-        writeText(b + L"\\unreal\\Tiny.uproject", "{\"FileVersion\": 3, \"EngineAssociation\": \"5.4\"}");
+        fs::create_directories(b + IAO_P(L"\\godot\\scenes\\deep"));
+        writeText(b + IAO_P(L"\\unity\\ProjectSettings\\ProjectVersion.txt"), "m_EditorVersion: 6000.0.23f1\n");
+        writeText(b + IAO_P(L"\\unity\\ProjectSettings\\ProjectSettings.asset"), "PlayerSettings:\n  productName: Neon Drift\n");
+        fs::create_directories(b + IAO_P(L"\\unity\\Assets"));
+        writeText(b + IAO_P(L"\\unreal\\Tiny.uproject"), "{\"FileVersion\": 3, \"EngineAssociation\": \"5.4\"}");
 
-        auto g = detectEngineProject(b + L"\\godot\\scenes\\deep");  // found by walking up
+        auto g = detectEngineProject(b + IAO_P(L"\\godot\\scenes\\deep"));  // found by walking up
         QVERIFY(g.has_value());
         QCOMPARE(int(g->kind), int(EngineKind::Godot));
         QCOMPARE(QString::fromStdString(g->name), QStringLiteral("Slime Quest"));
         QCOMPARE(QString::fromStdString(g->engine_version), QStringLiteral("4.3"));
 
-        auto u = detectEngineProject(b + L"\\unity");
+        auto u = detectEngineProject(b + IAO_P(L"\\unity"));
         QVERIFY(u.has_value());
         QCOMPARE(int(u->kind), int(EngineKind::Unity));
         QCOMPARE(QString::fromStdString(u->name), QStringLiteral("Neon Drift"));
         QCOMPARE(QString::fromStdString(u->engine_version), QStringLiteral("6000.0.23f1"));
 
-        auto ue = detectEngineProject(b + L"\\unreal");
+        auto ue = detectEngineProject(b + IAO_P(L"\\unreal"));
         QVERIFY(ue.has_value());
         QCOMPARE(int(ue->kind), int(EngineKind::Unreal));
         QCOMPARE(QString::fromStdString(ue->name), QStringLiteral("Tiny"));
         QCOMPARE(QString::fromStdString(ue->engine_version), QStringLiteral("5.4"));
 
-        fs::create_directories(b + L"\\plain");
-        QVERIFY(!detectEngineProject(b + L"\\plain").has_value());
+        fs::create_directories(b + IAO_P(L"\\plain"));
+        QVERIFY(!detectEngineProject(b + IAO_P(L"\\plain")).has_value());
     }
 
     void engineReferencePaths() {
         EngineLink l;
-        l.project_root = L"D:\\games\\sq";
+        l.project_root = IAO_P(L"D:\\games\\sq");
         l.kind = EngineKind::Godot;
-        QCOMPARE(QString::fromStdString(engineReferencePath(l, L"D:\\games\\sq\\assets\\hero.png")), QStringLiteral("res://assets/hero.png"));
+        QCOMPARE(QString::fromStdString(engineReferencePath(l, IAO_P(L"D:\\games\\sq\\assets\\hero.png"))), QStringLiteral("res://assets/hero.png"));
         l.kind = EngineKind::Unity;
-        QCOMPARE(QString::fromStdString(engineReferencePath(l, L"D:\\games\\sq\\Assets\\PixelTrunk\\hero.png")),
+        QCOMPARE(QString::fromStdString(engineReferencePath(l, IAO_P(L"D:\\games\\sq\\Assets\\PixelTrunk\\hero.png"))),
                  QStringLiteral("Assets/PixelTrunk/hero.png"));
         l.kind = EngineKind::Unreal;
-        QCOMPARE(QString::fromStdString(engineReferencePath(l, L"D:\\games\\sq\\Content\\PixelTrunk\\chars\\hero idle.v2.png")),
+        QCOMPARE(QString::fromStdString(engineReferencePath(l, IAO_P(L"D:\\games\\sq\\Content\\PixelTrunk\\chars\\hero idle.v2.png"))),
                  QStringLiteral("/Game/PixelTrunk/chars/hero_idle_v2"));
         QVERIFY(engineSupportsExtension(EngineKind::Godot, L".glb"));
         QVERIFY(!engineSupportsExtension(EngineKind::Unity, L".glb"));  // needs the glTFast package
@@ -232,28 +233,28 @@ private slots:
     void sendToEngineCopiesAndRespectsPolicies() {
         QTemporaryDir tmp;
         const std::wstring b = base(tmp);
-        writeText(b + L"\\godot\\project.godot", "config/name=\"G\"\n");
-        writeText(b + L"\\ws\\chars\\hero.png", "v1");
-        writeText(b + L"\\ws\\notes.psd", "psd");
-        auto link = detectEngineProject(b + L"\\godot");
+        writeText(b + IAO_P(L"\\godot\\project.godot"), "config/name=\"G\"\n");
+        writeText(b + IAO_P(L"\\ws\\chars\\hero.png"), "v1");
+        writeText(b + IAO_P(L"\\ws\\notes.psd"), "psd");
+        auto link = detectEngineProject(b + IAO_P(L"\\godot"));
         QVERIFY(link.has_value());
-        std::vector<EngineSendItem> items = {{b + L"\\ws\\chars\\hero.png", L"chars"}, {b + L"\\ws\\notes.psd", L""}};
+        std::vector<EngineSendItem> items = {{b + IAO_P(L"\\ws\\chars\\hero.png"), L"chars"}, {b + IAO_P(L"\\ws\\notes.psd"), L""}};
 
         auto r = sendToEngine(*link, items);
         QVERIFY2(r.outcome.ok, r.outcome.message.c_str());
         QCOMPARE(r.written.size(), std::size_t(1));
         QCOMPARE(r.unsupported.size(), std::size_t(1));  // Godot can't import .psd
-        QVERIFY(fs::exists(b + L"\\godot\\assets\\chars\\hero.png"));
+        QVERIFY(fs::exists(b + IAO_P(L"\\godot\\assets\\chars\\hero.png")));
         QCOMPARE(QString::fromStdString(r.references[0]), QStringLiteral("res://assets/chars/hero.png"));
 
         // Replace: updated file overwrites in place (engine references stay valid)
-        writeText(b + L"\\ws\\chars\\hero.png", "v2-longer");
+        writeText(b + IAO_P(L"\\ws\\chars\\hero.png"), "v2-longer");
         r = sendToEngine(*link, {items[0]});
-        QCOMPARE(fs::file_size(b + L"\\godot\\assets\\chars\\hero.png"), std::uintmax_t(9));
+        QCOMPARE(fs::file_size(b + IAO_P(L"\\godot\\assets\\chars\\hero.png")), std::uintmax_t(9));
         // Keep both
         link->collision = EngineCollision::KeepBoth;
         r = sendToEngine(*link, {items[0]});
-        QVERIFY(fs::exists(b + L"\\godot\\assets\\chars\\hero (2).png"));
+        QVERIFY(fs::exists(b + IAO_P(L"\\godot\\assets\\chars\\hero (2).png")));
         // Skip
         link->collision = EngineCollision::Skip;
         r = sendToEngine(*link, {items[0]});
@@ -263,9 +264,9 @@ private slots:
         link->collision = EngineCollision::Replace;
         link->layout = EngineFolderLayout::Flat;
         r = sendToEngine(*link, {items[0]});
-        QVERIFY(fs::exists(b + L"\\godot\\assets\\hero.png"));
+        QVERIFY(fs::exists(b + IAO_P(L"\\godot\\assets\\hero.png")));
         // Missing engine folder gives a clear message, no crash
-        link->project_root = b + L"\\gone";
+        link->project_root = b + IAO_P(L"\\gone");
         r = sendToEngine(*link, {items[0]});
         QVERIFY(!r.outcome.ok);
         QVERIFY(r.outcome.message.find("missing") != std::string::npos);
@@ -273,16 +274,16 @@ private slots:
 
     void engineLinkStorePersists() {
         QTemporaryDir tmp;
-        const std::wstring file = base(tmp) + L"\\engine_links.json";
+        const std::wstring file = base(tmp) + IAO_P(L"\\engine_links.json");
         {
             EngineLinkStore st(file);
             EngineLink a;
             a.kind = EngineKind::Godot;
-            a.project_root = L"C:\\g";
+            a.project_root = IAO_P(L"C:\\g");
             a.name = "G";
             EngineLink c;
             c.kind = EngineKind::Unreal;
-            c.project_root = L"C:\\u";
+            c.project_root = IAO_P(L"C:\\u");
             c.name = "U";
             c.layout = EngineFolderLayout::Flat;
             c.collision = EngineCollision::Skip;
@@ -297,7 +298,7 @@ private slots:
         QCOMPARE(QString::fromStdString(st.defaultFor("p1")->name), QStringLiteral("U"));
         QCOMPARE(int(links[1].layout), int(EngineFolderLayout::Flat));
         QCOMPARE(int(links[1].collision), int(EngineCollision::Skip));
-        QVERIFY(st.remove("p1", L"c:\\U"));  // case-insensitive
+        QVERIFY(st.remove("p1", IAO_P(L"c:\\U")));  // case-insensitive
         QCOMPARE(st.linksFor("p1").size(), std::size_t(1));
         QVERIFY(st.defaultFor("p1")->is_default);
         QVERIFY(st.linksFor("other").empty());
@@ -307,14 +308,14 @@ private slots:
     void loadsGlbFbxObj() {
         QTemporaryDir tmp;
         const std::wstring b = base(tmp);
-        writeBytes(b + L"\\m\\box.glb", box_glb, box_glb_len);
-        writeBytes(b + L"\\m\\cube.fbx", cube_fbx, cube_fbx_len);
-        writeText(b + L"\\m\\pyramid.obj", kObjPyramid);
+        writeBytes(b + IAO_P(L"\\m\\box.glb"), box_glb, box_glb_len);
+        writeBytes(b + IAO_P(L"\\m\\cube.fbx"), cube_fbx, cube_fbx_len);
+        writeText(b + IAO_P(L"\\m\\pyramid.obj"), kObjPyramid);
 
         ModelInfo gi;
         ModelGeometry gg;
         std::string err;
-        QVERIFY2(loadModel(b + L"\\m\\box.glb", &gi, &gg, &err), err.c_str());
+        QVERIFY2(loadModel(b + IAO_P(L"\\m\\box.glb"), &gi, &gg, &err), err.c_str());
         QCOMPARE(gi.triangles, 12u);
         QCOMPARE(gi.meshes, 1u);
         QVERIFY(gi.format.find("GLB") != std::string::npos);
@@ -323,31 +324,31 @@ private slots:
 
         ModelInfo fi;
         ModelGeometry fg;
-        QVERIFY2(loadModel(b + L"\\m\\cube.fbx", &fi, &fg, &err), err.c_str());
+        QVERIFY2(loadModel(b + IAO_P(L"\\m\\cube.fbx"), &fi, &fg, &err), err.c_str());
         QCOMPARE(fi.triangles, 12u);
         QVERIFY(fi.format.find("FBX 7.5") != std::string::npos);
         QVERIFY(!fg.indices.empty());
 
         ModelInfo oi;
         ModelGeometry og;
-        QVERIFY2(loadModel(b + L"\\m\\pyramid.obj", &oi, &og, &err), err.c_str());
+        QVERIFY2(loadModel(b + IAO_P(L"\\m\\pyramid.obj"), &oi, &og, &err), err.c_str());
         QCOMPARE(oi.triangles, 6u);  // quad base -> 2 + 4 sides
         QCOMPARE(oi.format, std::string("Wavefront OBJ"));
 
         // Garbage is rejected without crashing
-        writeText(b + L"\\m\\bad.glb", "not a model");
-        QVERIFY(!loadModel(b + L"\\m\\bad.glb", &gi, &gg, &err));
-        writeText(b + L"\\m\\bad.fbx", std::string(200, '\0'));
-        QVERIFY(!loadModel(b + L"\\m\\bad.fbx", &fi, &fg, &err));
+        writeText(b + IAO_P(L"\\m\\bad.glb"), "not a model");
+        QVERIFY(!loadModel(b + IAO_P(L"\\m\\bad.glb"), &gi, &gg, &err));
+        writeText(b + IAO_P(L"\\m\\bad.fbx"), std::string(200, '\0'));
+        QVERIFY(!loadModel(b + IAO_P(L"\\m\\bad.fbx"), &fi, &fg, &err));
     }
 
     void rendersModelThumbnails() {
         QTemporaryDir tmp;
         const std::wstring b = base(tmp);
-        writeBytes(b + L"\\box.glb", box_glb, box_glb_len);
+        writeBytes(b + IAO_P(L"\\box.glb"), box_glb, box_glb_len);
         QElapsedTimer t;
         t.start();
-        const QImage img = renderModelThumbnail(b + L"\\box.glb", 128);
+        const QImage img = renderModelThumbnail(b + IAO_P(L"\\box.glb"), 128);
         QVERIFY(!img.isNull());
         QCOMPARE(img.width(), 128);
         const int filled = opaquePixels(img);
@@ -357,7 +358,7 @@ private slots:
 
         // Thumbnail pipeline routes models to the renderer and fingerprints them.
         ThumbnailRequest req;
-        req.path = b + L"\\box.glb";
+        req.path = b + IAO_P(L"\\box.glb");
         req.bucket_px = 192;
         if (auto id = platform::queryFileIdentity(req.path)) {
             req.identity = *id;
@@ -370,21 +371,21 @@ private slots:
         QVERIFY(!item.image.isNull());
 
         // Quick Look plays a turntable
-        const auto ql = decodeForQuickLook(b + L"\\box.glb");
+        const auto ql = decodeForQuickLook(b + IAO_P(L"\\box.glb"));
         QCOMPARE(ql.frames.size(), std::size_t(24));
         QVERIFY(ql.model_summary.contains(QStringLiteral("12 triangles")));
     }
 
     void scannerIndexesModelsAndSearchFilters() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\ws";
-        writeBytes(ws + L"\\models\\box.glb", box_glb, box_glb_len);
-        writeBytes(ws + L"\\models\\cube.fbx", cube_fbx, cube_fbx_len);
-        writeText(ws + L"\\models\\pyramid.obj", kObjPyramid);
+        const std::wstring ws = base(tmp) + IAO_P(L"\\ws");
+        writeBytes(ws + IAO_P(L"\\models\\box.glb"), box_glb, box_glb_len);
+        writeBytes(ws + IAO_P(L"\\models\\cube.fbx"), cube_fbx, cube_fbx_len);
+        writeText(ws + IAO_P(L"\\models\\pyramid.obj"), kObjPyramid);
         QImage img(8, 8, QImage::Format_ARGB32);
         img.fill(Qt::red);
-        fs::create_directories(ws + L"\\sprites");
-        QVERIFY(img.save(QString::fromStdWString(ws + L"\\sprites\\r.png")));
+        fs::create_directories(ws + IAO_P(L"\\sprites"));
+        QVERIFY(img.save(QString::fromStdWString(ws + IAO_P(L"\\sprites\\r.png"))));
 
         std::vector<ScannedFolderRaw> folders;
         std::vector<ScannedAssetRaw> assets;
@@ -412,10 +413,10 @@ private slots:
     // ---------------------------------------------------------------- Wave 1: notes, tags, recent
     void notesTagsAndRecentPersist() {
         QTemporaryDir tmp;
-        MetadataRepository repo(base(tmp) + L"\\meta");
+        MetadataRepository repo(base(tmp) + IAO_P(L"\\meta"));
         const std::string pid = "p1";
         QCOMPARE(repo.schemaVersion(pid), MetadataRepository::kCurrentSchemaVersion);
-        const std::wstring a = L"C:\\ws\\hero.png", b = L"C:\\ws\\slime.png";
+        const std::wstring a = IAO_P(L"C:\\ws\\hero.png"), b = IAO_P(L"C:\\ws\\slime.png");
         QVERIFY(repo.setNote(pid, a, "Outline disappears on SNOW"));
         auto meta = repo.getProjectAssetMetadataMap(pid);
         QCOMPARE(QString::fromStdString(meta[platform::caseFold(a)].note), QStringLiteral("Outline disappears on SNOW"));
@@ -463,10 +464,10 @@ private slots:
         MetadataPathUpdate up;
         up.kind = "file_rename";
         up.old_path = b;
-        up.new_path = L"C:\\ws\\slime_blue.png";
+        up.new_path = IAO_P(L"C:\\ws\\slime_blue.png");
         QVERIFY(repo.applyPathUpdates(pid, {up}));
         meta = repo.getProjectAssetMetadataMap(pid);
-        QCOMPARE(QString::fromStdString(meta[platform::caseFold(std::wstring(L"C:\\ws\\slime_blue.png"))].note), QStringLiteral("keep"));
+        QCOMPARE(QString::fromStdString(meta[platform::caseFold(std::wstring(IAO_P(L"C:\\ws\\slime_blue.png")))].note), QStringLiteral("keep"));
     }
 
     // ---------------------------------------------------------------- Wave 1: atlas, SpriteFrames, nine-slice, validation
@@ -585,12 +586,12 @@ private slots:
         for (int i = 0; i < 5; ++i) {
             QImage img(16, 16, QImage::Format_ARGB32);
             img.fill(QColor(40 * i, 120, 200));
-            const std::wstring pth = b + L"\\s" + std::to_wstring(i) + L".png";
+            const std::wstring pth = b + IAO_P(L"\\s") + std::to_wstring(i) + L".png";
             QVERIFY(img.save(QString::fromStdWString(pth)));
             items.push_back({pth, QStringLiteral("s%1.png").arg(i)});
         }
-        writeBytes(b + L"\\box.glb", box_glb, box_glb_len);
-        items.push_back({b + L"\\box.glb", QStringLiteral("box.glb")});
+        writeBytes(b + IAO_P(L"\\box.glb"), box_glb, box_glb_len);
+        items.push_back({b + IAO_P(L"\\box.glb"), QStringLiteral("box.glb")});
         ContactSheetOptions o;
         o.cell_px = 64;
         o.title = QStringLiteral("Test");
@@ -618,10 +619,10 @@ private slots:
         wav += "data";
         u32(n * 2);
         for (int i = 0; i < n; ++i) u16(static_cast<std::uint16_t>(static_cast<std::int16_t>(12000 * std::sin(i * 2 * 3.14159 * 440 / rate))));
-        writeText(b + L"\\beep.wav", wav);
+        writeText(b + IAO_P(L"\\beep.wav"), wav);
         AudioClip clip;
         std::string err;
-        QVERIFY2(decodeAudio(b + L"\\beep.wav", &clip, &err), err.c_str());
+        QVERIFY2(decodeAudio(b + IAO_P(L"\\beep.wav"), &clip, &err), err.c_str());
         QCOMPARE(clip.sample_rate, rate);
         QCOMPARE(clip.channels, 1);
         QVERIFY(std::abs(clip.seconds() - 0.5) < 0.01);
@@ -630,13 +631,13 @@ private slots:
         QCOMPARE(w.size(), QSize(200, 60));
         QVERIFY(qAlpha(w.pixel(100, 30)) > 0);   // centre line drawn
         QCOMPARE(qAlpha(w.pixel(100, 1)), 0);     // 12000/32768 never reaches the top
-        writeText(b + L"\\bad.ogg", "OggS but not really");
-        QVERIFY(!decodeAudio(b + L"\\bad.ogg", &clip, &err));
-        writeText(b + L"\\bad.mp3", std::string(64, 'x'));
-        QVERIFY(!decodeAudio(b + L"\\bad.mp3", &clip, &err));
+        writeText(b + IAO_P(L"\\bad.ogg"), "OggS but not really");
+        QVERIFY(!decodeAudio(b + IAO_P(L"\\bad.ogg"), &clip, &err));
+        writeText(b + IAO_P(L"\\bad.mp3"), std::string(64, 'x'));
+        QVERIFY(!decodeAudio(b + IAO_P(L"\\bad.mp3"), &clip, &err));
         // Thumbnail pipeline and search filters treat audio as audio
         ThumbnailRequest req;
-        req.path = b + L"\\beep.wav";
+        req.path = b + IAO_P(L"\\beep.wav");
         req.bucket_px = 128;
         if (auto id = platform::queryFileIdentity(req.path)) { req.identity = *id; req.size_bytes = id->size_bytes; }
         const auto item = ThumbnailPipeline::decodeThumbnailSafe(req);
@@ -650,7 +651,7 @@ private slots:
 
     void fontPreviewAndMissingGlyphs() {
         QTemporaryDir tmp;
-        const std::wstring f = base(tmp) + L"\\geist.ttf";
+        const std::wstring f = base(tmp) + IAO_P(L"\\geist.ttf");
         writeBytes(f, geist_ttf, geist_ttf_len);
         FontInfo fi;
         std::string err;
@@ -663,15 +664,15 @@ private slots:
         QVERIFY(missing.contains(QChar(0x6F22)));  // no CJK in Geist
         QVERIFY(!missing.contains(QLatin1Char('H')));
         QVERIFY(!renderFontThumbnail(f, 128, Qt::white).isNull());
-        writeText(base(tmp) + L"\\bad.ttf", "nope");
-        QVERIFY(!readFontInfo(base(tmp) + L"\\bad.ttf", &fi, &err));
+        writeText(base(tmp) + IAO_P(L"\\bad.ttf"), "nope");
+        QVERIFY(!readFontInfo(base(tmp) + IAO_P(L"\\bad.ttf"), &fi, &err));
     }
 
     void zipBrowseAndSafeExtract() {
         QTemporaryDir tmp;
         const std::wstring b = base(tmp);
         mz_zip_archive zw{};
-        const std::string zip_path = QString::fromStdWString(b + L"\\pack.zip").toUtf8().toStdString();
+        const std::string zip_path = QString::fromStdWString(b + IAO_P(L"\\pack.zip")).toUtf8().toStdString();
         QVERIFY(mz_zip_writer_init_heap(&zw, 0, 0));
         QImage img(4, 4, QImage::Format_ARGB32);
         img.fill(Qt::red);
@@ -685,40 +686,40 @@ private slots:
         void* mem = nullptr;
         size_t mem_size = 0;
         QVERIFY(mz_zip_writer_finalize_heap_archive(&zw, &mem, &mem_size));
-        writeBytes(b + L"\\pack.zip", mem, mem_size);
+        writeBytes(b + IAO_P(L"\\pack.zip"), mem, mem_size);
         mz_zip_writer_end(&zw);
 
         ZipPack z;
         std::string err;
-        QVERIFY2(z.open(b + L"\\pack.zip", &err), err.c_str());
+        QVERIFY2(z.open(b + IAO_P(L"\\pack.zip"), &err), err.c_str());
         QCOMPARE(z.entries().size(), std::size_t(3));
         auto bytes = z.read("tiles/grass.png");
         QVERIFY(bytes.has_value());
         QCOMPARE(QImage::fromData(*bytes).size(), QSize(4, 4));
         std::vector<std::string> errors;
-        auto written = z.extract({"tiles/grass.png", "../evil.png"}, b + L"\\ws", true, &errors);
+        auto written = z.extract({"tiles/grass.png", "../evil.png"}, b + IAO_P(L"\\ws"), true, &errors);
         QCOMPARE(written.size(), std::size_t(1));
         QCOMPARE(errors.size(), std::size_t(1));  // zip slip refused
-        QVERIFY(fs::exists(b + L"\\ws\\tiles\\grass.png"));
-        QVERIFY(!fs::exists(b + L"\\evil.png"));
-        written = z.extract({"tiles/grass.png"}, b + L"\\ws", true);  // never overwrites
+        QVERIFY(fs::exists(b + IAO_P(L"\\ws\\tiles\\grass.png")));
+        QVERIFY(!fs::exists(b + IAO_P(L"\\evil.png")));
+        written = z.extract({"tiles/grass.png"}, b + IAO_P(L"\\ws"), true);  // never overwrites
         QVERIFY(written[0].ends_with(L"grass (2).png"));
         QVERIFY(!ZipPack::safeRelativePath("C:/x.png"));
         QVERIFY(!ZipPack::safeRelativePath("/abs.png"));
         QVERIFY(!ZipPack::safeRelativePath("a/../../b.png"));
         QVERIFY(!ZipPack::safeRelativePath("file.png:ads"));
-        QCOMPARE(QString::fromStdWString(*ZipPack::safeRelativePath("a/./b/c.png")), QStringLiteral("a\\b\\c.png"));
-        writeText(b + L"\\bad.zip", "PK but broken");
-        QVERIFY(!z.open(b + L"\\bad.zip", &err));
+        QCOMPARE(QString::fromStdWString(*ZipPack::safeRelativePath("a/./b/c.png")), IAO_QP(QStringLiteral("a\\b\\c.png")));
+        writeText(b + IAO_P(L"\\bad.zip"), "PK but broken");
+        QVERIFY(!z.open(b + IAO_P(L"\\bad.zip"), &err));
     }
 
     void orgRulesMatchAndSerialise() {
         AssetEntry a;
-        a.path = L"C:\\ws\\Audio\\Footsteps\\step_01.wav";
+        a.path = IAO_P(L"C:\\ws\\Audio\\Footsteps\\step_01.wav");
         a.name_folded_utf8 = "step_01.wav";
         a.fmt.store(ImageFormat::WAV);
         AssetEntry ui;
-        ui.path = L"C:\\ws\\UI\\button.png";
+        ui.path = IAO_P(L"C:\\ws\\UI\\button.png");
         ui.name_folded_utf8 = "button.png";
         ui.fmt.store(ImageFormat::PNG);
         OrgRule r;
@@ -746,14 +747,14 @@ private slots:
     void backupRestoreRoundTrip() {
         QTemporaryDir tmp;
         const std::wstring b = base(tmp);
-        writeText(b + L"\\ws\\a.png", "A");
-        writeText(b + L"\\ws\\sub\\b.png", "B");
-        fs::create_directories(b + L"\\dest");
+        writeText(b + IAO_P(L"\\ws\\a.png"), "A");
+        writeText(b + IAO_P(L"\\ws\\sub\\b.png"), "B");
+        fs::create_directories(b + IAO_P(L"\\dest"));
         ProjectBackupOptions o;
-        o.destination_root = b + L"\\dest";
+        o.destination_root = b + IAO_P(L"\\dest");
         o.project_name = "Quest";
-        o.workspace_root = b + L"\\ws";
-        o.source_roots = {b + L"\\packs_missing"};
+        o.workspace_root = b + IAO_P(L"\\ws");
+        o.source_roots = {b + IAO_P(L"\\packs_missing")};
         o.timestamp = "t1";
         std::wstring dir;
         QVERIFY(writeProjectBackup(o, [](const std::wstring& db, std::string*) { std::ofstream(fs::path(db)) << "x"; return true; }, nullptr, &dir).ok);
@@ -761,26 +762,26 @@ private slots:
         QVERIFY2(m.ok, m.error.c_str());
         QCOMPARE(QString::fromStdString(m.project_name), QStringLiteral("Quest"));
         QCOMPARE(m.linked_sources.size(), std::size_t(1));
-        writeText(b + L"\\restored\\a.png", "already here");
-        const auto out = restoreWorkspaceFiles(m, b + L"\\restored");
+        writeText(b + IAO_P(L"\\restored\\a.png"), "already here");
+        const auto out = restoreWorkspaceFiles(m, b + IAO_P(L"\\restored"));
         QVERIFY2(out.ok, out.message.c_str());
         QCOMPARE(out.completed.size(), std::size_t(1));
         QCOMPARE(out.skipped.size(), std::size_t(1));  // existing file kept
-        QVERIFY(fs::exists(b + L"\\restored\\sub\\b.png"));
-        QVERIFY(!readBackupManifest(b + L"\\ws").ok);
+        QVERIFY(fs::exists(b + IAO_P(L"\\restored\\sub\\b.png")));
+        QVERIFY(!readBackupManifest(b + IAO_P(L"\\ws")).ok);
     }
 
     void crossProjectSearchFindsNamesTagsNotes() {
         QTemporaryDir tmp;
         const std::wstring b = base(tmp);
-        writeText(b + L"\\p1\\fx\\explosion_big.png", "x");
-        writeText(b + L"\\p1\\fx\\smoke.png", "x");
-        writeText(b + L"\\p2\\chars\\slime.png", "x");
-        writeText(b + L"\\p2\\notes.txt", "x");
-        MetadataRepository repo(b + L"\\meta");
-        QVERIFY(repo.addTag("p2", b + L"\\p2\\chars\\slime.png", "enemy"));
-        QVERIFY(repo.setNote("p1", b + L"\\p1\\fx\\smoke.png", "use for the boss explosion"));
-        std::vector<CrossProjectRoot> roots = {{"p1", "One", b + L"\\p1", false}, {"p2", "Two", b + L"\\p2", true}};
+        writeText(b + IAO_P(L"\\p1\\fx\\explosion_big.png"), "x");
+        writeText(b + IAO_P(L"\\p1\\fx\\smoke.png"), "x");
+        writeText(b + IAO_P(L"\\p2\\chars\\slime.png"), "x");
+        writeText(b + IAO_P(L"\\p2\\notes.txt"), "x");
+        MetadataRepository repo(b + IAO_P(L"\\meta"));
+        QVERIFY(repo.addTag("p2", b + IAO_P(L"\\p2\\chars\\slime.png"), "enemy"));
+        QVERIFY(repo.setNote("p1", b + IAO_P(L"\\p1\\fx\\smoke.png"), "use for the boss explosion"));
+        std::vector<CrossProjectRoot> roots = {{"p1", "One", b + IAO_P(L"\\p1"), false}, {"p2", "Two", b + IAO_P(L"\\p2"), true}};
         auto hits = searchAcrossProjects(roots, "explosion", repo);
         QCOMPARE(hits.size(), std::size_t(2));  // by name and by note
         hits = searchAcrossProjects(roots, "#enemy", repo);
@@ -793,12 +794,12 @@ private slots:
     void engineRenameOnSend() {
         QTemporaryDir tmp;
         const std::wstring b = base(tmp);
-        writeText(b + L"\\godot\\project.godot", "config/name=\"G\"\n");
-        writeText(b + L"\\ws\\Hero Walk.png", "x");
-        auto link = detectEngineProject(b + L"\\godot");
+        writeText(b + IAO_P(L"\\godot\\project.godot"), "config/name=\"G\"\n");
+        writeText(b + IAO_P(L"\\ws\\Hero Walk.png"), "x");
+        auto link = detectEngineProject(b + IAO_P(L"\\godot"));
         QVERIFY(link.has_value());
         link->rename_pattern = L"spr_{name}";
-        auto r = sendToEngine(*link, {{b + L"\\ws\\Hero Walk.png", L""}});
+        auto r = sendToEngine(*link, {{b + IAO_P(L"\\ws\\Hero Walk.png"), L""}});
         QCOMPARE(r.written.size(), std::size_t(1));
         QVERIFY(r.written[0].ends_with(L"spr_Hero Walk.png"));
     }
@@ -808,12 +809,12 @@ private slots:
     void versionHistoryAndDiff() {
         QTemporaryDir tmp;
         const std::wstring b = base(tmp);
-        const std::wstring asset = b + L"\\ws\\hero.png";
+        const std::wstring asset = b + IAO_P(L"\\ws\\hero.png");
         QImage img(8, 8, QImage::Format_ARGB32);
         img.fill(Qt::red);
-        fs::create_directories(b + L"\\ws");
+        fs::create_directories(b + IAO_P(L"\\ws"));
         QVERIFY(img.save(QString::fromStdWString(asset)));
-        VersionStore vs(b + L"\\versions");
+        VersionStore vs(b + IAO_P(L"\\versions"));
         QVERIFY(vs.save(asset, "first").has_value());
         std::string err;
         QVERIFY(!vs.save(asset, "same again", &err).has_value());  // identical content isn't stored twice
@@ -833,8 +834,8 @@ private slots:
         QVERIFY(fs::exists(*restored));
         QVERIFY(fs::exists(asset));  // the later work is kept
         QCOMPARE(QColor(QImage(QString::fromStdWString(*restored)).pixel(3, 3)), QColor(Qt::red));
-        vs.rekey(asset, b + L"\\ws\\hero_renamed.png");
-        QCOMPARE(vs.list(b + L"\\ws\\hero_renamed.png").size(), std::size_t(2));
+        vs.rekey(asset, b + IAO_P(L"\\ws\\hero_renamed.png"));
+        QCOMPARE(vs.list(b + IAO_P(L"\\ws\\hero_renamed.png")).size(), std::size_t(2));
     }
 
     void variantsRebuildWhenSourceChanges() {
@@ -844,7 +845,7 @@ private slots:
         img.fill(Qt::transparent);
         img.setPixel(1, 1, qRgba(255, 255, 255, 255));
         img.setPixel(2, 1, qRgba(255, 255, 255, 255));
-        const std::wstring src = b + L"\\gem.png";
+        const std::wstring src = b + IAO_P(L"\\gem.png");
         QVERIFY(img.save(QString::fromStdWString(src)));
         VariantRecipe r;
         r.scale = 2;
@@ -856,14 +857,14 @@ private slots:
         QCOMPARE(out.size(), QSize(8, 6));  // trimmed 2x1, outline -> 4x3, scale 2 -> 8x6
         QCOMPARE(QColor(out.pixel(3, 3)), QColor(255, 0, 0));
         QCOMPARE(QColor(out.pixel(0, 2)), QColor(0, 0, 0));
-        VariantStore store(b + L"\\variants.json");
+        VariantStore store(b + IAO_P(L"\\variants.json"));
         auto rec = store.build(src, r);
         QVERIFY(rec.has_value());
         QVERIFY(rec->output.ends_with(L"gem@2x_red.png"));
         QVERIFY(store.stale().empty());
         img.setPixel(0, 0, qRgba(255, 255, 255, 255));
         QVERIFY(img.save(QString::fromStdWString(src)));
-        VariantStore reloaded(b + L"\\variants.json");
+        VariantStore reloaded(b + IAO_P(L"\\variants.json"));
         QCOMPARE(reloaded.stale().size(), std::size_t(1));
         QCOMPARE(reloaded.rebuildStale(), 1);
         QVERIFY(reloaded.stale().empty());
@@ -893,55 +894,55 @@ private slots:
 
     void godotUsageAndDependencies() {
         QTemporaryDir tmp;
-        const std::wstring g = base(tmp) + L"\\game";
-        writeText(g + L"\\project.godot", "config/name=\"G\"\n");
-        writeText(g + L"\\assets\\hero.png", "x");
-        writeText(g + L"\\assets\\hero.png.import", "[remap]\nuid=\"uid://abc123\"\n");
-        writeText(g + L"\\scenes\\player.tscn",
+        const std::wstring g = base(tmp) + IAO_P(L"\\game");
+        writeText(g + IAO_P(L"\\project.godot"), "config/name=\"G\"\n");
+        writeText(g + IAO_P(L"\\assets\\hero.png"), "x");
+        writeText(g + IAO_P(L"\\assets\\hero.png.import"), "[remap]\nuid=\"uid://abc123\"\n");
+        writeText(g + IAO_P(L"\\scenes\\player.tscn"),
                   "[gd_scene format=3]\n[ext_resource type=\"Texture2D\" uid=\"uid://abc123\" path=\"res://assets/hero.png\" id=\"1\"]\n");
-        writeText(g + L"\\scenes\\enemy.tscn", "[node]\ntexture = ExtResource(\"uid://abc123\")\n");
-        writeText(g + L"\\scripts\\loader.gd", "var t = load(\"res://assets/sword.png\")\nvar d = load(path + name)\n");
+        writeText(g + IAO_P(L"\\scenes\\enemy.tscn"), "[node]\ntexture = ExtResource(\"uid://abc123\")\n");
+        writeText(g + IAO_P(L"\\scripts\\loader.gd"), "var t = load(\"res://assets/sword.png\")\nvar d = load(path + name)\n");
         const auto map = buildGodotUsageMap(g);
         QCOMPARE(map.by_res_path.at("res://assets/hero.png").size(), std::size_t(2));  // path + uid reference
         QCOMPARE(map.by_res_path.at("res://assets/sword.png").size(), std::size_t(1));
         QCOMPARE(map.dynamic_loaders.size(), std::size_t(1));
 
         // glTF buffers + images, OBJ -> MTL -> texture, Godot .tres
-        writeText(base(tmp) + L"\\m\\ship.gltf",
+        writeText(base(tmp) + IAO_P(L"\\m\\ship.gltf"),
                   R"({"asset":{"version":"2.0"},"buffers":[{"uri":"ship.bin","byteLength":4}],"images":[{"uri":"tex/hull.png"},{"uri":"gone.png"}]})");
-        writeText(base(tmp) + L"\\m\\ship.bin", "abcd");
-        writeText(base(tmp) + L"\\m\\tex\\hull.png", "x");
-        auto deps = findDependencies(base(tmp) + L"\\m\\ship.gltf");
+        writeText(base(tmp) + IAO_P(L"\\m\\ship.bin"), "abcd");
+        writeText(base(tmp) + IAO_P(L"\\m\\tex\\hull.png"), "x");
+        auto deps = findDependencies(base(tmp) + IAO_P(L"\\m\\ship.gltf"));
         QCOMPARE(deps.found.size(), std::size_t(2));
         QCOMPARE(deps.missing.size(), std::size_t(1));
-        writeText(base(tmp) + L"\\o\\rock.obj", "mtllib rock.mtl\nv 0 0 0\n");
-        writeText(base(tmp) + L"\\o\\rock.mtl", "newmtl a\nmap_Kd -s 1 1 1 rock_diffuse.png\nmap_Bump missing_n.png\n");
-        writeText(base(tmp) + L"\\o\\rock_diffuse.png", "x");
-        deps = findDependencies(base(tmp) + L"\\o\\rock.obj");
+        writeText(base(tmp) + IAO_P(L"\\o\\rock.obj"), "mtllib rock.mtl\nv 0 0 0\n");
+        writeText(base(tmp) + IAO_P(L"\\o\\rock.mtl"), "newmtl a\nmap_Kd -s 1 1 1 rock_diffuse.png\nmap_Bump missing_n.png\n");
+        writeText(base(tmp) + IAO_P(L"\\o\\rock_diffuse.png"), "x");
+        deps = findDependencies(base(tmp) + IAO_P(L"\\o\\rock.obj"));
         QCOMPARE(deps.found.size(), std::size_t(2));  // mtl + diffuse
         QCOMPARE(deps.missing.size(), std::size_t(1));
-        deps = findDependencies(g + L"\\scenes\\player.tscn", g);
+        deps = findDependencies(g + IAO_P(L"\\scenes\\player.tscn"), g);
         QCOMPARE(deps.found.size(), std::size_t(1));
     }
 
     void releaseRecordAndVerify() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\ws";
-        writeText(ws + L"\\a.png", "A");
-        writeText(ws + L"\\sub\\b.png", "B");
-        writeText(ws + L"\\.pixeltrunk\\x.bin", "internal");
-        auto rec = recordRelease("v1", ws, {{platform::caseFold(ws + L"\\a.png"), L"E:\\packs\\a.png"}});
+        const std::wstring ws = base(tmp) + IAO_P(L"\\ws");
+        writeText(ws + IAO_P(L"\\a.png"), "A");
+        writeText(ws + IAO_P(L"\\sub\\b.png"), "B");
+        writeText(ws + IAO_P(L"\\.pixeltrunk\\x.bin"), "internal");
+        auto rec = recordRelease("v1", ws, {{platform::caseFold(ws + IAO_P(L"\\a.png")), IAO_P(L"E:\\packs\\a.png")}});
         QCOMPARE(rec.entries.size(), std::size_t(2));
         const auto json = releaseToJson(rec);
         const auto back = releaseFromJson(json);
         QVERIFY(back.has_value());
-        QCOMPARE(QString::fromStdString(back->entries[0].origin), QStringLiteral("E:\\packs\\a.png"));
+        QCOMPARE(QString::fromStdString(back->entries[0].origin), IAO_QP(QStringLiteral("E:\\packs\\a.png")));
         auto c = verifyRelease(*back, ws);
         QVERIFY(c.exact());
         QCOMPARE(c.matching, 2);
-        writeText(ws + L"\\a.png", "A2");
-        fs::remove(ws + L"\\sub\\b.png");
-        writeText(ws + L"\\new.png", "N");
+        writeText(ws + IAO_P(L"\\a.png"), "A2");
+        fs::remove(ws + IAO_P(L"\\sub\\b.png"));
+        writeText(ws + IAO_P(L"\\new.png"), "N");
         c = verifyRelease(*back, ws);
         QVERIFY(!c.exact());
         QCOMPARE(c.changed.size(), std::size_t(1));
@@ -953,19 +954,19 @@ private slots:
     void packUpdateReview() {
         QTemporaryDir tmp;
         const std::wstring b = base(tmp);
-        writeText(b + L"\\v1\\a.png", "a1");
-        writeText(b + L"\\v1\\b.png", "b1");
-        writeText(b + L"\\v1\\c.png", "c1");
-        writeText(b + L"\\v1\\gone.png", "g");
-        writeText(b + L"\\v2\\a.png", "a2");   // changed, Workspace copy untouched -> safe
-        writeText(b + L"\\v2\\b.png", "b2");   // changed, Workspace copy edited -> conflict
-        writeText(b + L"\\v2\\c.png", "c1");   // same
-        writeText(b + L"\\v2\\new.png", "n"); // added
-        writeText(b + L"\\ws\\a.png", "a1");
-        writeText(b + L"\\ws\\b.png", "b1-edited");
-        std::map<std::wstring, std::wstring> ws_by_src = {{platform::caseFold(b + L"\\v1\\a.png"), b + L"\\ws\\a.png"},
-                                                          {platform::caseFold(b + L"\\v1\\b.png"), b + L"\\ws\\b.png"}};
-        const auto items = reviewPackUpdate(b + L"\\v1", b + L"\\v2", ws_by_src);
+        writeText(b + IAO_P(L"\\v1\\a.png"), "a1");
+        writeText(b + IAO_P(L"\\v1\\b.png"), "b1");
+        writeText(b + IAO_P(L"\\v1\\c.png"), "c1");
+        writeText(b + IAO_P(L"\\v1\\gone.png"), "g");
+        writeText(b + IAO_P(L"\\v2\\a.png"), "a2");   // changed, Workspace copy untouched -> safe
+        writeText(b + IAO_P(L"\\v2\\b.png"), "b2");   // changed, Workspace copy edited -> conflict
+        writeText(b + IAO_P(L"\\v2\\c.png"), "c1");   // same
+        writeText(b + IAO_P(L"\\v2\\new.png"), "n"); // added
+        writeText(b + IAO_P(L"\\ws\\a.png"), "a1");
+        writeText(b + IAO_P(L"\\ws\\b.png"), "b1-edited");
+        std::map<std::wstring, std::wstring> ws_by_src = {{platform::caseFold(b + IAO_P(L"\\v1\\a.png")), b + IAO_P(L"\\ws\\a.png")},
+                                                          {platform::caseFold(b + IAO_P(L"\\v1\\b.png")), b + IAO_P(L"\\ws\\b.png")}};
+        const auto items = reviewPackUpdate(b + IAO_P(L"\\v1"), b + IAO_P(L"\\v2"), ws_by_src);
         std::map<std::string, PackUpdateKind> kinds;
         for (const auto& it : items) kinds[it.relative] = it.kind;
         QCOMPARE(int(kinds["a.png"]), int(PackUpdateKind::SafeUpdate));
@@ -980,14 +981,14 @@ private slots:
         const std::wstring b = base(tmp);
         QImage img(8, 8, QImage::Format_ARGB32);
         img.fill(Qt::green);
-        QVERIFY(img.save(QString::fromStdWString(b + L"\\slime.png")));
+        QVERIFY(img.save(QString::fromStdWString(b + IAO_P(L"\\slime.png"))));
         std::string err;
-        QVERIFY2(exportReviewPackage({{b + L"\\slime.png", img}}, "Slimes", b + L"\\r.ptreview", &err), err.c_str());
-        auto pkg = openReviewPackage(b + L"\\r.ptreview", &err);
+        QVERIFY2(exportReviewPackage({{b + IAO_P(L"\\slime.png"), img}}, "Slimes", b + IAO_P(L"\\r.ptreview"), &err), err.c_str());
+        auto pkg = openReviewPackage(b + IAO_P(L"\\r.ptreview"), &err);
         QVERIFY2(pkg.has_value(), err.c_str());
         QCOMPARE(pkg->items.size(), std::size_t(1));
         QCOMPARE(pkg->previews[0].size(), QSize(8, 8));
-        QCOMPARE(QString::fromStdString(pkg->items[0].id), QString::fromStdString(*platform::sha256FileHex(b + L"\\slime.png", &err)));
+        QCOMPARE(QString::fromStdString(pkg->items[0].id), QString::fromStdString(*platform::sha256FileHex(b + IAO_P(L"\\slime.png"), &err)));
         pkg->items[0].favourite = true;
         pkg->items[0].comment = "love the eyes";
         std::string reviewer;
@@ -1001,10 +1002,10 @@ private slots:
 
     void modelWireframeAndUvLayout() {
         QTemporaryDir tmp;
-        writeBytes(base(tmp) + L"\\box.glb", box_glb, box_glb_len);
+        writeBytes(base(tmp) + IAO_P(L"\\box.glb"), box_glb, box_glb_len);
         ModelGeometry g;
         std::string err;
-        QVERIFY(loadModel(base(tmp) + L"\\box.glb", nullptr, &g, &err));
+        QVERIFY(loadModel(base(tmp) + IAO_P(L"\\box.glb"), nullptr, &g, &err));
         ModelRenderOptions o;
         o.size_px = 96;
         o.wireframe = true;
@@ -1034,25 +1035,25 @@ private slots:
         QVERIFY(platform::parseDropboxInfoJson("garbage").empty());
         // detection never throws, whatever is installed
         (void)platform::detectCloudFolders();
-        std::vector<platform::CloudFolder> folders = {{platform::CloudProvider::OneDrive, L"OneDrive", L"C:\\Users\\me\\OneDrive"}};
+        std::vector<platform::CloudFolder> folders = {{platform::CloudProvider::OneDrive, L"OneDrive", IAO_P(L"C:\\Users\\me\\OneDrive")}};
         platform::CloudFolder hit;
-        QVERIFY(platform::isInsideCloudFolder(L"C:\\Users\\me\\OneDrive\\packs\\a", folders, &hit));
-        QVERIFY(!platform::isInsideCloudFolder(L"C:\\Users\\me\\Other", folders));
+        QVERIFY(platform::isInsideCloudFolder(IAO_P(L"C:\\Users\\me\\OneDrive\\packs\\a"), folders, &hit));
+        QVERIFY(!platform::isInsideCloudFolder(IAO_P(L"C:\\Users\\me\\Other"), folders));
     }
 
     void projectBackupWritesManifestDbAndFiles() {
         QTemporaryDir tmp;
         const std::wstring b = base(tmp);
-        writeText(b + L"\\ws\\a.png", "aaa");
-        writeText(b + L"\\ws\\sub\\b.png", "bbbb");
-        writeText(b + L"\\ws\\.pixeltrunk\\journal.bin", "internal");
-        fs::create_directories(b + L"\\cloud");
+        writeText(b + IAO_P(L"\\ws\\a.png"), "aaa");
+        writeText(b + IAO_P(L"\\ws\\sub\\b.png"), "bbbb");
+        writeText(b + IAO_P(L"\\ws\\.pixeltrunk\\journal.bin"), "internal");
+        fs::create_directories(b + IAO_P(L"\\cloud"));
         ProjectBackupOptions o;
-        o.destination_root = b + L"\\cloud";
+        o.destination_root = b + IAO_P(L"\\cloud");
         o.project_name = "Slime: Quest?";
         o.project_id = "pid";
-        o.workspace_root = b + L"\\ws";
-        o.source_roots = {L"E:\\packs\\kenney"};
+        o.workspace_root = b + IAO_P(L"\\ws");
+        o.source_roots = {IAO_P(L"E:\\packs\\kenney")};
         o.timestamp = "2026-12-05_120000";
         std::wstring dir;
         auto out = writeProjectBackup(o, [](const std::wstring& db, std::string*) {
@@ -1061,10 +1062,10 @@ private slots:
         }, nullptr, &dir);
         QVERIFY2(out.ok, out.message.c_str());
         QVERIFY(dir.find(L"Slime_ Quest_") != std::wstring::npos);  // folder-safe name
-        QVERIFY(fs::exists(dir + L"\\metadata.db"));
-        QVERIFY(fs::exists(dir + L"\\Workspace\\sub\\b.png"));
-        QVERIFY(!fs::exists(dir + L"\\Workspace\\.pixeltrunk"));
-        QFile mf(QString::fromStdWString(dir + L"\\manifest.json"));
+        QVERIFY(fs::exists(dir + IAO_P(L"\\metadata.db")));
+        QVERIFY(fs::exists(dir + IAO_P(L"\\Workspace\\sub\\b.png")));
+        QVERIFY(!fs::exists(dir + IAO_P(L"\\Workspace\\.pixeltrunk")));
+        QFile mf(QString::fromStdWString(dir + IAO_P(L"\\manifest.json")));
         QVERIFY(mf.open(QIODevice::ReadOnly));
         const QJsonObject m = QJsonDocument::fromJson(mf.readAll()).object();
         QCOMPARE(m.value(QStringLiteral("workspace_file_count")).toInt(), 2);
@@ -1078,16 +1079,16 @@ private slots:
             return true;
         }, nullptr, &dir);
         QVERIFY(out.ok);
-        QVERIFY(!fs::exists(dir + L"\\Workspace"));
+        QVERIFY(!fs::exists(dir + IAO_P(L"\\Workspace")));
         // missing destination
-        o.destination_root = b + L"\\nope";
+        o.destination_root = b + IAO_P(L"\\nope");
         QVERIFY(!writeProjectBackup(o, nullptr).ok);
     }
 
     // ---------------------------------------------------------------- preferences + theme
     void preferencesPathDisplayAndMigration() {
         QTemporaryDir tmp;
-        const std::wstring file = base(tmp) + L"\\prefs.json";
+        const std::wstring file = base(tmp) + IAO_P(L"\\prefs.json");
         {
             PreferencesStore st(file);
             QCOMPARE(QString::fromStdString(st.prefs().path_display), QStringLiteral("both"));

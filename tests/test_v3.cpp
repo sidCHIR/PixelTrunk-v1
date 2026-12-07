@@ -1,6 +1,7 @@
 // Tests for the v2.1 work: extra game formats (PSD / Aseprite / DDS / QOI), export to folder or ZIP,
 // engine sync, the Free / Pro editions, the floating browser and online backup (PKCE, tokens, DPAPI, uploads
 // against a local mock server).
+#include "test_paths.hpp"
 #include "core/edition.hpp"
 #include "core/engine_sync.hpp"
 #include "core/extra_formats.hpp"
@@ -273,7 +274,7 @@ private slots:
 
     void thumbnailPipelineReadsExtraFormats() {
         QTemporaryDir tmp;
-        const std::wstring qoi = base(tmp) + L"\\tile.qoi";
+        const std::wstring qoi = base(tmp) + IAO_P(L"\\tile.qoi");
         writeBytes(qoi, makeQoi());
         std::string err;
         const QImage img = decodeExtraImage(qoi, ImageFormat::QOI, 64, &err);
@@ -284,48 +285,48 @@ private slots:
     // ------------------------------------------------------------------ export
     void exportToFolderKeepsFoldersAndNeverOverwrites() {
         QTemporaryDir src, dst;
-        writeBytes(base(src) + L"\\chars\\hero.png", "PNGDATA");
-        writeBytes(base(src) + L"\\sfx\\jump.wav", "RIFFDATA");
-        std::vector<ExportItem> items = {{base(src) + L"\\chars\\hero.png", L"chars"}, {base(src) + L"\\sfx\\jump.wav", L"sfx"}};
+        writeBytes(base(src) + IAO_P(L"\\chars\\hero.png"), "PNGDATA");
+        writeBytes(base(src) + IAO_P(L"\\sfx\\jump.wav"), "RIFFDATA");
+        std::vector<ExportItem> items = {{base(src) + IAO_P(L"\\chars\\hero.png"), L"chars"}, {base(src) + IAO_P(L"\\sfx\\jump.wav"), L"sfx"}};
         ExportOptions o;
-        o.destination = base(dst) + L"\\out";
+        o.destination = base(dst) + IAO_P(L"\\out");
         o.credits_markdown = "# Credits\nKenney";
         auto r = exportAssets(items, o);
         QVERIFY2(r.ok, r.message.c_str());
-        QCOMPARE(readBytes(o.destination + L"\\chars\\hero.png"), QByteArray("PNGDATA"));
-        QCOMPARE(readBytes(o.destination + L"\\sfx\\jump.wav"), QByteArray("RIFFDATA"));
-        QVERIFY(readBytes(o.destination + L"\\CREDITS.md").contains("Kenney"));
+        QCOMPARE(readBytes(o.destination + IAO_P(L"\\chars\\hero.png")), QByteArray("PNGDATA"));
+        QCOMPARE(readBytes(o.destination + IAO_P(L"\\sfx\\jump.wav")), QByteArray("RIFFDATA"));
+        QVERIFY(readBytes(o.destination + IAO_P(L"\\CREDITS.md")).contains("Kenney"));
 
-        writeBytes(o.destination + L"\\chars\\hero.png", "EDITED");
+        writeBytes(o.destination + IAO_P(L"\\chars\\hero.png"), "EDITED");
         r = exportAssets(items, o);
-        QCOMPARE(readBytes(o.destination + L"\\chars\\hero.png"), QByteArray("EDITED"));  // untouched
-        QVERIFY(fs::exists(fs::path(o.destination + L"\\chars\\hero (2).png")) || !r.skipped.empty());
+        QCOMPARE(readBytes(o.destination + IAO_P(L"\\chars\\hero.png")), QByteArray("EDITED"));  // untouched
+        QVERIFY(fs::exists(fs::path(o.destination + IAO_P(L"\\chars\\hero (2).png"))) || !r.skipped.empty());
     }
 
     void exportFlatConvertsToPng() {
         QTemporaryDir src, dst;
-        writeBytes(base(src) + L"\\a\\tile.qoi", makeQoi());
+        writeBytes(base(src) + IAO_P(L"\\a\\tile.qoi"), makeQoi());
         ExportOptions o;
         o.destination = base(dst);
         o.keep_folders = false;
         o.convert_to_png = true;
-        auto r = exportAssets({{base(src) + L"\\a\\tile.qoi", L"a"}}, o);
+        auto r = exportAssets({{base(src) + IAO_P(L"\\a\\tile.qoi"), L"a"}}, o);
         QVERIFY2(r.ok, r.message.c_str());
-        QImage png(QString::fromStdWString(base(dst) + L"\\tile.png"));
+        QImage png(QString::fromStdWString(base(dst) + IAO_P(L"\\tile.png")));
         QVERIFY(!png.isNull());
         QCOMPARE(png.size(), QSize(2, 2));
     }
 
     void exportZipIncludesObjDependencies() {
         QTemporaryDir src, dst;
-        writeBytes(base(src) + L"\\m\\crate.obj", "mtllib crate.mtl\nv 0 0 0\n");
-        writeBytes(base(src) + L"\\m\\crate.mtl", "newmtl wood\nmap_Kd wood.png\n");
-        writeBytes(base(src) + L"\\m\\wood.png", "PNG");
+        writeBytes(base(src) + IAO_P(L"\\m\\crate.obj"), "mtllib crate.mtl\nv 0 0 0\n");
+        writeBytes(base(src) + IAO_P(L"\\m\\crate.mtl"), "newmtl wood\nmap_Kd wood.png\n");
+        writeBytes(base(src) + IAO_P(L"\\m\\wood.png"), "PNG");
         ExportOptions o;
-        o.destination = base(dst) + L"\\pack.zip";
+        o.destination = base(dst) + IAO_P(L"\\pack.zip");
         o.as_zip = true;
         o.credits_markdown = "thanks";
-        auto r = exportAssets({{base(src) + L"\\m\\crate.obj", L"models"}}, o);
+        auto r = exportAssets({{base(src) + IAO_P(L"\\m\\crate.obj"), L"models"}}, o);
         QVERIFY2(r.ok, r.message.c_str());
         mz_zip_archive zip{};
         const QByteArray zpath = QString::fromStdWString(o.destination).toLocal8Bit();
@@ -346,10 +347,10 @@ private slots:
     // ------------------------------------------------------------------ engine sync
     void engineSyncTracksBothSides() {
         QTemporaryDir ws, eng, data;
-        const std::wstring src = base(ws) + L"\\hero.png", dst = base(eng) + L"\\assets\\hero.png";
+        const std::wstring src = base(ws) + IAO_P(L"\\hero.png"), dst = base(eng) + IAO_P(L"\\assets\\hero.png");
         writeBytes(src, "v1");
         writeBytes(dst, "v1");
-        const std::wstring store_file = base(data) + L"\\sync.json";
+        const std::wstring store_file = base(data) + IAO_P(L"\\sync.json");
         {
             EngineSyncStore store(store_file);
             store.remember(base(eng), {{src, dst}});
@@ -471,7 +472,7 @@ private slots:
 
     void configsReadFileAndOverrides() {
         QTemporaryDir data;
-        writeBytes(base(data) + L"\\cloud_apps.json",
+        writeBytes(base(data) + IAO_P(L"\\cloud_apps.json"),
                    kRaw2);
         auto cfgs = loadDriveAppConfigs(base(data));
         QCOMPARE(cfgs[DriveProvider::Dropbox].client_id, QStringLiteral("dbx-key"));
@@ -502,7 +503,7 @@ private slots:
         auto cfgs = loadDriveAppConfigs(base(data));
         QCOMPARE(cfgs[DriveProvider::GoogleDrive].client_id, QStringLiteral("shipped.apps.googleusercontent.com"));
         QVERIFY(cfgs[DriveProvider::Dropbox].configured());
-        writeBytes(base(data) + L"\\cloud_apps.json", kRawMine);
+        writeBytes(base(data) + IAO_P(L"\\cloud_apps.json"), kRawMine);
         cfgs = loadDriveAppConfigs(base(data));
         QCOMPARE(cfgs[DriveProvider::Dropbox].client_id, QStringLiteral("mine"));
         QCOMPARE(cfgs[DriveProvider::GoogleDrive].client_secret, QStringLiteral("gs"));
@@ -518,7 +519,7 @@ private slots:
         QVERIFY(unprotectForUser("garbage").isEmpty());
 
         QTemporaryDir data;
-        const std::wstring file = base(data) + L"\\drive_tokens.bin";
+        const std::wstring file = base(data) + IAO_P(L"\\drive_tokens.bin");
         DriveToken t = liveToken();
         t.account = QStringLiteral("dev@example.com");
         QVERIFY(saveDriveTokens(file, {{DriveProvider::Dropbox, t}}));
@@ -557,11 +558,11 @@ private slots:
             return "{}";
         };
         QTemporaryDir tmp;
-        const std::wstring dir = base(tmp) + L"\\Slime Quest";
-        writeBytes(dir + L"\\a.txt", "hello");
+        const std::wstring dir = base(tmp) + IAO_P(L"\\Slime Quest");
+        writeBytes(dir + IAO_P(L"\\a.txt"), "hello");
         QByteArray big(9'000'000, 'x');
         for (int i = 0; i < big.size(); i += 4096) big[i] = static_cast<char>(i / 4096);
-        writeBytes(dir + L"\\sub\\big.bin", big);
+        writeBytes(dir + IAO_P(L"\\sub\\big.bin"), big);
 
         auto cfg = mockConfig(DriveProvider::Dropbox, srv.base());
         DriveToken t = liveToken();
@@ -601,10 +602,10 @@ private slots:
             return "{}";
         };
         QTemporaryDir tmp;
-        const std::wstring dir = base(tmp) + L"\\Proj";
-        writeBytes(dir + L"\\small one.png", "png!");
+        const std::wstring dir = base(tmp) + IAO_P(L"\\Proj");
+        writeBytes(dir + IAO_P(L"\\small one.png"), "png!");
         QByteArray big(5 * 1024 * 1024, 'q');
-        writeBytes(dir + L"\\big.psd", big);
+        writeBytes(dir + IAO_P(L"\\big.psd"), big);
         auto cfg = mockConfig(DriveProvider::OneDrive, srv.base());
         DriveToken t = liveToken();
         std::string err;
@@ -636,8 +637,8 @@ private slots:
             return kRaw9;
         };
         QTemporaryDir tmp;
-        const std::wstring dir = base(tmp) + L"\\Game";
-        writeBytes(dir + L"\\art\\hero.png", "HERO");
+        const std::wstring dir = base(tmp) + IAO_P(L"\\Game");
+        writeBytes(dir + IAO_P(L"\\art\\hero.png"), "HERO");
         auto cfg = mockConfig(DriveProvider::GoogleDrive, srv.base());
         DriveToken t = liveToken();
         std::string err;
@@ -656,27 +657,27 @@ private slots:
             return kRaw10;
         };
         QTemporaryDir tmp;
-        writeBytes(base(tmp) + L"\\P\\a.txt", "x");
+        writeBytes(base(tmp) + IAO_P(L"\\P\\a.txt"), "x");
         auto cfg = mockConfig(DriveProvider::Dropbox, srv.base());
         DriveToken t = liveToken();
         std::string err;
-        QVERIFY(!uploadFolder(cfg, t, base(tmp) + L"\\P", QStringLiteral("B"), {}, &err));
+        QVERIFY(!uploadFolder(cfg, t, base(tmp) + IAO_P(L"\\P"), QStringLiteral("B"), {}, &err));
         QVERIFY2(QString::fromStdString(err).contains(QStringLiteral("insufficient_space")), err.c_str());
         // A null error pointer must not crash.
-        QVERIFY(!uploadFolder(cfg, t, base(tmp) + L"\\P", QStringLiteral("B"), {}, nullptr));
+        QVERIFY(!uploadFolder(cfg, t, base(tmp) + IAO_P(L"\\P"), QStringLiteral("B"), {}, nullptr));
     }
 
     void cancelStopsBackup() {
         MockServer srv;
         QTemporaryDir tmp;
-        writeBytes(base(tmp) + L"\\P\\a.txt", "x");
+        writeBytes(base(tmp) + IAO_P(L"\\P\\a.txt"), "x");
         std::atomic<bool> cancel{true};
         DriveProgress pr;
         pr.cancel = &cancel;
         auto cfg = mockConfig(DriveProvider::Dropbox, srv.base());
         DriveToken t = liveToken();
         std::string err;
-        QVERIFY(!uploadFolder(cfg, t, base(tmp) + L"\\P", QStringLiteral("B"), pr, &err));
+        QVERIFY(!uploadFolder(cfg, t, base(tmp) + IAO_P(L"\\P"), QStringLiteral("B"), pr, &err));
         QVERIFY(srv.requests.empty());
     }
 };

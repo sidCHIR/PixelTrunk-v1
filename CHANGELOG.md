@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.5.0 — 2026-12-07
+
+### New: Linux and handheld edition
+
+- **Native Linux builds** of Free and Pro for 64-bit desktops (Ubuntu 22.04+, Fedora, Arch, SteamOS 3 and similar),
+  shipped as a portable folder with its own Qt: unpack, run `./PixelTrunk`, or `./install.sh` for a menu entry.
+  Everything works as on Windows, including 3D previews, the command bar, online drives and (Pro) Smart Search.
+- Data folder follows Linux convention: `~/.local/share/PixelTrunk`.
+- **Handheld and small-screen layout:** on screens under 1440 × 900 (Steam Deck 1280 × 800, small laptops)
+  PixelTrunk opens maximised with a narrower sidebar and inspector; elsewhere it opens centred.
+
+### Fixed
+
+- The mini browser's hotkey couldn't close it on Wayland, where apps can't take focus by themselves.
+- On Linux, linked (symlinked) folders weren't listed among the folders the scanner skips.
+- Monospace labels fell back to a generic font with Qt versions before 6.5.
+- Tests run on both systems; two stress tests no longer rely on thread-safety that older Qt lacks.
+
 ## 2.4.1 — 2026-12-07
 
 - **Google Drive and Dropbox sign-in work out of the box:** releases ship PixelTrunk's own app registrations, so users

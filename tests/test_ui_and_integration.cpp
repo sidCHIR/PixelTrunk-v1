@@ -1,3 +1,4 @@
+#include "test_paths.hpp"
 #include "core/edition.hpp"
 #include "pixeltrunk_version.h"
 #include "platform/single_instance.hpp"
@@ -149,16 +150,16 @@ private slots:
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        const std::wstring data_dir = base + L"\\AppData";
-        const std::wstring ws_dir = base + L"\\Workspace";
-        const std::wstring src_dir = base + L"\\SourcePack";
-        std::filesystem::create_directories(ws_dir + L"\\UI");
-        std::filesystem::create_directories(src_dir + L"\\Sprites");
+        const std::wstring data_dir = base + IAO_P(L"\\AppData");
+        const std::wstring ws_dir = base + IAO_P(L"\\Workspace");
+        const std::wstring src_dir = base + IAO_P(L"\\SourcePack");
+        std::filesystem::create_directories(ws_dir + IAO_P(L"\\UI"));
+        std::filesystem::create_directories(src_dir + IAO_P(L"\\Sprites"));
 
         // Populate Workspace & Source assets with distinct dimensions, formats, and alpha
-        writeRgbaPng(ws_dir + L"\\hero_idle.png", 64, 64, QColor(255, 80, 80, 180));     // SMALL, ALPHA, SQUARE
-        writeRgbaPng(ws_dir + L"\\UI\\banner_wide.png", 600, 200, QColor(40, 120, 255, 200)); // LARGE, ALPHA, LANDSCAPE
-        writeOpaqueBmp(src_dir + L"\\Sprites\\pillar_tall.bmp", 128, 300, QColor(120, 120, 120)); // MEDIUM, OPAQUE, PORTRAIT
+        writeRgbaPng(ws_dir + IAO_P(L"\\hero_idle.png"), 64, 64, QColor(255, 80, 80, 180));     // SMALL, ALPHA, SQUARE
+        writeRgbaPng(ws_dir + IAO_P(L"\\UI\\banner_wide.png"), 600, 200, QColor(40, 120, 255, 200)); // LARGE, ALPHA, LANDSCAPE
+        writeOpaqueBmp(src_dir + IAO_P(L"\\Sprites\\pillar_tall.bmp"), 128, 300, QColor(120, 120, 120)); // MEDIUM, OPAQUE, PORTRAIT
 
         AppStartupOptions opts;
         opts.data_dir = data_dir;
@@ -239,19 +240,19 @@ private slots:
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        const std::wstring data_dir = base + L"\\AppData";
-        const std::wstring ws_dir = base + L"\\Workspace1K";
+        const std::wstring data_dir = base + IAO_P(L"\\AppData");
+        const std::wstring ws_dir = base + IAO_P(L"\\Workspace1K");
         std::filesystem::create_directories(ws_dir);
 
         // Write 1 template PNG and fast-clone 200 real files (and 1,000 in-memory/real entries) — let's create 1,000 real tiny PNGs!
-        const std::wstring seed = writeRgbaPng(ws_dir + L"\\item_0000.png", 8, 8, QColor(60, 140, 220));
+        const std::wstring seed = writeRgbaPng(ws_dir + IAO_P(L"\\item_0000.png"), 8, 8, QColor(60, 140, 220));
         std::ifstream s_in(std::filesystem::path(seed), std::ios::binary);
         const std::string png_bytes((std::istreambuf_iterator<char>(s_in)), std::istreambuf_iterator<char>());
         s_in.close();
 
         for (int i = 1; i < 1000; ++i) {
             wchar_t name_buf[64];
-            std::swprintf(name_buf, 64, L"\\item_%04d.png", i);
+            std::swprintf(name_buf, 64, IAO_P(L"\\item_%04d.png").c_str(), i);
             std::ofstream out(std::filesystem::path(ws_dir + name_buf), std::ios::binary);
             out.write(png_bytes.data(), static_cast<std::streamsize>(png_bytes.size()));
         }
@@ -345,12 +346,12 @@ private slots:
 
         // Clean shutdown while background scan & thumbnails are queued
         AppStartupOptions opts;
-        opts.data_dir = platform::normalizeSeparators(tmp.path().toStdWString()) + L"\\ShutdownData";
+        opts.data_dir = platform::normalizeSeparators(tmp.path().toStdWString()) + IAO_P(L"\\ShutdownData");
         opts.allow_rc62_import_prompt = false;
-        const std::wstring ws = platform::normalizeSeparators(tmp.path().toStdWString()) + L"\\ShutdownWS";
+        const std::wstring ws = platform::normalizeSeparators(tmp.path().toStdWString()) + IAO_P(L"\\ShutdownWS");
         std::filesystem::create_directories(ws);
         for (int i = 0; i < 30; ++i) {
-            writeRgbaPng(ws + L"\\img_" + std::to_wstring(i) + L".png", 32, 32, QColor(50, 100, 150));
+            writeRgbaPng(ws + IAO_P(L"\\img_") + std::to_wstring(i) + L".png", 32, 32, QColor(50, 100, 150));
         }
 
         auto win = std::make_unique<MainWindow>(opts);
@@ -373,15 +374,15 @@ private slots:
         QTemporaryDir tmp;
         QVERIFY(tmp.isValid());
         const std::wstring base = platform::normalizeSeparators(tmp.path().toStdWString());
-        const std::wstring data_dir = base + L"\\AppData";
-        const std::wstring ws_dir = base + L"\\MyGameWorkspace";
-        const std::wstring src_dir = base + L"\\KenneyPack";
-        std::filesystem::create_directories(ws_dir + L"\\Enemies\\Bosses");
-        std::filesystem::create_directories(src_dir + L"\\Tiles");
+        const std::wstring data_dir = base + IAO_P(L"\\AppData");
+        const std::wstring ws_dir = base + IAO_P(L"\\MyGameWorkspace");
+        const std::wstring src_dir = base + IAO_P(L"\\KenneyPack");
+        std::filesystem::create_directories(ws_dir + IAO_P(L"\\Enemies\\Bosses"));
+        std::filesystem::create_directories(src_dir + IAO_P(L"\\Tiles"));
 
-        writeRgbaPng(ws_dir + L"\\Enemies\\Dungeon_Enemy_001.png", 64, 64, QColor(200, 50, 50));
-        writeRgbaPng(ws_dir + L"\\Enemies\\Dungeon_Enemy_002.png", 64, 64, QColor(50, 200, 50));
-        writeRgbaPng(src_dir + L"\\Tiles\\floor_01.png", 64, 64, QColor(100, 100, 100));
+        writeRgbaPng(ws_dir + IAO_P(L"\\Enemies\\Dungeon_Enemy_001.png"), 64, 64, QColor(200, 50, 50));
+        writeRgbaPng(ws_dir + IAO_P(L"\\Enemies\\Dungeon_Enemy_002.png"), 64, 64, QColor(50, 200, 50));
+        writeRgbaPng(src_dir + IAO_P(L"\\Tiles\\floor_01.png"), 64, 64, QColor(100, 100, 100));
 
         AppStartupOptions opts;
         opts.data_dir = data_dir;
@@ -401,8 +402,8 @@ private slots:
             "#4F8CFF");
         QVERIFY(col.has_value());
         std::vector<std::wstring> ws_paths = {
-            ws_dir + L"\\Enemies\\Dungeon_Enemy_001.png",
-            ws_dir + L"\\Enemies\\Dungeon_Enemy_002.png",
+            ws_dir + IAO_P(L"\\Enemies\\Dungeon_Enemy_001.png"),
+            ws_dir + IAO_P(L"\\Enemies\\Dungeon_Enemy_002.png"),
         };
         for (const char* t : {"dungeon", "enemy", "animated", "pixelart", "boss", "sprite"}) {
             QVERIFY(win.metadataRepo().addTagBulk(snap->project_id, ws_paths, t));
@@ -446,7 +447,7 @@ private slots:
         QCoreApplication::processEvents();
         QCOMPARE(
             win.inspectorPanel()->displayedLocationText(),
-            QStringLiteral("MyGameWorkspace\\Enemies\\Dungeon_Enemy_001.png"));
+            IAO_QP(QStringLiteral("MyGameWorkspace\\Enemies\\Dungeon_Enemy_001.png")));
         QCOMPARE(win.inspectorPanel()->copyPathValue(), enemy->path);
 
         // 3. Test single-file Rename stem selection (excludes .png)
@@ -483,7 +484,7 @@ private slots:
         br_dlg.close();
 
         // 5. Test missing / externally renamed Workspace handling
-        const std::wstring ws_ext_renamed = base + L"\\MyGameWorkspace_External";
+        const std::wstring ws_ext_renamed = base + IAO_P(L"\\MyGameWorkspace_External");
         std::filesystem::rename(ws_dir, ws_ext_renamed);
         win.refreshCurrentProjectSync();
         const auto missing_snap = win.assetIndex().snapshot();

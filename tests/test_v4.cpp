@@ -1,6 +1,7 @@
 // Tests for 2.2: per-asset credits and licence files (B1), sprite-sheet scrubbing (N1), palette search (N7),
 // export profiles (N9), pausable indexing (N14), export preview (H4), browsing and downloading from online drives,
 // and the Unity / Unreal animation exports.
+#include "test_paths.hpp"
 #include "core/asset_index.hpp"
 #include "core/asset_tools.hpp"
 #include "core/credits.hpp"
@@ -102,19 +103,19 @@ private slots:
     // ------------------------------------------------------------------ B1
     void packLicenceFileAndAssetOverridesPersistAndFollowRenames() {
         QTemporaryDir tmp;
-        MetadataRepository repo(base(tmp) + L"\\meta");
+        MetadataRepository repo(base(tmp) + IAO_P(L"\\meta"));
         const std::string pid = "b1";
         QCOMPARE(repo.schemaVersion(pid), 5);
         SourcePackInfo pack;
-        pack.root = base(tmp) + L"\\Pack";
+        pack.root = base(tmp) + IAO_P(L"\\Pack");
         pack.pack_name = "Tiny Dungeon";
         pack.creator = "Kenney";
         pack.license = "CC0 1.0";
-        pack.license_file = base(tmp) + L"\\Pack\\License.txt";
+        pack.license_file = base(tmp) + IAO_P(L"\\Pack\\License.txt");
         QVERIFY(repo.upsertSourcePack(pid, pack));
         QCOMPARE(repo.getSourcePack(pid, pack.root)->license_file, pack.license_file);
 
-        const std::wstring hero = base(tmp) + L"\\WS\\hero.png";
+        const std::wstring hero = base(tmp) + IAO_P(L"\\WS\\hero.png");
         AssetCreditOverride ov;
         ov.asset_path = hero;
         ov.creator = "Ana (commissioned)";
@@ -125,34 +126,34 @@ private slots:
         MetadataPathUpdate u;
         u.kind = "file_rename";
         u.old_path = hero;
-        u.new_path = base(tmp) + L"\\WS\\hero_main.png";
+        u.new_path = base(tmp) + IAO_P(L"\\WS\\hero_main.png");
         QVERIFY(repo.applyPathUpdates(pid, {u}));
         QVERIFY(!repo.getAssetCreditOverride(pid, hero));
         QCOMPARE(repo.getAssetCreditOverride(pid, u.new_path)->license, std::string("Exclusive licence"));
 
         MetadataPathUpdate f;
         f.kind = "folder_rename";
-        f.old_path = base(tmp) + L"\\WS";
-        f.new_path = base(tmp) + L"\\Game";
+        f.old_path = base(tmp) + IAO_P(L"\\WS");
+        f.new_path = base(tmp) + IAO_P(L"\\Game");
         QVERIFY(repo.applyPathUpdates(pid, {f}));
-        QVERIFY(repo.getAssetCreditOverride(pid, base(tmp) + L"\\Game\\hero_main.png"));
+        QVERIFY(repo.getAssetCreditOverride(pid, base(tmp) + IAO_P(L"\\Game\\hero_main.png")));
 
         AssetCreditOverride clear;
-        clear.asset_path = base(tmp) + L"\\Game\\hero_main.png";
+        clear.asset_path = base(tmp) + IAO_P(L"\\Game\\hero_main.png");
         QVERIFY(repo.setAssetCreditOverride(pid, clear));  // empty = back to the pack
         QVERIFY(repo.getAssetCreditOverrides(pid).empty());
     }
 
     void creditsUseOverridesFieldByField() {
-        const std::wstring root = L"C:\\Packs\\Tiny";
+        const std::wstring root = IAO_P(L"C:\\Packs\\Tiny");
         SourcePackInfo pack;
         pack.root = root;
         pack.pack_name = "Tiny Dungeon";
         pack.creator = "Kenney";
         pack.license = "CC0 1.0";
-        AssetEntry a = entry(root + L"\\a.png", ScopeKind::Source);
-        AssetEntry b = entry(root + L"\\b.png", ScopeKind::Source);
-        AssetEntry c = entry(L"C:\\WS\\mine.png");  // no origin at all
+        AssetEntry a = entry(root + IAO_P(L"\\a.png"), ScopeKind::Source);
+        AssetEntry b = entry(root + IAO_P(L"\\b.png"), ScopeKind::Source);
+        AssetEntry c = entry(IAO_P(L"C:\\WS\\mine.png"));  // no origin at all
         CreditOverrideMap ov;
         ov[b.path_cf] = AssetCreditOverride{b.path, "", "CC BY 4.0", "Boss sprite by Lee (CC BY 4.0)", ""};
         ov[c.path_cf] = AssetCreditOverride{c.path, "Me", "Proprietary", "", ""};
@@ -178,13 +179,13 @@ private slots:
 
     void licenceFileIsFound() {
         QTemporaryDir tmp;
-        writeBytes(base(tmp) + L"\\Pack\\readme.txt", "x");
-        writeBytes(base(tmp) + L"\\Pack\\docs\\License.txt", "CC0");
-        QCOMPARE(QString::fromStdWString(ui::findLicenseFile(base(tmp) + L"\\Pack")).toLower(),
-                 QString::fromStdWString(base(tmp) + L"\\Pack\\docs\\License.txt").toLower());
-        writeBytes(base(tmp) + L"\\Pack\\LICENSE", "MIT");
-        QVERIFY(QString::fromStdWString(ui::findLicenseFile(base(tmp) + L"\\Pack")).endsWith(QStringLiteral("\\LICENSE")));
-        QVERIFY(ui::findLicenseFile(base(tmp) + L"\\Nope").empty());
+        writeBytes(base(tmp) + IAO_P(L"\\Pack\\readme.txt"), "x");
+        writeBytes(base(tmp) + IAO_P(L"\\Pack\\docs\\License.txt"), "CC0");
+        QCOMPARE(QString::fromStdWString(ui::findLicenseFile(base(tmp) + IAO_P(L"\\Pack"))).toLower(),
+                 QString::fromStdWString(base(tmp) + IAO_P(L"\\Pack\\docs\\License.txt")).toLower());
+        writeBytes(base(tmp) + IAO_P(L"\\Pack\\LICENSE"), "MIT");
+        QVERIFY(QString::fromStdWString(ui::findLicenseFile(base(tmp) + IAO_P(L"\\Pack"))).endsWith(IAO_QP(QStringLiteral("\\LICENSE"))));
+        QVERIFY(ui::findLicenseFile(base(tmp) + IAO_P(L"\\Nope")).empty());
     }
 
     // ------------------------------------------------------------------ N7
@@ -198,13 +199,13 @@ private slots:
         QVERIFY(packed);
         QCOMPARE(paletteSizeOf(*packed), 16u);
 
-        AssetEntry a = entry(L"C:\\WS\\a.png");
+        AssetEntry a = entry(IAO_P(L"C:\\WS\\a.png"));
         a.has_color = true;
         a.dominant_rgb = 0xD03030u | (16u << 24);
-        AssetEntry many = entry(L"C:\\WS\\b.png");
+        AssetEntry many = entry(IAO_P(L"C:\\WS\\b.png"));
         many.has_color = true;
         many.dominant_rgb = 0xD03030u | (255u << 24);
-        AssetEntry unknown = entry(L"C:\\WS\\c.png");
+        AssetEntry unknown = entry(IAO_P(L"C:\\WS\\c.png"));
         unknown.has_color = true;
         unknown.dominant_rgb = 0xD03030u;  // measured before 2.2
         const auto q = SearchQuery::parse("colors<=16");
@@ -244,15 +245,15 @@ private slots:
     // ------------------------------------------------------------------ H4
     void exportPlanShowsLayoutDependenciesRenamesAndMissing() {
         QTemporaryDir src, dst;
-        writeBytes(base(src) + L"\\m\\crate.obj", "mtllib crate.mtl\nv 0 0 0\n");
-        writeBytes(base(src) + L"\\m\\crate.mtl", "newmtl a\nmap_Kd wood.png\nmap_Bump gone.png\n");
-        writeBytes(base(src) + L"\\m\\wood.png", "PNG");
-        writeBytes(base(src) + L"\\t\\tile.tga", "TGA");
-        writeBytes(base(dst) + L"\\models\\crate.obj", "already there");
+        writeBytes(base(src) + IAO_P(L"\\m\\crate.obj"), "mtllib crate.mtl\nv 0 0 0\n");
+        writeBytes(base(src) + IAO_P(L"\\m\\crate.mtl"), "newmtl a\nmap_Kd wood.png\nmap_Bump gone.png\n");
+        writeBytes(base(src) + IAO_P(L"\\m\\wood.png"), "PNG");
+        writeBytes(base(src) + IAO_P(L"\\t\\tile.tga"), "TGA");
+        writeBytes(base(dst) + IAO_P(L"\\models\\crate.obj"), "already there");
         ExportOptions o;
         o.destination = base(dst);
         o.convert_to_png = true;
-        const auto plan = planExport({{base(src) + L"\\m\\crate.obj", L"models"}, {base(src) + L"\\t\\tile.tga", L"tiles"}}, o);
+        const auto plan = planExport({{base(src) + IAO_P(L"\\m\\crate.obj"), L"models"}, {base(src) + IAO_P(L"\\t\\tile.tga"), L"tiles"}}, o);
         QCOMPARE(int(plan.entries.size()), 4);
         auto find = [&](const std::wstring& leaf) -> const ExportPlanEntry* {
             for (const auto& e : plan.entries)
@@ -260,60 +261,60 @@ private slots:
             return nullptr;
         };
         QVERIFY(find(L"crate.obj")->renamed);
-        QCOMPARE(QString::fromStdWString(find(L"crate.obj")->relative_target), QStringLiteral("models\\crate (2).obj"));
+        QCOMPARE(QString::fromStdWString(find(L"crate.obj")->relative_target), IAO_QP(QStringLiteral("models\\crate (2).obj")));
         QVERIFY(find(L"crate.mtl")->dependency);
         QVERIFY(find(L"wood.png")->dependency);
         QVERIFY(find(L"tile.tga")->converts);
-        QCOMPARE(QString::fromStdWString(find(L"tile.tga")->relative_target), QStringLiteral("tiles\\tile.png"));
+        QCOMPARE(QString::fromStdWString(find(L"tile.tga")->relative_target), IAO_QP(QStringLiteral("tiles\\tile.png")));
         QCOMPARE(int(plan.missing.size()), 1);
-        QVERIFY(!fs::exists(fs::path(base(dst) + L"\\tiles")));  // planning writes nothing
+        QVERIFY(!fs::exists(fs::path(base(dst) + IAO_P(L"\\tiles"))));  // planning writes nothing
     }
 
     // ------------------------------------------------------------------ N9
     void exportProfilesRouteRenameAndHandleConflicts() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\WS";
-        savePng(ws + L"\\ui\\button.png", palette(4, 4, 2));
-        savePng(ws + L"\\ui\\panel.png", palette(4, 4, 2));
-        savePng(ws + L"\\chars\\hero.png", palette(4, 4, 2));
-        writeBytes(ws + L"\\sfx\\jump.wav", "RIFF");
-        std::vector<AssetEntry> owned = {entry(ws + L"\\ui\\button.png"), entry(ws + L"\\ui\\panel.png"), entry(ws + L"\\chars\\hero.png"),
-                                         entry(ws + L"\\sfx\\jump.wav")};
+        const std::wstring ws = base(tmp) + IAO_P(L"\\WS");
+        savePng(ws + IAO_P(L"\\ui\\button.png"), palette(4, 4, 2));
+        savePng(ws + IAO_P(L"\\ui\\panel.png"), palette(4, 4, 2));
+        savePng(ws + IAO_P(L"\\chars\\hero.png"), palette(4, 4, 2));
+        writeBytes(ws + IAO_P(L"\\sfx\\jump.wav"), "RIFF");
+        std::vector<AssetEntry> owned = {entry(ws + IAO_P(L"\\ui\\button.png")), entry(ws + IAO_P(L"\\ui\\panel.png")), entry(ws + IAO_P(L"\\chars\\hero.png")),
+                                         entry(ws + IAO_P(L"\\sfx\\jump.wav"))};
         std::vector<const AssetEntry*> assets;
         for (auto& a : owned) assets.push_back(&a);
         auto rel = [&](const AssetEntry& a) { return fs::path(a.path).parent_path().filename().wstring(); };
 
         ExportProfile prof;
         prof.name = "Build";
-        prof.rules.push_back({"in:ui", base(tmp) + L"\\Game\\ui", false, L"ico_{name}", ProfileConflict::KeepBoth});
-        prof.rules.push_back({"ext:png", base(tmp) + L"\\Game\\art", true, L"", ProfileConflict::Skip});
+        prof.rules.push_back({"in:ui", base(tmp) + IAO_P(L"\\Game\\ui"), false, L"ico_{name}", ProfileConflict::KeepBoth});
+        prof.rules.push_back({"ext:png", base(tmp) + IAO_P(L"\\Game\\art"), true, L"", ProfileConflict::Skip});
         auto dry = runExportProfile(prof, assets, rel, true);
         QCOMPARE(dry.written, std::size_t(3));
         QCOMPARE(dry.per_rule, (std::vector<int>{2, 1}));
         QCOMPARE(int(dry.unmatched.size()), 1);  // the wav
-        QVERIFY(!fs::exists(fs::path(base(tmp) + L"\\Game")));
-        QVERIFY(QString::fromStdWString(dry.writes[0].target).endsWith(QStringLiteral("\\Game\\ui\\ico_button.png")));
+        QVERIFY(!fs::exists(fs::path(base(tmp) + IAO_P(L"\\Game"))));
+        QVERIFY(QString::fromStdWString(dry.writes[0].target).endsWith(IAO_QP(QStringLiteral("\\Game\\ui\\ico_button.png"))));
 
         auto run = runExportProfile(prof, assets, rel, false);
         QCOMPARE(run.written, std::size_t(3));
-        QVERIFY(fs::exists(fs::path(base(tmp) + L"\\Game\\ui\\ico_panel.png")));
-        QVERIFY(fs::exists(fs::path(base(tmp) + L"\\Game\\art\\chars\\hero.png")));  // keep_folders
+        QVERIFY(fs::exists(fs::path(base(tmp) + IAO_P(L"\\Game\\ui\\ico_panel.png"))));
+        QVERIFY(fs::exists(fs::path(base(tmp) + IAO_P(L"\\Game\\art\\chars\\hero.png"))));  // keep_folders
 
         auto again = runExportProfile(prof, assets, rel, false);
         QCOMPARE(again.skipped, std::size_t(1));  // art rule: skip
-        QVERIFY(fs::exists(fs::path(base(tmp) + L"\\Game\\ui\\ico_button (2).png")));  // ui rule: keep both
+        QVERIFY(fs::exists(fs::path(base(tmp) + IAO_P(L"\\Game\\ui\\ico_button (2).png"))));  // ui rule: keep both
 
         prof.rules[0].on_conflict = ProfileConflict::Replace;
-        savePng(ws + L"\\ui\\button.png", palette(4, 4, 9));
+        savePng(ws + IAO_P(L"\\ui\\button.png"), palette(4, 4, 9));
         auto rep = runExportProfile(prof, assets, rel, false);
         QCOMPARE(rep.writes[0].status, ProfileWrite::Status::Replaced);
-        QCOMPARE(readBytes(base(tmp) + L"\\Game\\ui\\ico_button.png"), readBytes(ws + L"\\ui\\button.png"));
+        QCOMPARE(readBytes(base(tmp) + IAO_P(L"\\Game\\ui\\ico_button.png")), readBytes(ws + IAO_P(L"\\ui\\button.png")));
         QVERIFY(!QString::fromStdString(rep.summary()).isEmpty());
 
-        ExportProfileStore store(base(tmp) + L"\\profiles.json");
+        ExportProfileStore store(base(tmp) + IAO_P(L"\\profiles.json"));
         store.setProfiles("p1", {prof});
         QVERIFY(store.save());
-        ExportProfileStore back(base(tmp) + L"\\profiles.json");
+        ExportProfileStore back(base(tmp) + IAO_P(L"\\profiles.json"));
         const auto list = back.profilesFor("p1");
         QCOMPARE(int(list.size()), 1);
         QCOMPARE(list[0].rules[0].rename_pattern, std::wstring(L"ico_{name}"));
@@ -325,8 +326,8 @@ private slots:
     // ------------------------------------------------------------------ N14
     void indexingPausesAndResumes() {
         QTemporaryDir tmp;
-        const std::wstring ws = base(tmp) + L"\\WS";
-        for (int i = 0; i < 40; ++i) savePng(ws + L"\\f" + std::to_wstring(i) + L".png", palette(6, 6, 3));
+        const std::wstring ws = base(tmp) + IAO_P(L"\\WS");
+        for (int i = 0; i < 40; ++i) savePng(ws + IAO_P(L"\\f") + std::to_wstring(i) + L".png", palette(6, 6, 3));
         ProjectEntry pe;
         pe.id = "n14";
         pe.name = "N14";
@@ -349,7 +350,7 @@ private slots:
 
         // A folder that disappears is reported as an unavailable root (the offline banner), not as empty.
         ProjectEntry gone = pe;
-        gone.sources = {base(tmp) + L"\\UnpluggedDrive"};
+        gone.sources = {base(tmp) + IAO_P(L"\\UnpluggedDrive")};
         auto s2 = DirectoryScanner::scanProjectRoots(gone);
         bool offline = false;
         for (const auto& f : s2.folders) offline = offline || (f.is_root && !f.available);
@@ -447,25 +448,25 @@ private slots:
         QCOMPARE((*root)[1].name, QStringLiteral("Readme.txt"));
 
         QTemporaryDir tmp;
-        writeBytes(base(tmp) + L"\\In\\Packs\\a.png", "OLD");  // never overwritten
+        writeBytes(base(tmp) + IAO_P(L"\\In\\Packs\\a.png"), "OLD");  // never overwritten
         std::vector<std::wstring> written;
         std::uint64_t last = 0, total = 0;
         DriveProgress pr;
         pr.onProgress = [&](std::uint64_t d, std::uint64_t tt, const QString&) { last = d, total = tt; };
-        QVERIFY2(downloadDriveEntries(cfg, t, {(*root)[0]}, base(tmp) + L"\\In", pr, &written, &err), err.c_str());
+        QVERIFY2(downloadDriveEntries(cfg, t, {(*root)[0]}, base(tmp) + IAO_P(L"\\In"), pr, &written, &err), err.c_str());
         QCOMPARE(int(written.size()), 3);
-        QCOMPARE(readBytes(base(tmp) + L"\\In\\Packs\\a.png"), QByteArray("OLD"));
-        QCOMPARE(readBytes(base(tmp) + L"\\In\\Packs\\a (2).png"), QByteArray("PNG"));
-        QCOMPARE(readBytes(base(tmp) + L"\\In\\Packs\\sub\\b.wav"), QByteArray("RIFFx"));
-        for (const auto& w : written) QVERIFY2(platform::isSubpathOrEqual(w, base(tmp) + L"\\In\\Packs"), platform::wideToUtf8(w).c_str());
+        QCOMPARE(readBytes(base(tmp) + IAO_P(L"\\In\\Packs\\a.png")), QByteArray("OLD"));
+        QCOMPARE(readBytes(base(tmp) + IAO_P(L"\\In\\Packs\\a (2).png")), QByteArray("PNG"));
+        QCOMPARE(readBytes(base(tmp) + IAO_P(L"\\In\\Packs\\sub\\b.wav")), QByteArray("RIFFx"));
+        for (const auto& w : written) QVERIFY2(platform::isSubpathOrEqual(w, base(tmp) + IAO_P(L"\\In\\Packs")), platform::wideToUtf8(w).c_str());
         QCOMPARE(total, std::uint64_t(12));
         QCOMPARE(last, std::uint64_t(12));
 
         DriveEntry missing{QStringLiteral("/nope"), QStringLiteral("nope.png"), false, 1, {}};
-        QVERIFY(!downloadDriveFile(cfg, t, missing, base(tmp) + L"\\nope.png", {}, &err));
+        QVERIFY(!downloadDriveFile(cfg, t, missing, base(tmp) + IAO_P(L"\\nope.png"), {}, &err));
         QVERIFY(QString::fromStdString(err).contains(QStringLiteral("not_found")));
-        QVERIFY(!fs::exists(fs::path(base(tmp) + L"\\nope.png")));
-        QVERIFY(!fs::exists(fs::path(base(tmp) + L"\\nope.png.pt-download")));
+        QVERIFY(!fs::exists(fs::path(base(tmp) + IAO_P(L"\\nope.png"))));
+        QVERIFY(!fs::exists(fs::path(base(tmp) + IAO_P(L"\\nope.png.pt-download"))));
     }
 
     void googleListsSkipsDocsAndPages() {
@@ -495,8 +496,8 @@ private slots:
         QCOMPARE(int(list->size()), 2);  // the Google Doc is left out
         QCOMPARE((*list)[1].size, std::uint64_t(4));
         QTemporaryDir tmp;
-        QVERIFY2(downloadDriveFile(cfg, t, (*list)[1], base(tmp) + L"\\hero.png", {}, &err), err.c_str());
-        QCOMPARE(readBytes(base(tmp) + L"\\hero.png"), QByteArray("HERO"));
+        QVERIFY2(downloadDriveFile(cfg, t, (*list)[1], base(tmp) + IAO_P(L"\\hero.png"), {}, &err), err.c_str());
+        QCOMPARE(readBytes(base(tmp) + IAO_P(L"\\hero.png")), QByteArray("HERO"));
     }
 
     void oneDriveFollowsNextLinkAndDownloadRedirect() {
@@ -532,9 +533,9 @@ private slots:
         QCOMPARE(int(list->size()), 2);
         QVERIFY((*list)[0].is_folder);
         QTemporaryDir tmp;
-        const bool ok = downloadDriveFile(cfg, t, (*list)[1], base(tmp) + L"\\a.png", {}, &err);
+        const bool ok = downloadDriveFile(cfg, t, (*list)[1], base(tmp) + IAO_P(L"\\a.png"), {}, &err);
         QVERIFY2(ok, err.c_str());
-        QCOMPARE(readBytes(base(tmp) + L"\\a.png"), QByteArray("AAA"));
+        QCOMPARE(readBytes(base(tmp) + IAO_P(L"\\a.png")), QByteArray("AAA"));
     }
 
     void downloadCanBeCancelled() {
@@ -548,7 +549,7 @@ private slots:
         QTemporaryDir tmp;
         std::string err;
         QVERIFY(!downloadDriveEntries(cfg, t, {DriveEntry{QStringLiteral("9"), QStringLiteral("big.bin"), false, 200000, {}}}, base(tmp), pr, nullptr, &err));
-        QVERIFY(!fs::exists(fs::path(base(tmp) + L"\\big.bin")));
+        QVERIFY(!fs::exists(fs::path(base(tmp) + IAO_P(L"\\big.bin"))));
     }
 };
 

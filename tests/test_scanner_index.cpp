@@ -1,3 +1,4 @@
+#include "test_paths.hpp"
 #include <QtTest>
 #include <QImage>
 #include <QProcess>
@@ -15,7 +16,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
-#include <windows.h>
+#include "platform/win32_compat.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -136,10 +137,10 @@ private slots:
         // Also create a >260-char deep path using \\?\ extended Win32 APIs
         std::wstring deep_dir = ws.wstring();
         for (int i = 0; i < 6; ++i) {
-            deep_dir += L"\\very_long_subdirectory_segment_name_for_win32_extended_path_test_" + std::to_wstring(i);
+            deep_dir += IAO_P(L"\\very_long_subdirectory_segment_name_for_win32_extended_path_test_") + std::to_wstring(i);
             CreateDirectoryW(platform::toExtendedPath(deep_dir).c_str(), nullptr);
         }
-        const std::wstring deep_file = deep_dir + L"\\deep_sprite.png";
+        const std::wstring deep_file = deep_dir + IAO_P(L"\\deep_sprite.png");
         {
             // Copy root_bg.png to deep_file via CopyFile2 extended path
             std::string cp_err;

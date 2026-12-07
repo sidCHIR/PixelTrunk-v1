@@ -21,7 +21,11 @@ namespace {
 
 std::wstring fixture(const char* name) {
     QString dir = QStringLiteral(PT_TEST_DATA_DIR);
+#ifdef _WIN32
+#ifdef _WIN32
     if (dir.startsWith(QLatin1Char('/'))) dir.prepend(QStringLiteral("Z:"));  // Linux path seen through Wine
+#endif
+#endif  // Linux path seen through Wine
     dir.replace(QLatin1Char('/'), QLatin1Char('\\'));
     return QString(dir + QLatin1Char(0x5C) + QString::fromLatin1(name)).toStdWString();
 }
