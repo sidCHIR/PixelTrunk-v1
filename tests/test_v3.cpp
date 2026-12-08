@@ -11,6 +11,9 @@
 #include "core/types.hpp"
 #include "platform/windows_platform.hpp"
 #include "ui/floating_browser.hpp"
+#include "core/asset_index.hpp"
+#include "core/directory_scanner.hpp"
+#include <QListWidget>
 
 #include <QApplication>
 #include <QDateTime>
@@ -420,6 +423,42 @@ private slots:
         QVERIFY(fb.isVisible());
         fb.toggle();
         QVERIFY(!fb.isVisible());
+    }
+
+    void floatingBrowserLoadsRealThumbnails() {
+        // Regression: items start with a transparent placeholder icon, which once made the loader think every
+        // thumbnail was already there, so the mini browser showed blank tiles.
+        QTemporaryDir tmp;
+        const std::wstring ws = base(tmp) + IAO_P(L"\\WS");
+        for (int i = 0; i < 6; ++i) {
+            QImage img(16, 16, QImage::Format_ARGB32);
+            img.fill(QColor(40 * i, 200, 80));
+            std::filesystem::create_directories(std::filesystem::path(ws));
+            QVERIFY(img.save(QString::fromStdWString(ws + IAO_P(L"\\s") + std::to_wstring(i) + L".png"), "PNG"));
+        }
+        ProjectEntry pe;
+        pe.id = "mini";
+        pe.name = "Mini";
+        pe.workspace = ws;
+        auto scan = DirectoryScanner::scanProjectRoots(pe);
+        AssetIndex index;
+        auto snap = index.rebuildFromScan(pe.id, pe.name, scan.folders, scan.assets, {}, {}, {}, {});
+        ui::FloatingBrowser fb;
+        fb.setSnapshot(snap);
+        fb.toggle();
+        auto* list = fb.findChild<QListWidget*>();
+        QVERIFY(list);
+        QTRY_COMPARE_WITH_TIMEOUT(list->count(), 6, 5000);
+        auto allReal = [list]() {
+            for (int i = 0; i < list->count(); ++i)
+                if (!list->item(i)->data(Qt::UserRole + 1).toBool()) return false;
+            return true;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(allReal(), 10000);
+        // The tile really shows the sprite's colour, not a transparent placeholder.
+        const QImage shown = list->item(5)->icon().pixmap(72, 72).toImage();
+        QVERIFY(qAlpha(shown.pixel(shown.width() / 2, shown.height() / 2)) > 0);
+        fb.toggle();
     }
 
     // ------------------------------------------------------------------ online backup: sign-in pieces

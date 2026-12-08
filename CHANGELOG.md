@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.6.1 — 2026-12-08
+
+### Fixed
+
+- **Mini browser showed blank tiles (Pro).** Its thumbnails were never loaded: every tile starts with a placeholder
+  icon, which the loader mistook for a finished thumbnail, and the first batch was requested before the window was
+  laid out. Thumbnails now load as soon as the mini browser opens, when it is resized and while scrolling; files that
+  can't be previewed show a neutral icon. Covered by a new test.
+
 ## 2.6.0 — 2026-12-07
 
 ### New: Blender files in Unreal Engine (Pro)

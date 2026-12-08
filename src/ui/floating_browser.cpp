@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 #include <QPainter>
@@ -41,6 +42,10 @@ FileDragList::FileDragList(QWidget* parent) : QListWidget(parent) {
     setUniformItemSizes(true);
     setWordWrap(true);
     setAccessibleName(QStringLiteral("Assets; drag them into your engine or editor"));
+}
+
+namespace {
+constexpr int kHasThumbRole = Qt::UserRole + 1;  // the item shows its real thumbnail (not the placeholder)
 }
 
 QIcon FileDragList::placeholderIcon() {
@@ -183,6 +188,18 @@ void FloatingBrowser::toggle() {
     search_->selectAll();
 }
 
+// Thumbnails are requested for the tiles on screen, which only have a place once the window is shown and laid
+// out: refill() can run while hidden (toggle fills the list before show()), so ask again when it appears or resizes.
+void FloatingBrowser::showEvent(QShowEvent* e) {
+    QWidget::showEvent(e);
+    QTimer::singleShot(0, this, [this]() { requestThumbs(); });
+}
+
+void FloatingBrowser::resizeEvent(QResizeEvent* e) {
+    QWidget::resizeEvent(e);
+    if (isVisible()) QTimer::singleShot(0, this, [this]() { requestThumbs(); });
+}
+
 std::vector<std::wstring> FloatingBrowser::selectedPaths() const {
     std::vector<std::wstring> out;
     for (auto* it : list_->selectedItems()) out.push_back(it->data(Qt::UserRole).toString().toStdWString());
@@ -210,7 +227,10 @@ void FloatingBrowser::refill() {
         const QString path = QString::fromStdWString(a.path);
         it->setData(Qt::UserRole, path);
         it->setToolTip(path);
-        if (auto ic = icons_.find(path); ic != icons_.end()) it->setIcon(ic.value());
+        if (auto ic = icons_.find(path); ic != icons_.end() && !ic.value().isNull()) {
+            it->setIcon(ic.value());
+            it->setData(kHasThumbRole, true);
+        }
         ++shown;
     }
     status_->setText(matched > shown ? QStringLiteral("%1 of %2 shown — refine the search").arg(shown).arg(matched)
@@ -224,12 +244,16 @@ void FloatingBrowser::requestThumbs() {
     int queued = 0;
     for (int i = 0; i < list_->count() && queued < 60; ++i) {
         QListWidgetItem* it = list_->item(i);
-        if (!it->icon().isNull()) continue;
+        // Every item starts with the transparent placeholder, so "has an icon" says nothing: track real thumbnails.
+        if (it->data(kHasThumbRole).toBool()) continue;
         const QRect r = list_->visualItemRect(it);
         if (!r.intersects(list_->viewport()->rect().adjusted(0, -200, 0, 400))) continue;
         const QString path = it->data(Qt::UserRole).toString();
-        if (icons_.contains(path)) {
-            it->setIcon(icons_.value(path));
+        if (icons_.contains(path)) {  // done (or still pending: the result fills it in)
+            if (!icons_.value(path).isNull()) {
+                it->setIcon(icons_.value(path));
+                it->setData(kHasThumbRole, true);
+            }
             continue;
         }
         icons_.insert(path, QIcon());  // pending
@@ -248,11 +272,15 @@ void FloatingBrowser::requestThumbs() {
             QMetaObject::invokeMethod(qApp, [self, path, img, gen, genptr]() {
                 if (!self) return;
                 QPixmap pm = QPixmap::fromImage(img.width() < 48 && !img.isNull() ? img.scaled(img.size() * std::max(1, 72 / std::max(1, img.width())), Qt::KeepAspectRatio, Qt::FastTransformation) : img);
+                if (pm.isNull()) pm = renderIconPixmap(QStringLiteral("grid"), 40, QStringLiteral("#6b6b73"));  // undecodable: a neutral glyph
                 const QIcon icon(pm);
                 self->icons_.insert(path, icon);
                 if (*genptr != gen) return;
                 for (int i = 0; i < self->list_->count(); ++i)
-                    if (self->list_->item(i)->data(Qt::UserRole).toString() == path) self->list_->item(i)->setIcon(icon);
+                    if (self->list_->item(i)->data(Qt::UserRole).toString() == path) {
+                        self->list_->item(i)->setIcon(icon);
+                        self->list_->item(i)->setData(kHasThumbRole, true);
+                    }
             }, Qt::QueuedConnection);
         });
     }

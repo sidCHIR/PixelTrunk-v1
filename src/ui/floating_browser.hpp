@@ -41,6 +41,8 @@ public:
 
 protected:
     void paintEvent(QPaintEvent* e) override;
+    void showEvent(QShowEvent* e) override;
+    void resizeEvent(QResizeEvent* e) override;
 
 public:
     void setEngineLabel(const QString& label);  // "Send to Slime Quest · Godot" (empty hides)
