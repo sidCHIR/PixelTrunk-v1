@@ -21,6 +21,9 @@ folder, unplugged drive, switching projects mid-scan) were tested on purpose.
   destination is read-only". A paste that can't fit is refused before it starts, with the space needed and free.
 - **Small windows.** Below ~1100 px the type chips fold into one "All types ▾" menu, Starred/Filters show icons, and
   the stat cards step aside so the folder name is never clipped.
+- **Linux packages run on far more systems.** 2.6.1 and the first 2.6.2 Linux build only started on Ubuntu 24.04 and
+  newer ("libldap.so.2: cannot open shared object file" on 22.04). Linux packages are now built on Ubuntu 20.04 with
+  Qt 6.8 by CI and checked to start on Ubuntu 20.04/22.04/24.04, Debian 12, Fedora 41 and Arch.
 - Folder scans and the recovery journal no longer stop on a folder that disappears mid-scan, or on file names
   outside the system code page (Windows).
 
