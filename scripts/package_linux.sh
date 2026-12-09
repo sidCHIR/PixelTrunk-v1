@@ -109,7 +109,8 @@ Data:     ~/.local/share/PixelTrunk
 
 Needs a 64-bit Linux desktop with X11 or Wayland and glibc 2.31 or newer: Ubuntu 20.04+, Linux Mint 20+,
 Pop!_OS 20.04+, Zorin 16+, Debian 11+, Fedora 33+, openSUSE Leap 15.3+/Tumbleweed, Arch, Manjaro, SteamOS 3.
-Online drives also need OpenSSL 3 (present on Ubuntu 22.04+, Debian 12+, Fedora 36+ and rolling distributions).
+Uses the desktop's own graphics, X11/xkbcommon, FreeType, D-Bus, GLib and Kerberos libraries (installed on any
+desktop). Online drives also need OpenSSL 3 (present on Ubuntu 22.04+, Debian 12+, Fedora 36+ and rolling distributions).
 EOF
 
 tarball="$out/PixelTrunk_${name}_${ver}_linux_x86_64.tar.gz"
