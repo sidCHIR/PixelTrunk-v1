@@ -51,8 +51,7 @@ jobs:
         # Current aqtinstall needs a newer Python than Ubuntu 20.04 has; uv fetches a standalone one just for this.
         run: PATH="/usr/local/bin:$PATH" uv tool run --python 3.12 --from aqtinstall aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -m qtimageformats -O /opt/Qt
 
-      - name: ONNX Runtime (Pro smart search)
-        if: matrix.edition == 'PRO'
+      - name: ONNX Runtime (Pro smart search; the tests need it in both editions, only Pro ships it)
         run: |
           mkdir -p /opt/ort && cd /opt/ort
           curl -fsSL https://registry.npmjs.org/onnxruntime-node/-/onnxruntime-node-1.20.1.tgz | tar xz
@@ -60,10 +59,9 @@ jobs:
 
       - name: Configure
         run: |
-          ort=""; [ "${{ matrix.edition }}" = PRO ] && ort="-DPIXELTRUNK_ONNXRUNTIME_DIR=/opt/ort"
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPIXELTRUNK_EDITION=${{ matrix.edition }} \
             -DCMAKE_PREFIX_PATH=/opt/Qt/$QT_VERSION/gcc_64 -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 \
-            "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" $ort
+            "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" -DPIXELTRUNK_ONNXRUNTIME_DIR=/opt/ort
 
       - name: Build
         run: cmake --build build --parallel
