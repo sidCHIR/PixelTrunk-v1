@@ -49,7 +49,7 @@ jobs:
 
       - name: Qt ${{ env.QT_VERSION }} (official build, glibc 2.28 baseline)
         # Current aqtinstall needs a newer Python than Ubuntu 20.04 has; uv fetches a standalone one just for this.
-        run: python3 -m uv tool run --python 3.12 --from aqtinstall aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -m qtimageformats -O /opt/Qt
+        run: PATH="/usr/local/bin:$PATH" uv tool run --python 3.12 --from aqtinstall aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -m qtimageformats -O /opt/Qt
 
       - name: ONNX Runtime (Pro smart search)
         if: matrix.edition == 'PRO'
