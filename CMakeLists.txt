@@ -3,7 +3,7 @@ cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "$<$<CONFIG:Debug,RelWithDebInfo>:Embedded>")
 
 project(IndieAssetOrganizerNative
-    VERSION 2.6.1
+    VERSION 2.6.2
     DESCRIPTION "PixelTrunk — Indie Asset Organizer"
     LANGUAGES C CXX
 )
@@ -137,7 +137,9 @@ target_include_directories(iao_media PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_pa
                            ${CMAKE_CURRENT_SOURCE_DIR}/third_party/zstd)
 target_compile_definitions(iao_media PUBLIC MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
 if(NOT MSVC)
-    target_compile_options(iao_media PRIVATE -w -O2)
+    # -fwrapv: the decoders do signed arithmetic on values from the file; with corrupt input that overflows, which is
+    # undefined behaviour unless wrap-around is defined (found by fuzzing, dr_flac).
+    target_compile_options(iao_media PRIVATE -w -O2 -fwrapv)
 endif()
 
 # ---------------------------------------------------------------------------
@@ -344,6 +346,16 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/ui/main_window.cpp")
     # Developer tool: renders the dialogs into PNGs for visual review (not shipped).
     add_executable(ui_gallery tools/ui_gallery.cpp)
     target_link_libraries(ui_gallery PRIVATE iao_ui)
+    # Parser fuzzer (development only): cmake -DPIXELTRUNK_BUILD_FUZZ=ON, best with -fsanitize=address,undefined.
+    option(PIXELTRUNK_BUILD_FUZZ "Build the pt_fuzz parser fuzzer" OFF)
+    if(NOT WIN32)
+        add_executable(pt_fuzz tools/fuzz_parsers.cpp)
+        target_link_libraries(pt_fuzz PRIVATE iao_ui)
+    endif()
+    if(PIXELTRUNK_BUILD_FUZZ AND NOT WIN32)
+        add_executable(perf_probe tools/perf_probe.cpp)
+        target_link_libraries(perf_probe PRIVATE iao_ui Qt6::Test)
+    endif()
     # Command-line tool for build pipelines (H10): console subsystem, core library only.
     add_executable(pixeltrunk-cli tools/cli_main.cpp)
     target_link_libraries(pixeltrunk-cli PRIVATE iao_core)
@@ -376,6 +388,14 @@ if(TARGET iao_ui)
     iao_add_test(test_security_hardening tests/test_security_hardening.cpp iao_ui)
     iao_add_test(test_regressions tests/test_regressions.cpp iao_ui)
     iao_add_test(test_features tests/test_features.cpp iao_ui)
+    iao_add_test(test_golden tests/test_golden.cpp iao_ui)
+set_tests_properties(test_golden PROPERTIES TIMEOUT 300)
+if(TARGET pt_fuzz)
+    # Damaged files that once crashed a parser (found by tools/fuzz_parsers.cpp): each must now load or fail cleanly.
+    file(GLOB _fuzz_fixtures ${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/fuzz/*)
+    add_test(NAME fuzz_regressions COMMAND pt_fuzz 0 1 ${CMAKE_BINARY_DIR}/fuzz_replay ${_fuzz_fixtures})
+    set_tests_properties(fuzz_regressions PROPERTIES TIMEOUT 120 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
     iao_add_test(test_v2 tests/test_v2.cpp iao_ui)
     iao_add_test(test_v3 tests/test_v3.cpp iao_ui)
     iao_add_test(test_v4 tests/test_v4.cpp iao_ui)

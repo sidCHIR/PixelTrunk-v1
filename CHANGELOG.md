@@ -1,5 +1,34 @@
 # Changelog
 
+## 2.6.2 — 2026-12-09
+
+A stability release from a full end-to-end QA pass: every file parser was fuzzed with damaged files under
+AddressSanitizer, the app was driven through a complete project journey, and failure cases (full disk, read-only
+folder, unplugged drive, switching projects mid-scan) were tested on purpose.
+
+### Fixed
+
+- **Damaged files could crash the app.** Fuzzing found crashes or memory errors in the glTF/GLB, FBX, OGG, FLAC and
+  .blend readers (out-of-bounds reads, multi-gigabyte allocations from corrupt headers, integer overflows,
+  misaligned data). Each one now fails cleanly with a "file is damaged" message. Representative crashing inputs are kept as a
+  regression test (`fuzz_regressions`).
+- **No single bad file can take the app down any more.** Thumbnails, previews, Quick Look, model and audio facts now
+  turn out-of-memory and other unexpected errors into an ordinary "can't preview" instead of closing PixelTrunk.
+- **Backups are now verifiable.** Each backup records a SHA-256 checksum for every file and whether it completed.
+  Restore checks every file against it, reports damaged or missing files by name, and never says "restored" when
+  something failed. Restore runs in the background with progress instead of freezing the window.
+- **Copy/move failures now say why.** "Copied 0 file(s)" became e.g. "Nothing was copied to 'Sprites': the
+  destination is read-only". A paste that can't fit is refused before it starts, with the space needed and free.
+- **Small windows.** Below ~1100 px the type chips fold into one "All types ▾" menu, Starred/Filters show icons, and
+  the stat cards step aside so the folder name is never clipped.
+- Folder scans and the recovery journal no longer stop on a folder that disappears mid-scan, or on file names
+  outside the system code page (Windows).
+
+### Measured (Release build, 46,700-file library)
+
+Window ready ~0.1 s · index 0.48 s (reopen 0.37 s) · first screen of thumbnails ready with the grid · search
+~10 ms after typing stops · idle CPU ~1 % · memory ~165–200 MB.
+
 ## 2.6.1 — 2026-12-08
 
 ### Fixed

@@ -534,8 +534,12 @@ std::vector<JournalBatchRecord> DurableRecoveryJournal::loadLegacyJsonPendingLoc
     if (!std::filesystem::exists(recovery_dir_, ec)) return out;
     if (!platform::verifyNoReparseAncestors(recovery_dir_)) return out;
 
-    for (const auto& dir_ent : std::filesystem::directory_iterator(recovery_dir_, ec)) {
-        if (!dir_ent.is_regular_file(ec)) continue;
+    // Explicit increment(ec): a range-for's operator++ throws on an I/O error, which would end the app at startup.
+    for (auto it = std::filesystem::directory_iterator(recovery_dir_, ec); !ec && it != std::filesystem::directory_iterator();
+         it.increment(ec)) {
+        const auto& dir_ent = *it;
+        std::error_code fe;
+        if (!dir_ent.is_regular_file(fe)) continue;
         const std::filesystem::path p = dir_ent.path();
         if (!platform::equalsOrdinalIgnoreCase(p.extension().wstring(), L".json")) continue;
         if (!platform::verifyNoReparseAncestors(p.wstring())) continue;
@@ -549,7 +553,7 @@ std::vector<JournalBatchRecord> DurableRecoveryJournal::loadLegacyJsonPendingLoc
         if (perr.error != QJsonParseError::NoError || !doc.isObject() ||
             !doc.object().value(QStringLiteral("entries")).isArray()) {
             JournalBatchRecord corrupt;
-            corrupt.id = p.stem().string();
+            corrupt.id = QString::fromStdWString(p.stem().wstring()).toStdString();
             corrupt.status = "unreadable";
             corrupt.is_legacy_json = true;
             corrupt.legacy_json_file = p.wstring();
@@ -563,7 +567,7 @@ std::vector<JournalBatchRecord> DurableRecoveryJournal::loadLegacyJsonPendingLoc
         if (isTerminalBatchStatus(st)) continue;
 
         JournalBatchRecord rec;
-        rec.id = obj.value(QStringLiteral("id")).toString(QString::fromStdString(p.stem().string())).toStdString();
+        rec.id = obj.value(QStringLiteral("id")).toString(QString::fromStdWString(p.stem().wstring())).toStdString();
         rec.kind = obj.value(QStringLiteral("kind")).toString().toStdString();
         rec.project_id = obj.value(QStringLiteral("project_id")).toString().toStdString();
         rec.workspace = platform::normalizeSeparators(obj.value(QStringLiteral("workspace")).toString().toStdWString());

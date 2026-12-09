@@ -1,4 +1,5 @@
 #include "core/library_ops.hpp"
+#include "core/project_backup.hpp"
 #include "platform/windows_platform.hpp"
 #include "core/release_tools.hpp"
 #include "core/thumbnail_pipeline.hpp"
@@ -122,6 +123,15 @@ BackupManifest readBackupManifest(const std::wstring& manifest_or_dir) {
     m.workspace_root = o.value(QStringLiteral("workspace_root")).toString().toStdWString();
     m.includes_workspace_files = o.value(QStringLiteral("includes_workspace_files")).toBool();
     for (const QJsonValue& v : o.value(QStringLiteral("linked_sources")).toArray()) m.linked_sources.push_back(v.toString().toStdWString());
+    m.complete = o.value(QStringLiteral("complete")).toBool(true);
+    for (const QJsonValue& v : o.value(QStringLiteral("failed_files")).toArray()) m.failed_files.push_back(v.toString().toStdWString());
+    for (const QJsonValue& v : o.value(QStringLiteral("files")).toArray()) {
+        const QJsonObject fo = v.toObject();
+        const QString rel = fo.value(QStringLiteral("path")).toString();
+        if (rel.isEmpty()) continue;
+        m.checksums[rel.toStdWString()] = {static_cast<std::uint64_t>(fo.value(QStringLiteral("size")).toDouble()),
+                                           fo.value(QStringLiteral("sha256")).toString().toStdString()};
+    }
     m.backup_dir = p.parent_path().wstring();
     m.ok = true;
     return m;
@@ -141,16 +151,20 @@ OperationOutcome restoreWorkspaceFiles(const BackupManifest& m, const std::wstri
     for (auto it = fs::recursive_directory_iterator(src, fs::directory_options::skip_permission_denied, ec);
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         std::error_code e2;
-        if (it->is_regular_file(e2)) files.push_back(it->path());
+        if (it->is_regular_file(e2) && it->path().extension() != L".ptpart") files.push_back(it->path());
     }
     if (progress && progress->onStartRunning) progress->onStartRunning(static_cast<std::int64_t>(files.size()), 0);
-    std::size_t copied = 0;
+    std::size_t copied = 0, verified = 0;
+    std::set<std::wstring> seen;
     for (const auto& f : files) {
         if (progress && progress->isCancelled && progress->isCancelled()) {
             out.cancelled = true;
             break;
         }
-        const fs::path dst = fs::path(target) / fs::relative(f, src, ec);
+        const fs::path rel = fs::relative(f, src, ec);
+        const std::wstring rel_key = rel.generic_wstring();
+        seen.insert(rel_key);
+        const fs::path dst = fs::path(target) / rel;
         std::error_code e3;
         if (fs::exists(dst, e3)) {
             out.skipped.push_back(dst.wstring());
@@ -158,19 +172,52 @@ OperationOutcome restoreWorkspaceFiles(const BackupManifest& m, const std::wstri
             continue;
         }
         fs::create_directories(dst.parent_path(), e3);
-        fs::copy_file(f, dst, fs::copy_options::none, e3);
-        if (e3) {
-            out.failed.push_back({f.wstring(), e3.message()});
+        std::string sha, why;
+        std::uint64_t size = 0;
+        if (!copyFileHashed(f.wstring(), dst.wstring(), &sha, &size, &why)) {
+            out.failed.push_back({f.wstring(), why});
             if (progress && progress->onAdvance) progress->onAdvance(0, 1, 0, 0, "");
-        } else {
-            ++copied;
-            out.completed.push_back({f.wstring(), dst.wstring()});
-            if (progress && progress->onAdvance) progress->onAdvance(1, 0, 0, 0, platform::wideToUtf8(dst.filename().wstring()));
+            continue;
         }
+        if (const auto c = m.checksums.find(rel_key); c != m.checksums.end()) {
+            if (c->second.size != size || (!c->second.sha256.empty() && c->second.sha256 != sha)) {
+                // Kept (a damaged copy can still be partly useful) but never counted as restored.
+                out.failed.push_back({dst.wstring(), "differs from the file that was backed up (the backup copy is damaged)"});
+                if (progress && progress->onAdvance) progress->onAdvance(0, 1, 0, 0, "");
+                continue;
+            }
+            ++verified;
+        }
+        ++copied;
+        out.completed.push_back({f.wstring(), dst.wstring()});
+        out.bytes_transferred += size;
+        if (progress && progress->onAdvance) progress->onAdvance(1, 0, 0, size, platform::wideToUtf8(dst.filename().wstring()));
     }
+    std::size_t missing = 0;
+    if (!out.cancelled)
+        for (const auto& [rel, c] : m.checksums)
+            if (!seen.contains(rel)) {
+                ++missing;
+                out.failed.push_back({(fs::path(target) / rel).wstring(), "is missing from the backup folder"});
+            }
     out.ok = out.failed.empty() && !out.cancelled;
-    out.message = "Restored " + std::to_string(copied) + " file(s)" +
-                  (out.skipped.empty() ? "." : ", kept " + std::to_string(out.skipped.size()) + " existing file(s).");
+    std::string msg = "Restored " + std::to_string(copied) + " file(s)";
+    if (!m.checksums.empty()) msg += verified == copied ? ", each checked against the backup" : "";
+    msg += ".";
+    if (!out.skipped.empty()) msg += " Kept " + std::to_string(out.skipped.size()) + " file(s) that already existed in the target.";
+    if (!out.failed.empty()) {
+        msg += " " + std::to_string(out.failed.size()) + " file(s) could not be restored";
+        if (missing) msg += " (" + std::to_string(missing) + " missing from the backup)";
+        msg += ":";
+        const std::size_t show = std::min<std::size_t>(out.failed.size(), 5);
+        for (std::size_t i = 0; i < show; ++i)
+            msg += "\n  " + platform::wideToUtf8(fs::path(out.failed[i].path).filename().wstring()) + ": " + out.failed[i].error;
+        if (out.failed.size() > show) msg += "\n  … and " + std::to_string(out.failed.size() - show) + " more.";
+    }
+    if (out.cancelled) msg += " Restore was cancelled; files restored so far were kept.";
+    if (!m.complete)
+        msg += " This backup was incomplete when it was made: " + std::to_string(m.failed_files.size()) + " file(s) were never in it.";
+    out.message = msg;
     return out;
 }
 

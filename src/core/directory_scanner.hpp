@@ -93,6 +93,7 @@ public:
     // Lightweight header-only binary probe (zero pixel decompression). Reads the first 4 KB; JPEG files
     // whose frame header sits behind large EXIF/XMP/ICC segments are followed segment-by-segment.
     static FastHeaderProbeResult probeImageHeaderFast(std::wstring_view path);
+    static FastHeaderProbeResult probeImageHeaderFastUnguarded(std::wstring_view path);
 
     // Should directory name be excluded from library tree (.iao-recovery, .git, etc.)?
     static bool isExcludedInfrastructureDir(std::wstring_view dir_name) noexcept;

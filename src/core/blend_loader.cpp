@@ -125,7 +125,9 @@ public:
         std::size_t pos = 0;
         if (d[7] == '1' || d[7] == '2') {  // Blender 5 large-file header: "BLENDER17-01v0500"
             if (n < 17 || d[9] != '-' || d[12] != 'v') return fail(err, "Unsupported .blend header.");
+            if (d[8] < '0' || d[8] > '9') return fail(err, "Unsupported .blend header.");
             const int hlen = (d[7] - '0') * 10 + (d[8] - '0');
+            if (hlen < 17 || static_cast<std::size_t>(hlen) > n) return fail(err, "Unsupported .blend header.");
             large_ = true;
             ptr_ = 8;
             version_ = std::string(d + 13, 4);
@@ -195,8 +197,11 @@ public:
     }
 
     std::string version() const {
-        if (version_.size() == 4) return std::to_string(std::stoi(version_.substr(0, 2))) + "." + std::to_string(std::stoi(version_.substr(2)));
-        if (version_.size() == 3) return version_.substr(0, 1) + "." + std::to_string(std::stoi(version_.substr(1)));
+        // The digits come straight from the file header: a damaged file must not reach std::stoi (it throws).
+        if (version_.empty() || !std::all_of(version_.begin(), version_.end(), [](char c) { return c >= '0' && c <= '9'; })) return {};
+        auto num = [](const std::string& s) { return std::to_string(std::atoi(s.c_str())); };
+        if (version_.size() == 4) return num(version_.substr(0, 2)) + "." + num(version_.substr(2));
+        if (version_.size() == 3) return version_.substr(0, 1) + "." + num(version_.substr(1));
         return version_;
     }
     int ptrSize() const { return ptr_; }
@@ -405,7 +410,9 @@ public:
                     const int a = f_.at<std::int32_t>(*po, static_cast<std::size_t>(i) * 4);
                     const int b = f_.at<std::int32_t>(*po, static_cast<std::size_t>(i + 1) * 4);
                     face_start.push_back(a);
-                    face_size.push_back(b - a);
+                    // 64-bit so damaged offsets cannot overflow; out-of-range faces are skipped below.
+                    const std::int64_t k = static_cast<std::int64_t>(b) - a;
+                    face_size.push_back(k < 0 || k > (1 << 30) ? 0 : static_cast<int>(k));
                 }
             } else if (const Block* mp = pointee("mpoly")) {
                 const StructDef* ps = f_.structNamed("MPoly");

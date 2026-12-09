@@ -45,6 +45,12 @@ private:
     void renderTitle();
     QLabel* title_ = nullptr;
     QFrame* stats_ = nullptr;
+    void fitStats();
+
+protected:
+    void resizeEvent(QResizeEvent* e) override;
+
+private:
     QLabel* stat_label_[3] = {};
     QLabel* stat_value_[3] = {};
     QString title_text_;

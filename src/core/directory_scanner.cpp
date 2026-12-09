@@ -1,3 +1,4 @@
+#include <new>
 #include "core/directory_scanner.hpp"
 #include "platform/windows_platform.hpp"
 
@@ -445,7 +446,20 @@ BOOL CloseHandle(HANDLE h) { return ::close(fdOf(h)) == 0; }
 }  // namespace
 #endif
 
+// Entry point used from worker threads: an exception escaping a thread ends the whole app, so a damaged or enormous
+// file must turn into an ordinary failure here.
 FastHeaderProbeResult DirectoryScanner::probeImageHeaderFast(std::wstring_view path) {
+    try {
+        return probeImageHeaderFastUnguarded(path);
+    } catch (const std::bad_alloc&) {
+        return FastHeaderProbeResult{};
+    } catch (const std::exception& ex) {
+        return FastHeaderProbeResult{};
+    } catch (...) {
+        return FastHeaderProbeResult{};
+    }
+}
+FastHeaderProbeResult DirectoryScanner::probeImageHeaderFastUnguarded(std::wstring_view path) {
     FastHeaderProbeResult out;
     const std::wstring ext = platform::toExtendedPath(path);
     HANDLE h = CreateFileW(

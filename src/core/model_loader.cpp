@@ -1,3 +1,4 @@
+#include <new>
 #include "core/model_loader.hpp"
 #include "core/blend_loader.hpp"
 #include "platform/windows_platform.hpp"
@@ -136,13 +137,14 @@ void gltfAppendPrimitive(const cgltf_primitive& prim, const float* world, ModelI
     }
 }
 
-void gltfWalk(const cgltf_node* node, ModelInfo* info, ModelGeometry* g) {
+void gltfWalk(const cgltf_node* node, ModelInfo* info, ModelGeometry* g, int depth = 0) {
+    if (depth > 128) return;  // a damaged file can make the node tree loop; real scenes are far shallower
     if (node->mesh) {
         float world[16];
         cgltf_node_transform_world(node, world);
         for (cgltf_size p = 0; p < node->mesh->primitives_count; ++p) gltfAppendPrimitive(node->mesh->primitives[p], world, info, g);
     }
-    for (cgltf_size c = 0; c < node->children_count; ++c) gltfWalk(node->children[c], info, g);
+    for (cgltf_size c = 0; c < node->children_count; ++c) gltfWalk(node->children[c], info, g, depth + 1);
 }
 
 bool loadGltf(const std::wstring& path, bool binary, ModelInfo* info, ModelGeometry* g, std::string* err) {
@@ -179,6 +181,35 @@ bool loadGltf(const std::wstring& path, bool binary, ModelInfo* info, ModelGeome
         if (err) *err = "The model's .bin buffer file is missing.";
         return info != nullptr && g == nullptr;  // facts are still useful
     }
+    // The glTF spec requires every accessor to start on a multiple of its component size; a file that breaks this is
+    // damaged, and reading it would mean unaligned loads.
+    for (cgltf_size i = 0; i < data->accessors_count; ++i) {
+        const cgltf_accessor& acc = data->accessors[i];
+        const cgltf_size comp = cgltf_component_size(acc.component_type);
+        if (!acc.buffer_view || comp == 0) continue;
+        const auto base = reinterpret_cast<std::uintptr_t>(acc.buffer_view->buffer ? acc.buffer_view->buffer->data : nullptr);
+        if ((base + acc.offset + acc.buffer_view->offset) % comp != 0 || (acc.buffer_view->stride % comp) != 0) {
+            if (err) *err = "The model file is damaged (its data is misaligned).";
+            return info != nullptr && g == nullptr;
+        }
+    }
+    // Every accessor must fit inside its buffer before anything is read from it: a damaged or hostile file can point
+    // past the end of its data (cgltf only checks this in cgltf_validate).
+    if (cgltf_validate(data) != cgltf_result_success) {
+        if (err) *err = "The model file is damaged (its data points outside its buffers).";
+        return info != nullptr && g == nullptr;
+    }
+    {
+        std::uint64_t total = 0;
+        for (cgltf_size m = 0; m < data->meshes_count; ++m)
+            for (cgltf_size p = 0; p < data->meshes[m].primitives_count; ++p)
+                for (cgltf_size a = 0; a < data->meshes[m].primitives[p].attributes_count; ++a)
+                    if (const cgltf_accessor* acc = data->meshes[m].primitives[p].attributes[a].data) total += acc->count;
+        if (total > 60'000'000ull) {  // far beyond a game asset; would need gigabytes to preview
+            if (err) *err = "The model is too large to preview.";
+            return info != nullptr && g == nullptr;
+        }
+    }
     const cgltf_scene* scene = data->scene ? data->scene : (data->scenes_count ? &data->scenes[0] : nullptr);
     if (scene) {
         for (cgltf_size n = 0; n < scene->nodes_count; ++n) gltfWalk(scene->nodes[n], info, g);
@@ -198,6 +229,9 @@ bool loadUfbx(const std::wstring& path, bool obj, ModelInfo* info, ModelGeometry
     opts.target_axes = ufbx_axes_right_handed_y_up;
     opts.target_unit_meters = 1.0f;
     opts.file_format = obj ? UFBX_FILE_FORMAT_OBJ : UFBX_FILE_FORMAT_FBX;
+    // A damaged file can declare absurd array sizes: cap what the loader may allocate instead of trying to.
+    opts.temp_allocator.memory_limit = 768ull << 20;
+    opts.result_allocator.memory_limit = 768ull << 20;
     ufbx_error error{};
     ufbx_scene* scene = ufbx_load_memory(bytes.constData(), static_cast<size_t>(bytes.size()), &opts, &error);
     if (!scene) {
@@ -288,7 +322,24 @@ bool isModelExtension(std::wstring_view ext) noexcept {
     return e == L".glb" || e == L".gltf" || e == L".fbx" || e == L".obj" || e == L".blend";
 }
 
+static bool loadModelUnguarded(const std::wstring& path, ModelInfo* info, ModelGeometry* g, std::string* err, std::size_t max_triangles);
+// Entry point used from worker threads: an exception escaping a thread ends the whole app, so a damaged or enormous
+// file must turn into an ordinary failure here.
 bool loadModel(const std::wstring& path, ModelInfo* info, ModelGeometry* g, std::string* err, std::size_t max_triangles) {
+    try {
+        return loadModelUnguarded(path, info, g, err, max_triangles);
+    } catch (const std::bad_alloc&) {
+        if (err) *err = "Not enough memory to open this file (it may be damaged or extremely large).";
+        return false;
+    } catch (const std::exception& ex) {
+        if (err) *err = std::string("Could not read this file: ") + ex.what();
+        return false;
+    } catch (...) {
+        if (err) *err = "Could not read this file.";
+        return false;
+    }
+}
+static bool loadModelUnguarded(const std::wstring& path, ModelInfo* info, ModelGeometry* g, std::string* err, std::size_t max_triangles) {
     std::wstring ext;
     if (const auto dot = path.find_last_of(L'.'); dot != std::wstring::npos) ext = path.substr(dot);
     std::transform(ext.begin(), ext.end(), ext.begin(), ::towlower);

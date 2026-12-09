@@ -1,3 +1,4 @@
+#include <new>
 #include "core/thumbnail_pipeline.hpp"
 #include "core/blend_loader.hpp"
 #include "core/model_render.hpp"
@@ -584,7 +585,38 @@ QImage decodeExtraImage(const std::wstring& path, ImageFormat fmt, int target_px
     return img;
 }
 
+// Entry point used from worker threads: an exception escaping a thread ends the whole app, so a damaged or enormous
+// file must turn into an ordinary failure here.
 ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailSafe(const ThumbnailRequest& req) {
+    try {
+        return decodeThumbnailUnguarded(req);
+    } catch (const std::bad_alloc&) {
+        ThumbnailDecodedItem f;
+        f.asset_id = req.asset_id;
+        f.bucket_px = req.bucket_px;
+        f.identity = req.identity;
+        f.decode_failed = true;
+        f.error_text = "Not enough memory to open this file (it may be damaged or extremely large).";
+        return f;
+    } catch (const std::exception& ex) {
+        ThumbnailDecodedItem f;
+        f.asset_id = req.asset_id;
+        f.bucket_px = req.bucket_px;
+        f.identity = req.identity;
+        f.decode_failed = true;
+        f.error_text = std::string("Could not read this file: ") + ex.what();
+        return f;
+    } catch (...) {
+        ThumbnailDecodedItem f;
+        f.asset_id = req.asset_id;
+        f.bucket_px = req.bucket_px;
+        f.identity = req.identity;
+        f.decode_failed = true;
+        f.error_text = "Could not read this file.";
+        return f;
+    }
+}
+ThumbnailDecodedItem ThumbnailPipeline::decodeThumbnailUnguarded(const ThumbnailRequest& req) {
     ThumbnailDecodedItem out;
     out.asset_id = req.asset_id;
     out.path_cf = req.path_cf.empty() ? platform::caseFold(platform::normalizeSeparators(req.path)) : req.path_cf;

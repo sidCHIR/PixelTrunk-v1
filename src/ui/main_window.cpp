@@ -2968,7 +2968,7 @@ void MainWindow::actionOpenInEditor(bool choose) {
                             : QStringLiteral("Couldn't start %1.").arg(exe));
 }
 
-void MainWindow::actionRestoreFromBackup(const QString& preset_dir) {
+void MainWindow::actionRestoreFromBackup(const QString& preset_dir, const QString& preset_target) {
     const QString dir = !preset_dir.isEmpty() ? preset_dir
                                               : QFileDialog::getExistingDirectory(this, QStringLiteral("Choose a backup folder (it contains manifest.json)"));
     if (dir.isEmpty()) return;
@@ -2977,15 +2977,52 @@ void MainWindow::actionRestoreFromBackup(const QString& preset_dir) {
         NoticeDialog::showNotice(this, QStringLiteral("Restore"), QString::fromStdString(m.error), tokens_);
         return;
     }
-    const QString target = QFileDialog::getExistingDirectory(
+    const QString target = !preset_target.isEmpty() ? preset_target
+                                                    : QFileDialog::getExistingDirectory(
         this, QStringLiteral("Where should the Workspace of '%1' be restored? (an empty folder)").arg(QString::fromStdString(m.project_name)));
     if (target.isEmpty()) return;
     const std::wstring ws = platform::normalizeSeparators(QDir::toNativeSeparators(target).toStdWString());
-    // Copy files first, then create the project and bring back its metadata (rewritten to the new location).
-    EngineProgressSink sink;
-    QApplication::setOverrideCursor(Qt::WaitCursor);
-    const auto out = restoreWorkspaceFiles(m, ws, &sink);
-    QApplication::restoreOverrideCursor();
+    // Copy files first (in the background: a large Workspace takes a while), then create the project and bring back
+    // its metadata (rewritten to the new location).
+    auto* progress = new TaskProgressDialog(QStringLiteral("Restore"), QStringLiteral("folder"),
+                                            QStringLiteral("Restoring “%1”").arg(QString::fromStdString(m.project_name)), tokens_, this);
+    progress->setStep(QStringLiteral("Copying and checking the Workspace files"));
+    progress->setBusy(QStringLiteral("Reading the backup…"));
+    progress->show();
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
+    auto counts = std::make_shared<std::pair<std::atomic<std::int64_t>, std::atomic<std::int64_t>>>();  // done, total
+    connect(progress, &TaskProgressDialog::canceled, this, [cancel]() { cancel->store(true); });
+    QPointer<MainWindow> self(this);
+    QPointer<TaskProgressDialog> pd(progress);
+    QThread* t = QThread::create([self, pd, cancel, counts, m, ws]() {
+        EngineProgressSink sink;
+        sink.isCancelled = [cancel]() { return cancel->load(); };
+        sink.onStartRunning = [counts](std::int64_t total, std::uint64_t) { counts->second = total; };
+        sink.onAdvance = [counts, pd](std::int64_t c, std::int64_t f, std::int64_t sk, std::uint64_t, std::string_view item) {
+            const std::int64_t done = counts->first += c + f + sk;
+            const std::int64_t total = counts->second.load();
+            const QString name = QString::fromUtf8(item.data(), static_cast<qsizetype>(item.size()));
+            QMetaObject::invokeMethod(qApp, [pd, done, total, name]() {
+                if (!pd || pd->wasCanceled()) return;
+                if (!name.isEmpty()) pd->setStep(QStringLiteral("Restored %1").arg(name));
+                pd->setCount(static_cast<int>(done), static_cast<int>(total), QStringLiteral("files"));
+            }, Qt::QueuedConnection);
+        };
+        const OperationOutcome out = restoreWorkspaceFiles(m, ws, &sink);
+        QMetaObject::invokeMethod(qApp, [self, pd, m, ws, out]() {
+            if (pd) pd->deleteLater();
+            if (self) self->finishRestore(m, ws, out);
+        }, Qt::QueuedConnection);
+    });
+    connect(t, &QThread::finished, t, &QObject::deleteLater);
+    t->start();
+}
+
+void MainWindow::finishRestore(const BackupManifest& m, const std::wstring& ws, const OperationOutcome& out) {
+    if (out.cancelled && out.completed.empty()) {
+        NoticeDialog::showNotice(this, QStringLiteral("Restore"), QStringLiteral("Restore cancelled. Nothing was restored."), tokens_);
+        return;
+    }
     std::vector<std::wstring> sources, missing;
     for (const auto& s : m.linked_sources) {
         std::error_code ec;
@@ -2999,22 +3036,26 @@ void MainWindow::actionRestoreFromBackup(const QString& preset_dir) {
     }
     const std::string pid = registry_.activeId();
     const std::wstring db = (std::filesystem::path(m.backup_dir) / L"metadata.db").wstring();
+    QString meta_note;
     if (metadata_repo_.restoreProjectDb(pid, db, &err)) {
         MetadataPathUpdate up;
         up.kind = "workspace_reconnect";
         up.old_path = m.workspace_root;
         up.new_path = ws;
         metadata_repo_.applyPathUpdates(pid, {up});
+    } else {
+        meta_note = QStringLiteral("\n\nTags, notes, collections and credits couldn't be restored: %1").arg(QString::fromStdString(err));
     }
     requestAsyncProjectScan();
-    QString msg = QString::fromStdString(out.message);
+    QString msg = QString::fromStdString(out.message) + meta_note;
     if (!missing.empty()) {
         QStringList l;
         for (const auto& s : missing) l << QString::fromStdWString(s);
         msg += QStringLiteral("\n\nThese Source packs weren't found on this PC; reconnect them from Sources when they're available:\n") +
                l.join(QLatin1Char('\n'));
     }
-    NoticeDialog::showNotice(this, QStringLiteral("Project restored"), msg, tokens_);
+    const bool clean = out.ok && meta_note.isEmpty() && m.complete;
+    NoticeDialog::showNotice(this, clean ? QStringLiteral("Project restored") : QStringLiteral("Project restored, with problems"), msg, tokens_);
 }
 
 void MainWindow::updateOriginInfo() {
@@ -3353,14 +3394,19 @@ void MainWindow::actionBackupToCloud() {
     if (!p) return;
     CloudFolderDialog dlg(CloudFolderDialog::Purpose::Backup, platform::detectCloudFolders(), tokens_, this);
     if (dlg.exec() != QDialog::Accepted || dlg.chosenPath().empty()) return;
+    backupProjectToFolder(dlg.chosenPath(), dlg.includeWorkspaceFiles());
+}
 
+void MainWindow::backupProjectToFolder(const std::wstring& destination_root, bool include_workspace_files) {
+    const ProjectEntry* p = registry_.active();
+    if (!p) return;
     ProjectBackupOptions opts;
-    opts.destination_root = dlg.chosenPath();
+    opts.destination_root = destination_root;
     opts.project_name = p->name;
     opts.project_id = p->id;
     opts.workspace_root = p->workspace;
     opts.source_roots = p->sources;
-    opts.include_workspace_files = dlg.includeWorkspaceFiles();
+    opts.include_workspace_files = include_workspace_files;
 
     OperationCoordinator::TaskSpec spec;
     spec.operation_type = "backup";
@@ -4050,6 +4096,22 @@ void MainWindow::actionDropExternalFiles(FolderId explicit_dest_id, const std::v
         return;
     }
 
+    // Refuse up front when the files cannot fit, instead of failing halfway through the copy.
+    {
+        std::error_code sec;
+        const auto sp = std::filesystem::space(plan->destination_dir, sec);
+        if (!sec && plan->total_bytes > sp.available) {
+            const QLocale loc;
+            NoticeDialog::showNotice(this, QStringLiteral("Not enough space"),
+                QStringLiteral("These files need %1, but the drive with '%2' only has %3 free.\n\nFree up some space or choose "
+                               "another folder. Nothing was copied.")
+                    .arg(loc.formattedDataSize(static_cast<qint64>(plan->total_bytes), 1, QLocale::DataSizeTraditionalFormat),
+                         QString::fromStdWString(std::filesystem::path(plan->destination_dir).filename().wstring()),
+                         loc.formattedDataSize(static_cast<qint64>(sp.available), 1, QLocale::DataSizeTraditionalFormat)),
+                tokens_);
+            return;
+        }
+    }
     CollisionChoice policy = CollisionChoice::RenameCopy;
     // B5: show what will happen (new files, clashes, size, free space) before anything is copied.
     if (plan->eligible_sources.size() > 1 || !plan->collisions.empty() || !plan->pre_errors.empty()) {

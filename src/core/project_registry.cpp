@@ -579,9 +579,12 @@ std::optional<std::wstring> ProjectRegistry::findSuggestedWorkspaceByIdentity(
     const std::filesystem::path parent_p = old_p.parent_path();
     if (parent_p.empty() || !std::filesystem::exists(parent_p, ec)) return std::nullopt;
 
-    for (const auto& entry : std::filesystem::directory_iterator(
-             parent_p, std::filesystem::directory_options::skip_permission_denied, ec)) {
-        if (!entry.is_directory(ec) || entry.is_symlink(ec)) continue;
+    // Explicit increment(ec): a range-for's operator++ throws on an I/O error.
+    for (auto it = std::filesystem::directory_iterator(parent_p, std::filesystem::directory_options::skip_permission_denied, ec);
+         !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+        const auto& entry = *it;
+        std::error_code fe;
+        if (!entry.is_directory(fe) || entry.is_symlink(fe)) continue;
         const std::wstring cand = platform::normalizeSeparators(entry.path().wstring());
         const auto canon = platform::canonicalPath(cand, true);
         if (!canon.has_value()) continue;

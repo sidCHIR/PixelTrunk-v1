@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <QResizeEvent>
 #include "ui/breadcrumbs.hpp"
 #include "ui/icons.hpp"
 
@@ -134,6 +136,7 @@ void BreadcrumbBar::renderTitle() {
     title_->setText(QStringLiteral("%1 <span style=\"color:%2; font-weight:400\">%3</span>")
                         .arg(title_text_.toHtmlEscaped(), tokens_.text_muted)
                         .arg(shown_));
+    fitStats();
 }
 
 void BreadcrumbBar::setThemeTokens(const ThemeTokens& tokens) {
@@ -223,6 +226,18 @@ void BreadcrumbBar::updateState(
 
     renderTitle();
     updating_ = false;
+}
+
+void BreadcrumbBar::resizeEvent(QResizeEvent* e) {
+    QFrame::resizeEvent(e);
+    fitStats();
+}
+
+// The stat cards are extra information: when the window is too narrow for both, the folder title wins.
+void BreadcrumbBar::fitStats() {
+    if (!stats_ || !title_) return;
+    const int title_w = std::min(title_->fontMetrics().horizontalAdvance(title_text_) + 90, 360);
+    stats_->setVisible(width() >= title_w + stats_->sizeHint().width() + 48);
 }
 
 }  // namespace iao::ui

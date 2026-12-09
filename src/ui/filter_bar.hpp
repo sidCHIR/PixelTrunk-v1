@@ -52,6 +52,17 @@ private:
     QComboBox* sort_combo_ = nullptr;
     QPushButton* fav_btn_ = nullptr;
     std::vector<QPushButton*> type_chips_;
+    // Compact mode (narrow window): the type chips fold into one menu button and Starred / Filters show icons only.
+    QPushButton* type_btn_ = nullptr;
+    bool compact_ = false;
+    int full_width_ = 0;
+    void applyCompact();
+    void updateCompactLabels();
+
+protected:
+    void resizeEvent(QResizeEvent* e) override;
+
+private:
     QPushButton* adv_btn_ = nullptr;
     QPushButton* save_search_btn_ = nullptr;
     QPushButton* clear_btn_ = nullptr;

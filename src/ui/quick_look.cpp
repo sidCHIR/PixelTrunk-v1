@@ -1,3 +1,4 @@
+#include <new>
 #include "ui/quick_look.hpp"
 #include "ui/prompt_dialogs.hpp"
 
@@ -48,7 +49,27 @@ constexpr qint64 kMaxGifPixelBytes = 512LL * 1024 * 1024;
 constexpr int kZoomSteps[] = {1, 2, 3, 4, 6, 8, 12, 16};
 }  // namespace
 
+static QuickLookFrames decodeForQuickLookUnguarded(const std::wstring& path);
+// Entry point used from worker threads: an exception escaping a thread ends the whole app, so a damaged or enormous
+// file must turn into an ordinary failure here.
 QuickLookFrames decodeForQuickLook(const std::wstring& path) {
+    try {
+        return decodeForQuickLookUnguarded(path);
+    } catch (const std::bad_alloc&) {
+        QuickLookFrames f;
+        f.error = "Not enough memory to open this file (it may be damaged or extremely large).";
+        return f;
+    } catch (const std::exception& ex) {
+        QuickLookFrames f;
+        f.error = std::string("Could not read this file: ") + ex.what();
+        return f;
+    } catch (...) {
+        QuickLookFrames f;
+        f.error = "Could not read this file.";
+        return f;
+    }
+}
+static QuickLookFrames decodeForQuickLookUnguarded(const std::wstring& path) {
     QuickLookFrames out;
     // Aseprite: every frame with its own duration.
     {

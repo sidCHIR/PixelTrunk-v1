@@ -4,6 +4,8 @@
 #include <QEasingCurve>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMenu>
+#include <QResizeEvent>
 #include <QStyle>
 #include <QVBoxLayout>
 
@@ -52,6 +54,21 @@ FilterBar::FilterBar(QWidget* parent)
         type_chips_.push_back(b);
         row->addWidget(b);
     }
+    type_btn_ = new QPushButton(QStringLiteral("All types"), primary_row_);
+    type_btn_->setProperty("variant", QStringLiteral("typechip"));
+    type_btn_->setCursor(Qt::PointingHandCursor);
+    type_btn_->setToolTip(QStringLiteral("Show only one kind of asset"));
+    {
+        auto* menu = new QMenu(type_btn_);
+        for (QPushButton* chip : type_chips_) {
+            QAction* act = menu->addAction(chip->text() == QStringLiteral("All") ? QStringLiteral("All types") : chip->text());
+            connect(act, &QAction::triggered, chip, &QPushButton::click);
+        }
+        type_btn_->setMenu(menu);
+    }
+    type_btn_->setStyleSheet(QStringLiteral("QPushButton::menu-indicator { image: none; width: 0px; }"));
+    type_btn_->hide();
+    row->addWidget(type_btn_);
     row->addStretch(1);
 
     format_combo_ = new QComboBox(primary_row_);
@@ -311,6 +328,7 @@ void FilterBar::syncUiDecorations() {
         const QString k = b->property("kindKey").toString();
         b->setChecked(k == fmt || (k == QStringLiteral("ALL") && !fmt.startsWith(QStringLiteral("KIND_")) && fmt == QStringLiteral("ALL")));
     }
+    updateCompactLabels();
 }
 
 void FilterBar::toggleAdvancedDrawer(bool open) {
@@ -332,6 +350,40 @@ void FilterBar::toggleAdvancedDrawer(bool open) {
         drawer_anim_->setStartValue(adv_drawer_->height());
         drawer_anim_->setEndValue(0);
         drawer_anim_->start();
+    }
+}
+
+void FilterBar::resizeEvent(QResizeEvent* e) {
+    QWidget::resizeEvent(e);
+    applyCompact();
+}
+
+void FilterBar::applyCompact() {
+    if (!type_btn_ || !primary_row_->layout()) return;
+    if (!compact_) full_width_ = primary_row_->layout()->sizeHint().width();
+    // A little hysteresis so the row doesn't flicker between modes while the window is dragged.
+    const bool want = compact_ ? width() < full_width_ + 24 : width() < full_width_;
+    if (want == compact_) return;
+    compact_ = want;
+    for (QPushButton* chip : type_chips_) chip->setVisible(!compact_);
+    type_btn_->setVisible(compact_);
+    fav_btn_->setToolTip(compact_ ? QStringLiteral("Starred only") : QString());
+    adv_btn_->setToolTip(compact_ ? QStringLiteral("Filters") : QString());
+    updateCompactLabels();
+}
+
+void FilterBar::updateCompactLabels() {
+    if (!type_btn_) return;
+    QString current = QStringLiteral("All types");
+    for (QPushButton* chip : type_chips_)
+        if (chip->isChecked() && chip->text() != QStringLiteral("All")) current = chip->text();
+    type_btn_->setText(current + QStringLiteral("  ▾"));
+    if (compact_) {
+        fav_btn_->setText(QString());
+        const int n = criteria().activeAdvancedCount();
+        adv_btn_->setText(n > 0 ? QString::number(n) : QString());
+    } else {
+        fav_btn_->setText(QStringLiteral("Starred"));
     }
 }
 

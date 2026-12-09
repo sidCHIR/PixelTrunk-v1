@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/engine_link.hpp"
+#include "core/library_ops.hpp"
 #include "core/engine_sync.hpp"
 #include "core/edition.hpp"
 #include "core/export_profiles.hpp"
@@ -129,12 +130,16 @@ public:
     void actionSendToEngine(const std::wstring& engine_root, const std::vector<std::wstring>& explicit_paths = {});  // empty root = default engine
     // .blend -> Unreal-ready FBX with the user's Blender. Empty paths: the selected .blend files. engine_root: preselect
     // that Unreal project as the destination.
+    void finishRestore(const BackupManifest& m, const std::wstring& workspace, const OperationOutcome& out);
     void actionConvertBlendForUnreal(std::vector<std::wstring> blend_paths = {}, const std::wstring& engine_root = {});
     void showEngineMenu(const std::wstring& engine_root, const QPoint& global_pos);
     void refreshEngines();
     void runTool(const QString& id);
     void actionOpenInEditor(bool choose_editor);
-    void actionRestoreFromBackup(const QString& preset_dir = {});
+    void actionRestoreFromBackup(const QString& preset_dir = {}, const QString& preset_target = {});
+    // The project backup behind "Back up to a folder…" (actionBackupToCloud asks for the folder first). Runs on the
+    // operation coordinator; the outcome shows in the status bar.
+    void backupProjectToFolder(const std::wstring& destination_root, bool include_workspace_files);
     void actionBrowseOnlineDrive();
     void updateOriginInfo();
     void actionReleaseAudit();

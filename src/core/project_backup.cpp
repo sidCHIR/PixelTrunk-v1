@@ -2,7 +2,9 @@
 #include "platform/windows_platform.hpp"
 #include "pixeltrunk_version.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
+#include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -14,6 +16,57 @@
 namespace iao {
 
 namespace fs = std::filesystem;
+
+bool copyFileHashed(const std::wstring& src, const std::wstring& dst, std::string* sha256_hex, std::uint64_t* bytes,
+                    std::string* error) {
+    auto fail = [error](const std::string& m) {
+        if (error) *error = m;
+        return false;
+    };
+    QFile in(QString::fromStdWString(src));
+    if (!in.open(QIODevice::ReadOnly)) return fail("can't read the file: " + in.errorString().toStdString());
+    const QString tmp = QString::fromStdWString(dst) + QStringLiteral(".ptpart");
+    QFile out(tmp);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) return fail("can't write the copy: " + out.errorString().toStdString());
+    QCryptographicHash h(QCryptographicHash::Sha256);
+    QByteArray buf(1 << 20, Qt::Uninitialized);
+    std::uint64_t total = 0;
+    for (;;) {
+        const qint64 n = in.read(buf.data(), buf.size());
+        if (n < 0) {
+            out.close();
+            QFile::remove(tmp);
+            return fail("reading stopped: " + in.errorString().toStdString());
+        }
+        if (n == 0) break;
+        h.addData(QByteArrayView(buf.constData(), n));
+        if (out.write(buf.constData(), n) != n) {
+            const std::string why = out.errorString().toStdString();
+            out.close();
+            QFile::remove(tmp);
+            return fail("writing stopped (is the disk full?): " + why);
+        }
+        total += static_cast<std::uint64_t>(n);
+    }
+    const QDateTime mtime = in.fileTime(QFileDevice::FileModificationTime);
+    if (!out.flush()) {
+        out.close();
+        QFile::remove(tmp);
+        return fail("writing stopped (is the disk full?): " + out.errorString().toStdString());
+    }
+    if (mtime.isValid()) out.setFileTime(mtime, QFileDevice::FileModificationTime);
+    out.close();
+    std::error_code ec;
+    fs::remove(dst, ec);
+    fs::rename(tmp.toStdWString(), dst, ec);
+    if (ec) {
+        QFile::remove(tmp);
+        return fail("couldn't finish the copy: " + ec.message());
+    }
+    if (sha256_hex) *sha256_hex = h.result().toHex().toStdString();
+    if (bytes) *bytes = total;
+    return true;
+}
 
 std::wstring safeBackupFolderName(const std::string& name_utf8) {
     std::wstring w = QString::fromStdString(name_utf8).toStdWString();
@@ -39,8 +92,11 @@ OperationOutcome writeProjectBackup(
     const std::string stamp = opts.timestamp.empty()
         ? QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd_HHmmss")).toStdString()
         : opts.timestamp;
-    const fs::path dir = fs::path(opts.destination_root) / L"PixelTrunk Backups" / safeBackupFolderName(opts.project_name) /
-                         QString::fromStdString(stamp).toStdWString();
+    fs::path dir = fs::path(opts.destination_root) / L"PixelTrunk Backups" / safeBackupFolderName(opts.project_name) /
+                   QString::fromStdString(stamp).toStdWString();
+    // Two backups in the same second must not write into one folder.
+    for (int n = 2; fs::exists(dir, ec) && n < 1000; ++n)
+        dir.replace_filename(QString::fromStdString(stamp).toStdWString() + L"_" + std::to_wstring(n));
     fs::create_directories(dir, ec);
     if (ec) {
         out.message = "Could not create the backup folder: " + ec.message();
@@ -83,36 +139,48 @@ OperationOutcome writeProjectBackup(
     }
     if (progress && progress->onAdvance) progress->onAdvance(1, 0, 0, 0, "metadata.db");
 
-    // 3. Workspace files
+    // 3. Workspace files, each hashed while it is copied.
     std::int64_t failed = 0;
+    QJsonArray file_list;
+    QJsonArray failed_list;
     for (const auto& src : files) {
         if (progress && progress->isCancelled && progress->isCancelled()) {
             out.cancelled = true;
-            out.message = "Backup cancelled. Files copied so far were kept.";
+            out.message = "Backup cancelled. It has no manifest, so it won't be offered for restore; you can delete its folder.";
             return out;
         }
         const fs::path rel = fs::relative(src, opts.workspace_root, ec);
-        if (ec) { ec.clear(); ++failed; continue; }
+        const QString rel_q = QString::fromStdWString(rel.generic_wstring());
+        if (ec) {
+            ec.clear();
+            ++failed;
+            failed_list.append(QString::fromStdWString(src.wstring()));
+            continue;
+        }
         const fs::path dst = dir / L"Workspace" / rel;
         fs::create_directories(dst.parent_path(), ec);
-        std::error_code ce;
-        fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ce);
-        std::error_code se;
-        const auto sz = fs::file_size(src, se);
-        if (ce) {
+        std::string sha, why;
+        std::uint64_t size = 0;
+        if (!copyFileHashed(src.wstring(), dst.wstring(), &sha, &size, &why)) {
             ++failed;
-            out.failed.push_back({src.wstring(), ce.message()});
+            out.failed.push_back({src.wstring(), why});
+            failed_list.append(rel_q);
             if (progress && progress->onAdvance) progress->onAdvance(0, 1, 0, 0, platform::wideToUtf8(src.filename().wstring()));
-        } else {
-            out.bytes_transferred += se ? 0 : sz;
-            if (progress && progress->onAdvance) progress->onAdvance(1, 0, 0, se ? 0 : sz, platform::wideToUtf8(src.filename().wstring()));
+            continue;
         }
+        out.bytes_transferred += size;
+        QJsonObject fo;
+        fo.insert(QStringLiteral("path"), rel_q);
+        fo.insert(QStringLiteral("size"), static_cast<qint64>(size));
+        fo.insert(QStringLiteral("sha256"), QString::fromStdString(sha));
+        file_list.append(fo);
+        if (progress && progress->onAdvance) progress->onAdvance(1, 0, 0, size, platform::wideToUtf8(src.filename().wstring()));
     }
 
     // 4. Manifest last, so a manifest only exists for a finished backup.
     QJsonObject m;
     m.insert(QStringLiteral("format"), QStringLiteral("pixeltrunk-backup"));
-    m.insert(QStringLiteral("format_version"), 1);
+    m.insert(QStringLiteral("format_version"), 2);  // 2: per-file checksums, "complete", "failed_files"
     m.insert(QStringLiteral("app_version"), QStringLiteral(PIXELTRUNK_VERSION));
     m.insert(QStringLiteral("created"), QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
     m.insert(QStringLiteral("project_name"), QString::fromStdString(opts.project_name));
@@ -120,6 +188,13 @@ OperationOutcome writeProjectBackup(
     m.insert(QStringLiteral("workspace_root"), QString::fromStdWString(opts.workspace_root));
     m.insert(QStringLiteral("includes_workspace_files"), opts.include_workspace_files);
     m.insert(QStringLiteral("workspace_file_count"), static_cast<qint64>(files.size()) - failed);
+    m.insert(QStringLiteral("complete"), failed == 0);
+    m.insert(QStringLiteral("files"), file_list);
+    if (!failed_list.isEmpty()) m.insert(QStringLiteral("failed_files"), failed_list);
+    {
+        std::string db_err;
+        if (const auto db_sha = platform::sha256FileHex(db.wstring(), &db_err)) m.insert(QStringLiteral("metadata_sha256"), QString::fromStdString(*db_sha));
+    }
     QJsonArray srcs;
     for (const auto& s : opts.source_roots) srcs.append(QString::fromStdWString(s));
     m.insert(QStringLiteral("linked_sources"), srcs);

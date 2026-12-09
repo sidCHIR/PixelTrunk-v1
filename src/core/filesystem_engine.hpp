@@ -145,6 +145,9 @@ struct UndoableRenameOrMoveItem {
     std::string sha256_hex;
 };
 
+// Plain-language reason for a failed file operation ("the destination drive is full"), from the OS message.
+std::string friendlyFileError(const std::string& os_message);
+
 class FilesystemEngine {
 public:
     // Directory tree identity capture & verification (no-link traversal)

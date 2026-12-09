@@ -8,6 +8,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <map>
 #include <vector>
 
 namespace iao {
@@ -40,11 +41,23 @@ struct BackupManifest {
     std::vector<std::wstring> linked_sources;
     bool includes_workspace_files = false;
     std::wstring backup_dir;
+    // Format 2+: false when some Workspace files couldn't be copied at backup time (listed in failed_files).
+    bool complete = true;
+    std::vector<std::wstring> failed_files;
+    // Format 2+: relative path ('/' separated) -> size and SHA-256 of each file as it was backed up.
+    struct Checksum {
+        std::uint64_t size = 0;
+        std::string sha256;
+    };
+    std::map<std::wstring, Checksum> checksums;
 };
 
 BackupManifest readBackupManifest(const std::wstring& manifest_or_dir);
 
 // Copies <backup>/Workspace/** into `target_workspace` (never overwrites; existing files are reported as skipped).
+// With checksums in the manifest, every restored file is verified: a file whose content differs from what was backed
+// up, or that the manifest lists but the backup no longer has, is reported in `failed`. The message always states
+// failures and cancellation; it never reads as a full success when it wasn't one.
 OperationOutcome restoreWorkspaceFiles(const BackupManifest& m, const std::wstring& target_workspace,
                                        const EngineProgressSink* progress = nullptr);
 

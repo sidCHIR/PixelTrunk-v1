@@ -1,3 +1,4 @@
+#include <new>
 #include "core/audio.hpp"
 #include "platform/windows_platform.hpp"
 
@@ -22,7 +23,9 @@ extern "C" {
 #include "dr_flac.h"
 #include "dr_mp3.h"
 #include "dr_wav.h"
-int stb_vorbis_decode_memory(const unsigned char* mem, int len, int* channels, int* sample_rate, short** output);
+#define STB_VORBIS_HEADER_ONLY
+#include "stb_vorbis.c"
+#undef STB_VORBIS_HEADER_ONLY
 }
 
 namespace iao {
@@ -33,7 +36,27 @@ bool isAudioExtension(std::wstring_view ext) noexcept {
     return e == L".wav" || e == L".ogg" || e == L".mp3" || e == L".flac";
 }
 
+static bool decodeAudioUnguarded(const std::wstring& path, AudioClip* out, std::string* err, double max_seconds);
+// Entry point used from worker threads: an exception escaping a thread ends the whole app, so a damaged or enormous
+// file must turn into an ordinary failure here.
 bool decodeAudio(const std::wstring& path, AudioClip* out, std::string* err, double max_seconds) {
+    try {
+        return decodeAudioUnguarded(path, out, err, max_seconds);
+    } catch (const std::bad_alloc&) {
+        if (out) out->pcm.clear();
+        if (err) *err = "Not enough memory to open this file (it may be damaged or extremely large).";
+        return false;
+    } catch (const std::exception& ex) {
+        if (out) out->pcm.clear();
+        if (err) *err = std::string("Could not read this file: ") + ex.what();
+        return false;
+    } catch (...) {
+        if (out) out->pcm.clear();
+        if (err) *err = "Could not read this file.";
+        return false;
+    }
+}
+static bool decodeAudioUnguarded(const std::wstring& path, AudioClip* out, std::string* err, double max_seconds) {
     QFile f(QString::fromStdWString(platform::toExtendedPath(path)));
     if (!f.open(QIODevice::ReadOnly)) {
         if (err) *err = "Cannot open the audio file.";
@@ -101,18 +124,34 @@ bool decodeAudio(const std::wstring& path, AudioClip* out, std::string* err, dou
         out->format = "FLAC " + std::to_string(fl->bitsPerSample) + "-bit";
         drflac_close(fl);
     } else if (ext == L".ogg") {
-        int ch = 0, rate = 0;
-        short* pcm = nullptr;
-        const int frames = stb_vorbis_decode_memory(data, static_cast<int>(n), &ch, &rate, &pcm);
-        if (frames <= 0 || !pcm) {
+        // Decoded with a fixed working arena and only up to max_seconds: a damaged header can otherwise ask for
+        // gigabytes, and a long track would be decoded whole just to draw a preview.
+        std::vector<char> arena(16u << 20);
+        stb_vorbis_alloc alloc{arena.data(), static_cast<int>(arena.size())};
+        int verr = 0;
+        stb_vorbis* v = stb_vorbis_open_memory(data, static_cast<int>(n), &verr, &alloc);
+        if (!v) {
             if (err) *err = "Not a valid Ogg Vorbis file.";
             return false;
         }
-        const std::size_t keep = static_cast<std::size_t>(std::min<double>(frames, max_seconds * rate)) * static_cast<std::size_t>(ch);
-        out->sample_rate = rate;
-        out->channels = ch;
-        out->pcm.assign(pcm, pcm + keep);
-        std::free(pcm);
+        const stb_vorbis_info vi = stb_vorbis_get_info(v);
+        if (vi.channels <= 0 || vi.channels > 8 || vi.sample_rate == 0 || vi.sample_rate > 384000) {
+            stb_vorbis_close(v);
+            if (err) *err = "Not a valid Ogg Vorbis file.";
+            return false;
+        }
+        const std::size_t max_frames = static_cast<std::size_t>(std::max(0.0, max_seconds) * vi.sample_rate);
+        out->sample_rate = static_cast<int>(vi.sample_rate);
+        out->channels = vi.channels;
+        std::vector<short> chunk(4096u * static_cast<std::size_t>(vi.channels));
+        while (out->pcm.size() / static_cast<std::size_t>(vi.channels) < max_frames) {
+            const int got = stb_vorbis_get_samples_short_interleaved(v, vi.channels, chunk.data(), static_cast<int>(chunk.size()));
+            if (got <= 0) break;
+            const std::size_t room = max_frames - out->pcm.size() / static_cast<std::size_t>(vi.channels);
+            const std::size_t take = std::min<std::size_t>(static_cast<std::size_t>(got), room) * static_cast<std::size_t>(vi.channels);
+            out->pcm.insert(out->pcm.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(take));
+        }
+        stb_vorbis_close(v);
         out->format = "Ogg Vorbis";
     } else {
         if (err) *err = "Not a supported audio format.";

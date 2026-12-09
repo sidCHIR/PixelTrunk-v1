@@ -180,6 +180,7 @@ public:
 
     // Standalone synchronous decode helper (used by workers & benchmarks)
     static ThumbnailDecodedItem decodeThumbnailSafe(const ThumbnailRequest& req);
+    static ThumbnailDecodedItem decodeThumbnailUnguarded(const ThumbnailRequest& req);
 
 signals:
     void batchReady(const std::vector<iao::ThumbnailDecodedItem>& items);

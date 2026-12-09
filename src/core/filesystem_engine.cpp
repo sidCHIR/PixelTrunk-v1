@@ -1,3 +1,4 @@
+#include <cctype>
 #include "core/filesystem_engine.hpp"
 #include "core/directory_scanner.hpp"
 
@@ -516,6 +517,27 @@ std::optional<CopyPreFlightPlan> FilesystemEngine::planCopyOrImport(
     return plan;
 }
 
+
+// Turns an operating-system error message into a reason the user can act on. Unknown messages pass through unchanged.
+std::string friendlyFileError(const std::string& raw) {
+    std::string l = raw;
+    for (char& c : l) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    auto has = [&](const char* k) { return l.find(k) != std::string::npos; };
+    if (has("no space") || has("not enough space") || has("disk full") || has("disk is full") || has("quota"))
+        return "the destination drive is full";
+    if (has("read-only") || has("read only"))
+        return "the destination is read-only";
+    if (has("permission") || has("access is denied") || has("not permitted") || has("access denied"))
+        return "you don't have permission to write there";
+    if (has("being used by another process") || has("sharing violation") || has("locked"))
+        return "the file is open in another program";
+    if (has("no such file") || has("cannot find") || has("not found"))
+        return "the original file is no longer there";
+    if (has("network") || has("unreachable"))
+        return "the network drive is not reachable";
+    return raw.empty() ? std::string("an unknown error") : raw;
+}
+
 OperationOutcome FilesystemEngine::executeCopyPlan(
     const CopyPreFlightPlan& plan,
     CollisionChoice collision_policy,
@@ -623,14 +645,42 @@ OperationOutcome FilesystemEngine::executeCopyPlan(
 
     out.ok = out.failed.empty() && !out.cancelled;
     const std::filesystem::path dest_p(plan.destination_dir);
-    out.message = "Copied " + std::to_string(out.completed.size()) + " file(s) to '" +
-                  platform::wideToUtf8(dest_p.filename().wstring()) + "'.";
+    const std::string dest_name = platform::wideToUtf8(dest_p.filename().wstring());
+    if (!out.failed.empty()) {
+        // Say what went wrong in words the user can act on, not only "Copied 0 file(s)".
+        const auto& first = out.failed.front();
+        out.message = (out.completed.empty() ? "Nothing was copied to '" + dest_name + "'"
+                                             : "Copied " + std::to_string(out.completed.size()) + " file(s) to '" + dest_name +
+                                                   "', but " + std::to_string(out.failed.size()) + " could not be copied") +
+                      ": " + friendlyFileError(first.error) + " (" +
+                      platform::wideToUtf8(std::filesystem::path(first.path).filename().wstring()) +
+                      (out.failed.size() > 1 ? " and " + std::to_string(out.failed.size() - 1) + " more" : std::string()) + ").";
+        return out;
+    }
+    if (out.cancelled) {
+        out.message = "Copy cancelled after " + std::to_string(out.completed.size()) + " file(s); the rest were not copied.";
+        return out;
+    }
+    out.message = "Copied " + std::to_string(out.completed.size()) + " file(s) to '" + dest_name + "'.";
     return out;
 }
 
 // ---------------------------------------------------------------------------
 // 2. Cut/Paste File Move (O(1) Same-Volume MFT Move + Cross-Volume Verified Move)
 // ---------------------------------------------------------------------------
+// One-line result of a move, with the reason for the first failure in plain words.
+static std::string moveSummary(const OperationOutcome& out) {
+    std::string m = out.completed.empty() ? std::string("Nothing was moved") : "Moved " + std::to_string(out.completed.size()) + " file(s)";
+    if (!out.skipped.empty()) m += "; " + std::to_string(out.skipped.size()) + " left where they were";
+    if (!out.failed.empty()) {
+        const auto& first = out.failed.front();
+        m += "; " + std::to_string(out.failed.size()) + " could not be moved: " + friendlyFileError(first.error) + " (" +
+             platform::wideToUtf8(std::filesystem::path(first.path).filename().wstring()) +
+             (out.failed.size() > 1 ? " and " + std::to_string(out.failed.size() - 1) + " more" : std::string()) + ")";
+    }
+    return m + ".";
+}
+
 OperationOutcome FilesystemEngine::executeMoveFiles(
     const std::vector<PendingCutEntry>& cut_entries,
     std::wstring_view destination_dir,
@@ -734,8 +784,7 @@ OperationOutcome FilesystemEngine::executeMoveFiles(
 
     if (pending.empty()) {
         out.ok = out.failed.empty();
-        out.message = "Move complete: succeeded 0; unchanged " + std::to_string(out.skipped.size()) +
-                      "; failed " + std::to_string(out.failed.size()) + ".";
+        out.message = moveSummary(out);
         return out;
     }
 
@@ -807,8 +856,7 @@ OperationOutcome FilesystemEngine::executeMoveFiles(
 
     if (j_entries.empty()) {
         out.ok = out.failed.empty();
-        out.message = "Move complete: succeeded 0; unchanged " + std::to_string(out.skipped.size()) +
-                      "; failed " + std::to_string(out.failed.size()) + ".";
+        out.message = moveSummary(out);
         return out;
     }
 
@@ -927,9 +975,7 @@ OperationOutcome FilesystemEngine::executeMoveFiles(
     }
 
     out.ok = out.failed.empty();
-    out.message = "Move complete: succeeded " + std::to_string(out.completed.size()) +
-                  "; unchanged " + std::to_string(out.skipped.size()) +
-                  "; failed " + std::to_string(out.failed.size()) + ".";
+    out.message = moveSummary(out);
     return out;
 }
 
