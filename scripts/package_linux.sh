@@ -16,6 +16,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 name=$([ "$ed" = PRO ] && echo Pro || echo Free)
 lower=$(echo "$name" | tr A-Z a-z)
 qt_plugins=$("${QMAKE:-qmake6}" -query QT_INSTALL_PLUGINS)   # QMAKE=<Qt>/bin/qmake for a non-system Qt
+qt_libs=$("${QMAKE:-qmake6}" -query QT_INSTALL_LIBS)
 work=$(mktemp -d)
 dir="$work/PixelTrunk_${name}_${ver}"
 trap 'rm -rf "$work"' EXIT
@@ -48,7 +49,7 @@ while [ ${#queue[@]} -gt 0 ]; do
         seen[$soname]=1
         cp -L "$path" "$dir/lib/$soname"
         queue+=("$dir/lib/$soname")
-    done < <(LD_LIBRARY_PATH="$dir/lib" ldd "$obj" 2>/dev/null | awk '/=>/ {print $1, $3}')
+    done < <(LD_LIBRARY_PATH="$dir/lib:$qt_libs" ldd "$obj" 2>/dev/null | awk '/=>/ {print $1, $3}')
 done
 
 cat >"$dir/bin/qt.conf" <<'EOF'
