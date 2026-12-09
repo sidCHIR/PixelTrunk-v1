@@ -34,8 +34,11 @@ for p in platforms/libqxcb.so platforms/libqwayland.so platforms/libqwayland-gen
     cp -r "$qt_plugins/$p" "$dir/plugins/$(dirname "$p")/"
 done
 
-# The system provides these on every desktop (same idea as the AppImage exclude list).
-exclude='^(ld-linux|linux-vdso|libc\.|libm\.|libdl\.|libpthread|librt\.|libresolv|libutil|libgcc_s|libstdc\+\+|libGL|libEGL|libGLX|libOpenGL|libGLdispatch|libdrm|libgbm|libvulkan|libX11|libxcb\.so|libXau|libXdmcp|libXext|libXrender|libXi\.|libfontconfig|libfreetype|libexpat|libz\.|libdbus-1|libsystemd|libudev|libasound|libuuid|libselinux|libblkid|libmount|libcap\.|libgcrypt|libgpg-error|libcom_err|liblzma|liblz4|libbz2|libffi|libglib-2|libgobject-2|libgio-2|libgmodule-2|libpcre2-8|libkeyutils|libgssapi|libkrb5|libk5crypto|libp11-kit|libtasn1|libgnutls|libnettle|libhogweed|libgmp|libidn2|libunistring|libcrypto|libssl|libsasl2|libldap|liblber|libbsd|libmd\.|libwayland-|libxkbcommon\.)'
+# The system provides these on every desktop (same idea as the AppImage exclude list). Libraries that come in matched
+# pairs, or that the system's own graphics drivers also load, must come from the system too: a bundled
+# libxkbcommon-x11 from an older distribution next to the system's newer libxkbcommon crashes at start (seen on Arch),
+# and an older bundled libzstd/libpng16 would shadow the newer one the system's Mesa and FreeType expect.
+exclude='^(ld-linux|linux-vdso|libc\.|libm\.|libdl\.|libpthread|librt\.|libresolv|libutil|libgcc_s|libstdc\+\+|libGL|libEGL|libGLX|libOpenGL|libGLdispatch|libdrm|libgbm|libvulkan|libX11|libxcb\.so|libXau|libXdmcp|libXext|libXrender|libXi\.|libfontconfig|libfreetype|libexpat|libz\.|libdbus-1|libsystemd|libudev|libasound|libuuid|libselinux|libblkid|libmount|libcap\.|libgcrypt|libgpg-error|libcom_err|liblzma|liblz4|libbz2|libffi|libglib-2|libgobject-2|libgio-2|libgmodule-2|libpcre2-8|libkeyutils|libgssapi|libkrb5|libk5crypto|libp11-kit|libtasn1|libgnutls|libnettle|libhogweed|libgmp|libidn2|libunistring|libcrypto|libssl|libsasl2|libldap|liblber|libbsd|libmd\.|libwayland-|libxkbcommon\.|libxkbcommon-x11|libgthread-2|libzstd|libpng16)'
 
 declare -A seen=()
 queue=("$dir/bin/PixelTrunk" "$dir/bin/pixeltrunk-cli")
