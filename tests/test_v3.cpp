@@ -466,6 +466,7 @@ private slots:
         // HTTPS to Google / Dropbox / Microsoft needs a TLS backend; the package ships Qt's Schannel plugin.
         if (!QSslSocket::availableBackends().contains(QStringLiteral("schannel")))
             QSKIP("Schannel TLS plugin not deployed next to the test executable");
+        preferPlatformTls();  // as main() does: Windows' own TLS even when OpenSSL DLLs are on PATH
         QVERIFY(QSslSocket::supportsSsl());
         QCOMPARE(QSslSocket::activeBackend(), QStringLiteral("schannel"));
     }

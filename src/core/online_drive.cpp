@@ -1,3 +1,4 @@
+#include <QSslSocket>
 #include "core/online_drive.hpp"
 #include "platform/windows_platform.hpp"
 
@@ -974,6 +975,13 @@ bool uploadFolder(const DriveAppConfig& cfg, DriveToken& t, const std::wstring& 
         if (!good) return false;
     }
     return true;
+}
+
+void preferPlatformTls() {
+#ifdef _WIN32
+    if (QSslSocket::availableBackends().contains(QStringLiteral("schannel")))
+        QSslSocket::setActiveBackend(QStringLiteral("schannel"));
+#endif
 }
 
 }  // namespace iao

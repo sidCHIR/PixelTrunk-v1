@@ -7,6 +7,7 @@
 #include "ui/theme.hpp"
 
 #include <QApplication>
+#include "core/online_drive.hpp"
 #include <QCommandLineOption>
 #include <QImageReader>
 #include <QSslSocket>
@@ -22,6 +23,7 @@ int main(int argc, char* argv[]) {
     iao::platform::setWindowsAppUserModelId(L"IndieAssetOrganizer.Native.v1");
 
     QApplication app(argc, argv);
+    iao::preferPlatformTls();
     QApplication::setOrganizationName(QStringLiteral("PixelTrunk"));
     QApplication::setApplicationName(QStringLiteral("PixelTrunk"));
     QApplication::setApplicationVersion(QStringLiteral(PIXELTRUNK_VERSION));

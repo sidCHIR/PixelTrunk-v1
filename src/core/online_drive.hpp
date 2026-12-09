@@ -12,6 +12,10 @@
 
 namespace iao {
 
+// Windows: make Qt use Windows' own TLS (Schannel, Windows certificate store). Qt otherwise prefers OpenSSL when any
+// program has put OpenSSL DLLs on PATH, which can be an old or mismatched copy. No effect on other systems.
+void preferPlatformTls();
+
 // Online backup straight to Google Drive, Dropbox or OneDrive, with sign-in through the browser.
 //
 // Sign-in uses OAuth 2.0 for desktop apps: the system browser opens the provider's own page, the user signs in there,

@@ -35,8 +35,14 @@ jobs:
           modules: 'qtimageformats'
           cache: true
 
+      - name: ONNX Runtime (smart search tests)
+        shell: bash
+        run: |
+          mkdir -p ort && curl -fsSL https://registry.npmjs.org/onnxruntime-node/-/onnxruntime-node-1.20.1.tgz | tar -xz -C ort
+          echo "ORT_DIR=$(cygpath -m "$PWD/ort/package/bin/napi-v3/win32/x64")" >> "$GITHUB_ENV"
+
       - name: Configure
-        run: cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release "-DPIXELTRUNK_ONNXRUNTIME_DIR=${{ env.ORT_DIR }}"
 
       - name: Build
         run: cmake --build build-release --parallel
