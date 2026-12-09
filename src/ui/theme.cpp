@@ -305,6 +305,7 @@ QString buildStylesheet(const ThemeTokens& t) {
                                                                         : QStringLiteral("\"Segoe UI Variable Text\", \"Segoe UI\", sans-serif");
     const QString mono_stack = QStringLiteral("\"%1\"").arg(monoFontFamily());
 
+    // Split into several literals: MSVC refuses a single string literal over ~16 KB (error C2026).
     QString qss = QStringLiteral(R"QSS(
     QMainWindow, QDialog {
         background-color: {{bg_app}};
@@ -658,6 +659,8 @@ QString buildStylesheet(const ThemeTokens& t) {
         border-color: {{border_strong}};
         color: {{text_primary}};
     }
+)QSS") +
+                  QStringLiteral(R"QSS(
     QPushButton[variant="toggle"]:checked, QPushButton[variant="toggle"][hasActive="true"] {
         background-color: {{accent_soft}};
         border-color: {{accent_border}};
@@ -1048,6 +1051,8 @@ QString buildStylesheet(const ThemeTokens& t) {
         border-color: {{accent_border}};
         background-color: {{accent_soft}};
     }
+)QSS") +
+                  QStringLiteral(R"QSS(
     QPushButton[variant="add-chip"]:disabled {
         color: {{text_disabled}};
         border-color: {{border_subtle}};
@@ -1154,7 +1159,7 @@ QString buildStylesheet(const ThemeTokens& t) {
     QSpinBox:focus, QDoubleSpinBox:focus {
         border-color: {{accent}};
     }
-    )QSS");
+)QSS");
 
     qss.replace(QStringLiteral("{{font_stack}}"), font_stack);
     qss.replace(QStringLiteral("{{mono_stack}}"), mono_stack);

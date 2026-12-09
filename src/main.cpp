@@ -8,6 +8,11 @@
 
 #include <QApplication>
 #include <QCommandLineOption>
+#include <QImageReader>
+#include <QSslSocket>
+#include <QTemporaryDir>
+#include <QTimer>
+#include <cstdio>
 #include <QCommandLineParser>
 #include <QStyleFactory>
 
@@ -47,14 +52,25 @@ int main(int argc, char* argv[]) {
         QStringLiteral("Explicit single-instance scope identifier."),
         QStringLiteral("id"));
 
+    QCommandLineOption opt_smoke(
+        QStringLiteral("smoke-test"),
+        QStringLiteral("Open the main window on a throwaway data folder, report what loaded, and quit (used to check "
+                       "that a release package starts on a given system)."));
+
+    parser.addOption(opt_smoke);
     parser.addOption(opt_data_dir);
     parser.addOption(opt_projects_file);
     parser.addOption(opt_prefs_file);
     parser.addOption(opt_instance_id);
     parser.process(app);
 
+    const bool smoke = parser.isSet(opt_smoke);
+    QTemporaryDir smoke_dir;
     iao::ui::AppStartupOptions opts;
-    if (parser.isSet(opt_data_dir)) {
+    if (smoke) {
+        opts.data_dir = smoke_dir.path().toStdWString();
+        opts.allow_rc62_import_prompt = false;
+    } else if (parser.isSet(opt_data_dir)) {
         opts.data_dir = iao::platform::normalizeSeparators(parser.value(opt_data_dir).toStdWString());
         opts.allow_rc62_import_prompt = false;
     } else {
@@ -67,7 +83,8 @@ int main(int argc, char* argv[]) {
         opts.prefs_file = iao::platform::normalizeSeparators(parser.value(opt_prefs_file).toStdWString());
     }
 
-    const QString instance_id = parser.isSet(opt_instance_id)
+    const QString instance_id = smoke ? QStringLiteral("PixelTrunk_smoke_%1").arg(QCoreApplication::applicationPid())
+                              : parser.isSet(opt_instance_id)
                                     ? parser.value(opt_instance_id)
                                     : QStringLiteral("IndieAssetOrganizer_Native_v1");
 
@@ -86,6 +103,18 @@ int main(int argc, char* argv[]) {
         win.bringToFrontAndRestore();
     });
     win.showFittingScreen();
+    if (smoke) {
+        QTimer::singleShot(1500, &app, [&]() {
+            const bool shown = win.isVisible();
+            std::printf("PixelTrunk %s smoke test: window %s, Qt %s, platform %s, %d image formats, TLS %s\n",
+                        PIXELTRUNK_VERSION, shown ? "shown" : "NOT shown", qVersion(),
+                        qPrintable(QGuiApplication::platformName()),
+                        static_cast<int>(QImageReader::supportedImageFormats().size()),
+                        QSslSocket::supportsSsl() ? qPrintable(QSslSocket::sslLibraryVersionString()) : "unavailable");
+            std::fflush(stdout);
+            app.exit(shown ? 0 : 3);
+        });
+    }
     const int rc = app.exec();
     iao::platform::shutdownDiagnostics();
     return rc;

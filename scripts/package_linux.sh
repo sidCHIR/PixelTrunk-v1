@@ -4,6 +4,9 @@
 #
 #   scripts/package_linux.sh PRO|FREE <build-dir> <version> <out-dir>
 #
+# Release builds come from .github/workflows/linux-release.yml, which builds on Ubuntu 20.04 (glibc 2.31) so the
+# result runs on that and every newer distribution. Building on a newer system ties the package to that system.
+#
 # Uses only ldd, cp and tar. Libraries every Linux desktop already has (glibc, libstdc++, graphics drivers, X11 core,
 # fontconfig, D-Bus, systemd, TLS libraries) are left to the system, as AppImages do; everything Qt-specific is bundled.
 set -euo pipefail
@@ -12,7 +15,7 @@ ed=${1:?PRO or FREE}; bd=$(realpath "${2:?build dir}"); ver=${3:?version}; out=$
 here=$(cd "$(dirname "$0")/.." && pwd)
 name=$([ "$ed" = PRO ] && echo Pro || echo Free)
 lower=$(echo "$name" | tr A-Z a-z)
-qt_plugins=$(qmake6 -query QT_INSTALL_PLUGINS)
+qt_plugins=$("${QMAKE:-qmake6}" -query QT_INSTALL_PLUGINS)   # QMAKE=<Qt>/bin/qmake for a non-system Qt
 work=$(mktemp -d)
 dir="$work/PixelTrunk_${name}_${ver}"
 trap 'rm -rf "$work"' EXIT
@@ -22,7 +25,7 @@ install -m755 "$bd/PixelTrunk" "$bd/pixeltrunk-cli" "$dir/bin/"
 if [ "$ed" = PRO ] && [ -e "$bd/libonnxruntime.so.1" ]; then cp -L "$bd/libonnxruntime.so.1" "$dir/lib/"; fi
 [ -f "$here/packaging/cloud_apps.json" ] && cp "$here/packaging/cloud_apps.json" "$dir/bin/"
 
-for p in platforms/libqxcb.so platforms/libqwayland-generic.so platforms/libqwayland-egl.so platforms/libqoffscreen.so \
+for p in platforms/libqxcb.so platforms/libqwayland.so platforms/libqwayland-generic.so platforms/libqwayland-egl.so platforms/libqoffscreen.so \
          xcbglintegrations wayland-shell-integration wayland-decoration-client wayland-graphics-integration-client \
          imageformats iconengines tls/libqopensslbackend.so tls/libqcertonlybackend.so platforminputcontexts; do
     [ -e "$qt_plugins/$p" ] || continue
@@ -100,7 +103,9 @@ Menu:     ./install.sh   (adds PixelTrunk to your application menu / Steam Deck 
 CLI:      ./pixeltrunk-cli --help
 Data:     ~/.local/share/PixelTrunk
 
-Needs a 64-bit Linux desktop with X11 or Wayland (Ubuntu 22.04+, Fedora 38+, Arch, SteamOS 3 and similar).
+Needs a 64-bit Linux desktop with X11 or Wayland and glibc 2.31 or newer: Ubuntu 20.04+, Linux Mint 20+,
+Pop!_OS 20.04+, Zorin 16+, Debian 11+, Fedora 33+, openSUSE Leap 15.3+/Tumbleweed, Arch, Manjaro, SteamOS 3.
+Online drives also need OpenSSL 3 (present on Ubuntu 22.04+, Debian 12+, Fedora 36+ and rolling distributions).
 EOF
 
 tarball="$out/PixelTrunk_${name}_${ver}_linux_x86_64.tar.gz"

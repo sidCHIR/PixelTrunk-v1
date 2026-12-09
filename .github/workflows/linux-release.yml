@@ -1,0 +1,132 @@
+name: Linux release
+
+# Builds the portable Linux packages on Ubuntu 20.04 (glibc 2.31) so they run on that and every newer distribution,
+# then proves each package starts on a range of real distributions under a virtual X display.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['release/**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.edition }} (Ubuntu 20.04 base)
+    runs-on: ubuntu-latest
+    container: ubuntu:20.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [PRO, FREE]
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      QT_VERSION: 6.8.3
+    steps:
+      - name: Toolchain and system libraries
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq software-properties-common git curl ca-certificates file ninja-build python3-pip \
+            libgl1-mesa-dev libegl1-mesa-dev libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libxkbcommon-x11-0 \
+            libdbus-1-3 libx11-xcb1 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
+            libxcb-shape0 libxcb-xinerama0 libxcb-xkb1 libxcb-sync1 libxcb-xfixes0 libxcb-shm0 libxcb-util1 \
+            libwayland-client0 libwayland-cursor0 libwayland-egl1 libglib2.0-0 libsm6 libice6
+          apt-get install -y -qq libxcb-cursor0 || echo "libxcb-cursor0 not packaged here"
+          add-apt-repository -y ppa:ubuntu-toolchain-r/test
+          apt-get install -y -qq gcc-13 g++-13
+          python3 -m pip install -q --upgrade pip
+          python3 -m pip install -q "cmake>=3.26,<4" "aqtinstall==3.1.*"
+
+      - uses: actions/checkout@v4
+
+      - name: Qt ${{ env.QT_VERSION }} (official build, glibc 2.28 baseline)
+        run: python3 -m aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 -m qtimageformats -O /opt/Qt
+
+      - name: ONNX Runtime (Pro smart search)
+        if: matrix.edition == 'PRO'
+        run: |
+          mkdir -p /opt/ort && cd /opt/ort
+          curl -fsSL https://registry.npmjs.org/onnxruntime-node/-/onnxruntime-node-1.20.1.tgz | tar xz
+          cp -L package/bin/napi-v3/linux/x64/libonnxruntime.so.1* /opt/ort/
+
+      - name: Configure
+        run: |
+          ort=""; [ "${{ matrix.edition }}" = PRO ] && ort="-DPIXELTRUNK_ONNXRUNTIME_DIR=/opt/ort"
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DPIXELTRUNK_EDITION=${{ matrix.edition }} \
+            -DCMAKE_PREFIX_PATH=/opt/Qt/$QT_VERSION/gcc_64 -DCMAKE_C_COMPILER=gcc-13 -DCMAKE_CXX_COMPILER=g++-13 \
+            "-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc" $ort
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        working-directory: build
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: ctest --output-on-failure --timeout 300 --parallel 2
+
+      - name: Package
+        run: |
+          ver=$(sed -n 's/^ *VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt | head -1)
+          QMAKE=/opt/Qt/$QT_VERSION/gcc_64/bin/qmake scripts/package_linux.sh ${{ matrix.edition }} build "$ver" out
+
+      - name: Check the package needs nothing newer than glibc 2.31
+        run: |
+          d=$(mktemp -d) && tar -C "$d" -xzf out/*.tar.gz
+          worst=$(find "$d" -type f \( -name '*.so*' -o -perm -u+x \) -exec sh -c \
+            'objdump -T "$1" 2>/dev/null | grep -o "GLIBC_2\.[0-9]*" | sort -t. -k2 -n -u | tail -1' _ {} \; \
+            | sort -t. -k2 -n -u | tail -1)
+          echo "Newest glibc symbol needed: $worst"
+          [ "$(echo "$worst" | cut -d. -f2)" -le 31 ]
+          ! find "$d" -type f -perm -u+x -exec sh -c 'objdump -T "$1" 2>/dev/null' _ {} \; | grep -q "GLIBCXX_3\.4\.\(29\|3[0-9]\)"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.edition }}
+          path: out/*
+
+  smoke:
+    name: Starts on ${{ matrix.image }} (${{ matrix.edition }})
+    needs: build
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [PRO, FREE]
+        image: ['ubuntu:20.04', 'ubuntu:22.04', 'ubuntu:24.04', 'debian:11', 'debian:12', 'fedora:41', 'archlinux:latest']
+    steps:
+      - name: A typical desktop's graphics and X libraries, plus a virtual display
+        run: |
+          if command -v apt-get >/dev/null; then
+            export DEBIAN_FRONTEND=noninteractive; apt-get update -qq
+            apt-get install -y -qq libgl1 libegl1 libfontconfig1 libfreetype6 libx11-6 libx11-xcb1 libxcb1 \
+              libxkbcommon0 libdbus-1-3 libglib2.0-0 xvfb xauth >/dev/null
+          elif command -v dnf >/dev/null; then
+            dnf install -y -q tar gzip mesa-libGL mesa-libEGL fontconfig freetype libX11 libX11-xcb libxcb libxkbcommon \
+              dbus-libs glib2 xorg-x11-server-Xvfb >/dev/null
+          else
+            pacman -Syu --noconfirm --quiet mesa fontconfig freetype2 libx11 libxcb libxkbcommon dbus glib2 \
+              xorg-server-xvfb >/dev/null
+          fi
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-${{ matrix.edition }}
+
+      - name: Unpack and check every library resolves
+        run: |
+          tar -xzf PixelTrunk_*_linux_x86_64.tar.gz && cd PixelTrunk_*/
+          missing=$(for f in bin/PixelTrunk bin/pixeltrunk-cli lib/*.so* $(find plugins -name '*.so'); do
+                      LD_LIBRARY_PATH=lib ldd "$f" 2>/dev/null | grep "not found" | grep -v "libwayland" | sed "s|^|$f: |"; done | sort -u)
+          if [ -n "$missing" ]; then echo "$missing"; exit 1; fi
+
+      - name: Start PixelTrunk on a real X display
+        run: |
+          cd PixelTrunk_*/
+          Xvfb :99 -screen 0 1600x1000x24 >/dev/null 2>&1 &
+          sleep 2
+          DISPLAY=:99 QT_QPA_PLATFORM=xcb timeout 60 ./PixelTrunk --smoke-test
+          ./pixeltrunk-cli --help >/dev/null
