@@ -87,6 +87,13 @@ jobs:
           [ "$(echo "$worst" | cut -d. -f2)" -le 31 ]
           ! find "$d" -type f -perm -u+x -exec sh -c 'objdump -T "$1" 2>/dev/null' _ {} \; | grep -q "GLIBCXX_3\.4\.\(29\|3[0-9]\)"
 
+      - name: What the package contains and links (diagnostics)
+        run: |
+          d=$(mktemp -d) && tar -C "$d" -xzf out/*.tar.gz && cd "$d"/PixelTrunk_*/
+          echo "Bundled: $(ls lib | tr '\n' ' ')"
+          echo "PixelTrunk needs: $(readelf -d bin/PixelTrunk | sed -n 's/.*NEEDED.*\[\(.*\)\]/\1/p' | tr '\n' ' ')"
+          echo "GL symbols it uses: $(nm -D --undefined-only bin/PixelTrunk | grep -iE ' (gl|egl)[A-Z]' | head -20 | tr '\n' ' ')"
+
       - uses: actions/upload-artifact@v4
         with:
           name: linux-${{ matrix.edition }}
@@ -140,3 +147,14 @@ jobs:
           sleep 2
           DISPLAY=:99 QT_QPA_PLATFORM=xcb timeout 60 ./PixelTrunk --smoke-test
           ./pixeltrunk-cli --help >/dev/null
+
+      - name: Backtrace if it did not start
+        if: failure()
+        run: |
+          if command -v apt-get >/dev/null; then apt-get install -y -qq gdb >/dev/null
+          elif command -v dnf >/dev/null; then dnf install -y -q gdb >/dev/null
+          else pacman -S --noconfirm --quiet gdb >/dev/null; fi
+          cd PixelTrunk_*/
+          DISPLAY=:99 QT_QPA_PLATFORM=xcb QT_DEBUG_PLUGINS=1 LD_LIBRARY_PATH=$PWD/lib QT_PLUGIN_PATH=$PWD/plugins \
+            DEBUGINFOD_URLS= gdb -batch -ex run -ex bt -ex "info sharedlibrary" --args bin/PixelTrunk --smoke-test 2>&1 \
+            | grep -vE "^\[New Thread|^\[Thread .* exited" | tail -120
